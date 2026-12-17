@@ -618,7 +618,7 @@ export default function KafkaWorkbench({
       },
       go: {
         label: "Go (segmentio/kafka-go)",
-        code: `package main\n\nimport (\n\t"context"\n\t"fmt"\n\t"github.com/segmentio/kafka-go"\n)\n\nfunc main() {\n\tw := &kafka.Writer{\n\t\tAddr:     kafka.TCP("${brokerAddr}"),\n\t\tTopic:    "${sampleTopic}",\n\t\tBalancer: &kafka.LeastBytes{},\n\t}\n\tdefer w.Close()\n\t_ = w.WriteMessages(context.Background(), kafka.Message{\n\t\tKey:   []byte("ord-1"),\n\t\tValue: []byte(\`{"event":"order.created"}\`),\n\t})\n\n\tr := kafka.NewReader(kafka.ReaderConfig{\n\t\tBrokers: []string{"${brokerAddr}"},\n\t\tGroupID: "demo-group",\n\t\tTopic:   "${sampleTopic}",\n\t})\n\tdefer r.Close()\n\tmsg, _ := r.ReadMessage(context.Background())\n\tfmt.Printf("P%d #%d %s=%s\\n", msg.Partition, msg.Offset, msg.Key, msg.Value)\n}`,
+        code: `package main\n\nimport (\n\t"context"\n\t"fmt"\n\t"github.com/segmentio/kafka-go"\n)\n\nfunc main() {\n\tw := &kafka.Writer{\n\t\tAddr:                   kafka.TCP("${brokerAddr}"),\n\t\tTopic:                  "${sampleTopic}",\n\t\tBalancer:               &kafka.LeastBytes{},\n\t\tAllowAutoTopicCreation: true,\n\t}\n\tdefer w.Close()\n\t_ = w.WriteMessages(context.Background(), kafka.Message{\n\t\tKey:   []byte("ord-1"),\n\t\tValue: []byte(\`{"event":"order.created"}\`),\n\t})\n\n\tr := kafka.NewReader(kafka.ReaderConfig{\n\t\tBrokers:     []string{"${brokerAddr}"},\n\t\tGroupID:     "demo-group",\n\t\tTopic:       "${sampleTopic}",\n\t\tStartOffset: kafka.FirstOffset,\n\t})\n\tdefer r.Close()\n\tmsg, _ := r.ReadMessage(context.Background())\n\tfmt.Printf("P%d #%d %s=%s\\n", msg.Partition, msg.Offset, msg.Key, msg.Value)\n}`,
       },
       node: {
         label: "Node.js (kafkajs)",
