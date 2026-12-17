@@ -129,7 +129,7 @@ export function App() {
     window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
       setToastState({ msg: null, isError: false });
-    }, 2600);
+    }, isError ? 5200 : 2600);
   }, []);
 
   const copyText = useCallback(
@@ -283,8 +283,9 @@ export function App() {
         if (action === "start-all") {
           const count = res.started?.length ?? 0;
           if (errEntries.length > 0) {
+            const firstReason = errEntries[0][1];
             showToast(
-              `Started ${count}, ${errEntries.length} failed (${errEntries.map(([k]) => k).join(", ")})`,
+              `Started ${count}, ${errEntries.length} failed (${errEntries.map(([k]) => k).join(", ")}): ${firstReason}`,
               true,
             );
           } else {

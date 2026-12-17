@@ -373,7 +373,7 @@ export function Toast({ message, isError }: { message: string | null; isError: b
       }`}
     >
       {!isError && <Check className="w-3.5 h-3.5 shrink-0 opacity-90" />}
-      <span className="truncate">{message}</span>
+      <span className={isError ? "break-words leading-snug" : "truncate"}>{message}</span>
     </div>
   );
 }

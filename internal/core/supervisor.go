@@ -195,6 +195,20 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 	}
 	// Guard against port collisions among managed running services.
 	if err := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port); err != nil {
+		if existing, ok := s.instances[key]; ok {
+			existing.state = StateError
+			existing.lastError = err.Error()
+			existing.startedAt = nil
+		} else {
+			s.instances[key] = &managedInstance{
+				state:     StateError,
+				host:      svcCfg.Host,
+				port:      svcCfg.Port,
+				dataDir:   filepath.Join(cfg.DataDir, project, serviceType),
+				options:   mergedOpts,
+				lastError: err.Error(),
+			}
+		}
 		s.mu.Unlock()
 		return err
 	}
@@ -268,7 +282,12 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 
 	s.mu.Lock()
 	inst, exists := s.instances[key]
-	if !exists || inst.state == StateStopped {
+	if !exists || inst.state == StateStopped || inst.service == nil {
+		if exists && inst.service == nil {
+			inst.state = StateStopped
+			inst.lastError = ""
+			inst.startedAt = nil
+		}
 		s.mu.Unlock()
 		if persistDisable {
 			_ = s.setEnabled(project, serviceType, false)
@@ -444,6 +463,14 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 			_ = s.StartService(ctx, project, serviceType)
 			return err
 		}
+	} else {
+		// Clear any previous start error (e.g. port collision) once user updates config.
+		s.mu.Lock()
+		if inst, ok := s.instances[key]; ok && inst.state == StateError {
+			inst.state = StateStopped
+			inst.lastError = ""
+		}
+		s.mu.Unlock()
 	}
 	return nil
 }
@@ -528,10 +555,26 @@ func (s *Supervisor) CreateProjectWithServices(name, description string, enabled
 		}
 		usedPorts := make(map[int]bool)
 		for _, p := range c.Projects {
+			for _, m := range metas {
+				if sc, ok := p.Services[m.Type]; ok && sc.Port > 0 {
+					usedPorts[sc.Port] = true
+				} else {
+					usedPorts[m.DefaultPort] = true
+				}
+			}
 			for _, sc := range p.Services {
-				usedPorts[sc.Port] = true
+				if sc.Port > 0 {
+					usedPorts[sc.Port] = true
+				}
 			}
 		}
+		s.mu.RLock()
+		for _, inst := range s.instances {
+			if inst.state == StateRunning && inst.port > 0 {
+				usedPorts[inst.port] = true
+			}
+		}
+		s.mu.RUnlock()
 		svcs := make(map[string]config.ServiceConfig, len(metas))
 		for _, m := range metas {
 			port := m.DefaultPort

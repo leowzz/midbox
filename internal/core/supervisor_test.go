@@ -225,3 +225,42 @@ func TestUpdateServiceConfigPortCollisionKeepsRunning(t *testing.T) {
 		t.Fatalf("expected other/redis to roll back and stay running on %d, got %+v", port2, svcs)
 	}
 }
+
+func TestCreateProjectAvoidsImplicitDefaultPortsAndRecordsCollisionError(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "midbox.json")
+	cfgMgr, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(redis.New)
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	// Even when "default" has never saved explicit service config yet,
+	// creating a new namespace must reserve default's implicit DefaultPort (6379).
+	if err := sup.CreateProject("stag", "staging"); err != nil {
+		t.Fatalf("create stag: %v", err)
+	}
+	stagSvcs, _ := sup.ListServices("stag")
+	if len(stagSvcs) != 1 || stagSvcs[0].Port == 6379 {
+		t.Fatalf("expected stag/redis to avoid implicit default port 6379, got %+v", stagSvcs)
+	}
+
+	// If a port collision does happen at StartService time, last_error must be recorded for UI display.
+	port := getFreePort(t)
+	_ = sup.UpdateServiceConfig(context.Background(), "default", "redis", "127.0.0.1", port, nil)
+	if err := sup.StartService(context.Background(), "default", "redis"); err != nil {
+		t.Fatalf("start default: %v", err)
+	}
+	_ = sup.UpdateServiceConfig(context.Background(), "stag", "redis", "127.0.0.1", port, nil)
+	if err := sup.StartService(context.Background(), "stag", "redis"); err == nil {
+		t.Fatalf("expected port collision error")
+	}
+	stagSvcs, _ = sup.ListServices("stag")
+	if stagSvcs[0].State != core.StateError || stagSvcs[0].LastError == "" {
+		t.Fatalf("expected StateError with LastError on collision, got state=%s err=%q", stagSvcs[0].State, stagSvcs[0].LastError)
+	}
+}
