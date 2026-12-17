@@ -166,7 +166,8 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.server = srv
 	s.startedAt = time.Now()
 	s.conns.Store(0)
-	s.stopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	s.stopCh = stopCh
 	s.running.Store(true)
 
 	s.wg.Add(2)
@@ -176,7 +177,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 			s.errorCount.Add(1)
 		}
 	}()
-	go s.opsMeterLoop()
+	go s.opsMeterLoop(stopCh)
 
 	return nil
 }
@@ -218,14 +219,14 @@ func (s *Service) Stop(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) opsMeterLoop() {
+func (s *Service) opsMeterLoop(stopCh <-chan struct{}) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	prev := s.totalOps.Load()
 	for {
 		select {
-		case <-s.stopCh:
+		case <-stopCh:
 			return
 		case <-ticker.C:
 			cur := s.totalOps.Load()

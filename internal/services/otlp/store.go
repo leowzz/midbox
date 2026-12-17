@@ -104,14 +104,20 @@ func (s *Store) Close() error {
 
 func (s *Store) openFiles() error {
 	var err error
-	if s.tracesFile, s.tracesBytes, err = openAppendFile(filepath.Join(s.dataDir, tracesFileName)); err != nil {
-		return err
+	if s.tracesFile == nil {
+		if s.tracesFile, s.tracesBytes, err = openAppendFile(filepath.Join(s.dataDir, tracesFileName)); err != nil {
+			return err
+		}
 	}
-	if s.metricsFile, s.metricsBytes, err = openAppendFile(filepath.Join(s.dataDir, metricsFileName)); err != nil {
-		return err
+	if s.metricsFile == nil {
+		if s.metricsFile, s.metricsBytes, err = openAppendFile(filepath.Join(s.dataDir, metricsFileName)); err != nil {
+			return err
+		}
 	}
-	if s.logsFile, s.logsBytes, err = openAppendFile(filepath.Join(s.dataDir, logsFileName)); err != nil {
-		return err
+	if s.logsFile == nil {
+		if s.logsFile, s.logsBytes, err = openAppendFile(filepath.Join(s.dataDir, logsFileName)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -13,8 +13,10 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -391,6 +393,7 @@ func TestHTTPGzipPersistenceAndCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post gzip trace: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Access-Control-Allow-Origin") != "*" {
 		t.Fatalf("unexpected gzip response: status=%d headers=%v", resp.StatusCode, resp.Header)
@@ -402,7 +405,9 @@ func TestHTTPGzipPersistenceAndCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post protobuf trace: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, pbResp.Body)
 	pbResp.Body.Close()
+	client.CloseIdleConnections()
 	if pbResp.StatusCode != http.StatusOK || !strings.Contains(pbResp.Header.Get("Content-Type"), "application/x-protobuf") {
 		t.Fatalf("unexpected protobuf response: %d %s", pbResp.StatusCode, pbResp.Header.Get("Content-Type"))
 	}
@@ -594,5 +599,105 @@ func TestInspectorJSONSerialization(t *testing.T) {
 		if _, err := json.Marshal(val); err != nil {
 			t.Fatalf("marshal %T failed: %v", val, err)
 		}
+	}
+}
+
+func TestStartupCompactionAndCleanClose(t *testing.T) {
+	dir := t.TempDir()
+	const maxSpans = 100
+
+	// Write > maxSpans*2 lines directly to traces.jsonl before opening Store.
+	walPath := filepath.Join(dir, tracesFileName)
+	var buf bytes.Buffer
+	now := time.Now().UnixNano()
+	for i := 0; i < maxSpans*2+25; i++ {
+		sp := SpanRecord{
+			TraceID:           fmt.Sprintf("%032x", i+1),
+			SpanID:            fmt.Sprintf("%016x", i+1),
+			Name:              fmt.Sprintf("op-%d", i),
+			Service:           "compact-svc",
+			StartTimeUnixNano: now + int64(i),
+			EndTimeUnixNano:   now + int64(i) + 1000,
+			StatusCode:        "OK",
+		}
+		b, _ := json.Marshal(sp)
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(walPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("seed wal: %v", err)
+	}
+
+	st, err := OpenStore(dir, true, maxSpans, 100, 100)
+	if err != nil {
+		t.Fatalf("OpenStore with oversized WAL: %v", err)
+	}
+	if st.tracesFile == nil {
+		t.Fatalf("expected tracesFile to be open after startup compaction")
+	}
+	if st.tracesLines != maxSpans {
+		t.Fatalf("expected startup compaction to trim tracesLines to %d, got %d", maxSpans, st.tracesLines)
+	}
+
+	// Verify compacted WAL file on disk has exactly maxSpans lines.
+	raw, err := os.ReadFile(walPath)
+	if err != nil {
+		t.Fatalf("read compacted wal: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != maxSpans {
+		t.Fatalf("expected %d lines on disk after startup compaction, got %d", maxSpans, len(lines))
+	}
+
+	// Verify subsequent append writes cleanly and Close() succeeds.
+	st.AppendSpans([]SpanRecord{{
+		TraceID:           "ffffffffffffffffffffffffffffffff",
+		SpanID:            "ffffffffffffffff",
+		Name:              "post-compact",
+		Service:           "compact-svc",
+		StartTimeUnixNano: now + 999999,
+		EndTimeUnixNano:   now + 1000999,
+		StatusCode:        "OK",
+	}})
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	// Closing twice must be idempotent.
+	if err := st.Close(); err != nil {
+		t.Fatalf("second Close store: %v", err)
+	}
+}
+
+type stubSink struct {
+	enabled  bool
+	interval time.Duration
+}
+
+func (s *stubSink) IngestInternalSpans([]core.TelemetrySpan)     {}
+func (s *stubSink) IngestInternalMetrics([]core.TelemetryMetric) {}
+func (s *stubSink) IngestInternalLogs([]core.TelemetryLog)       {}
+func (s *stubSink) SelfMonitorConfig() (bool, time.Duration)     { return s.enabled, s.interval }
+
+func TestTelemetryHubConcurrentAttachDetach(t *testing.T) {
+	hub := core.NewTelemetryHub(func() []core.TelemetryMetric {
+		return []core.TelemetryMetric{{Name: "midbox.test", Type: "gauge", Service: "midbox", Value: 1, TimeUnixNano: time.Now().UnixNano()}}
+	})
+	defer hub.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			id := fmt.Sprintf("ns%d/otlp", idx)
+			iv := time.Duration(1+(idx%3)) * time.Second
+			hub.Attach(id, &stubSink{enabled: true, interval: iv})
+			time.Sleep(5 * time.Millisecond)
+			hub.Detach(id)
+		}(i)
+	}
+	wg.Wait()
+	if hub.Active() {
+		t.Fatalf("expected hub.Active()=false after all sinks detached")
 	}
 }

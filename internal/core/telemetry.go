@@ -186,7 +186,6 @@ func (h *TelemetryHub) Attach(id string, sink TelemetrySink) {
 	h.mu.Lock()
 	h.sinks[id] = sink
 	h.active.Store(true)
-	minInterval := h.minIntervalLocked()
 	h.mu.Unlock()
 
 	// Emit an initial scrape immediately so newly started OTLP sinks have MidBox metrics right away.
@@ -196,7 +195,7 @@ func (h *TelemetryHub) Attach(id string, sink TelemetrySink) {
 		}
 	}
 
-	h.reconcileScraper(minInterval)
+	h.reconcileScraper()
 }
 
 // Detach unregisters sink id and stops the background scraper when no sinks remain.
@@ -206,18 +205,12 @@ func (h *TelemetryHub) Detach(id string) {
 	}
 	h.mu.Lock()
 	delete(h.sinks, id)
-	remaining := len(h.sinks)
-	if remaining == 0 {
+	if len(h.sinks) == 0 {
 		h.active.Store(false)
 	}
-	minInterval := h.minIntervalLocked()
 	h.mu.Unlock()
 
-	if remaining == 0 {
-		h.stopScraper()
-		return
-	}
-	h.reconcileScraper(minInterval)
+	h.reconcileScraper()
 }
 
 // Close detaches all sinks and stops the background scraper.
@@ -249,59 +242,86 @@ func (h *TelemetryHub) minIntervalLocked() time.Duration {
 	return minInterval
 }
 
-func (h *TelemetryHub) reconcileScraper(interval time.Duration) {
-	if interval <= 0 {
-		h.stopScraper()
-		return
+func (h *TelemetryHub) currentMinInterval() time.Duration {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if len(h.sinks) == 0 || !h.active.Load() {
+		return 0
 	}
-	h.scrapeMu.Lock()
-	if h.scrapeCancel != nil && h.scrapeEvery == interval {
-		h.scrapeMu.Unlock()
-		return
-	}
-	oldCancel := h.scrapeCancel
-	oldDone := h.scrapeDone
-	h.scrapeCancel = nil
-	h.scrapeDone = nil
-	h.scrapeEvery = 0
-	h.scrapeMu.Unlock()
+	return h.minIntervalLocked()
+}
 
-	if oldCancel != nil {
-		oldCancel()
-		if oldDone != nil {
-			<-oldDone
-		}
-	}
-
-	h.scrapeMu.Lock()
-	defer h.scrapeMu.Unlock()
-	if !h.active.Load() {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	h.scrapeCancel = cancel
-	h.scrapeDone = done
-	h.scrapeEvery = interval
-
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if !h.active.Load() || h.collectFn == nil {
-					continue
-				}
-				if metrics := h.collectFn(); len(metrics) > 0 {
-					h.EmitMetrics(metrics...)
+func (h *TelemetryHub) reconcileScraper() {
+	for {
+		h.scrapeMu.Lock()
+		interval := h.currentMinInterval()
+		if interval <= 0 {
+			oldCancel := h.scrapeCancel
+			oldDone := h.scrapeDone
+			h.scrapeCancel = nil
+			h.scrapeDone = nil
+			h.scrapeEvery = 0
+			h.scrapeMu.Unlock()
+			if oldCancel != nil {
+				oldCancel()
+				if oldDone != nil {
+					<-oldDone
 				}
 			}
+			// Re-check in case a sink attached concurrently while stopping.
+			if h.currentMinInterval() <= 0 {
+				return
+			}
+			continue
 		}
-	}()
+
+		if h.scrapeCancel != nil && h.scrapeEvery == interval {
+			h.scrapeMu.Unlock()
+			return
+		}
+
+		oldCancel := h.scrapeCancel
+		oldDone := h.scrapeDone
+		h.scrapeCancel = nil
+		h.scrapeDone = nil
+		h.scrapeEvery = 0
+		if oldCancel != nil {
+			h.scrapeMu.Unlock()
+			oldCancel()
+			if oldDone != nil {
+				<-oldDone
+			}
+			// Loop and re-read currentMinInterval under scrapeMu so we converge to the true latest minimum.
+			continue
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		h.scrapeCancel = cancel
+		h.scrapeDone = done
+		h.scrapeEvery = interval
+		h.scrapeMu.Unlock()
+
+		go func(every time.Duration) {
+			defer close(done)
+			ticker := time.NewTicker(every)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if !h.active.Load() || h.collectFn == nil {
+						continue
+					}
+					if metrics := h.collectFn(); len(metrics) > 0 {
+						h.EmitMetrics(metrics...)
+					}
+				}
+			}
+		}(interval)
+		return
+	}
 }
 
 func (h *TelemetryHub) stopScraper() {
