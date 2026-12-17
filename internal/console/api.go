@@ -386,11 +386,20 @@ func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 	return sr.ResponseWriter
 }
 
-func shouldTraceConsolePath(p string) bool {
+func shouldTraceConsoleRequest(method, p string) bool {
 	if !strings.HasPrefix(p, "/api/") {
 		return false
 	}
-	if p == "/api/health" || strings.Contains(p, "/services/otlp/inspect") {
+	// Skip read-only Console background polling endpoints so leaving the UI open
+	// never floods OTLP self-monitoring traces or WAL storage.
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		switch p {
+		case "/api/health", "/api/overview", "/api/services", "/api/projects", "/api/catalog", "/api/events":
+			return false
+		}
+	}
+	// Skip workbench inspector polling calls (OTLP self-inspection and live stream/overview polls).
+	if strings.HasPrefix(p, "/api/services/") && strings.HasSuffix(p, "/inspect") {
 		return false
 	}
 	return true
@@ -398,7 +407,7 @@ func shouldTraceConsolePath(p string) bool {
 
 func (s *Server) withTelemetry(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.supervisor == nil || !s.supervisor.TelemetryActive() || !shouldTraceConsolePath(r.URL.Path) {
+		if s.supervisor == nil || !s.supervisor.TelemetryActive() || !shouldTraceConsoleRequest(r.Method, r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

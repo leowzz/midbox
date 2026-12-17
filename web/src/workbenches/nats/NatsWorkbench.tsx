@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftRight,
   Copy,
@@ -179,6 +179,21 @@ function formatClock(iso: string): string {
   });
 }
 
+function formatLocalTimestamp(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
 function formatHexDump(b64: string, fallbackText: string): string {
   let bytes: Uint8Array;
   try {
@@ -273,6 +288,7 @@ export default function NatsWorkbench({
   const [searchQuery, setSearchQuery] = useState("");
   const [streaming, setStreaming] = useState(true);
   const [messages, setMessages] = useState<NatsHistoryMessage[]>([]);
+  const [totalInRing, setTotalInRing] = useState(0);
   const [subjects, setSubjects] = useState<NatsSubjectSummary[]>([]);
   const [selectedMessage, setSelectedMessage] = useState<NatsHistoryMessage | null>(null);
   const [payloadViewMode, setPayloadViewMode] = useState<"formatted" | "hex">("formatted");
@@ -374,6 +390,9 @@ export default function NatsWorkbench({
           limit: 300,
         });
         if (epoch !== pollEpochRef.current) return;
+        if (typeof res.total_in_ring === "number") {
+          setTotalInRing(res.total_in_ring);
+        }
         if (typeof res.last_seq === "number" && res.last_seq > lastSeqRef.current) {
           lastSeqRef.current = res.last_seq;
         } else if (reset) {
@@ -406,6 +425,7 @@ export default function NatsWorkbench({
     setSelectedClient(null);
     if (!running) {
       setMessages([]);
+      setTotalInRing(0);
       setSubjects([]);
       setSubscriptions([]);
       setClients([]);
@@ -585,6 +605,7 @@ export default function NatsWorkbench({
       await inspect("clear_history");
       lastSeqRef.current = 0;
       setMessages([]);
+      setTotalInRing(0);
       setSubjects([]);
       setSelectedMessage(null);
       onToast("Cleared NATS message history");
@@ -611,6 +632,9 @@ export default function NatsWorkbench({
     setSeeding(true);
     try {
       const res = await inspect<NatsSeedResponse>("seed_demo");
+      if (typeof res.ring_size === "number") {
+        setTotalInRing(res.ring_size);
+      }
       onToast(`Seeded ${res.published} demo NATS messages`);
       lastSeqRef.current = 0;
       await Promise.all([
@@ -833,30 +857,80 @@ await nc.flush();`;
     }
   }, [service.host, service.port, configuredToken, configuredUser, snippetLang]);
 
+  const natsUrl = `nats://${service.host || "127.0.0.1"}:${service.port || 4222}`;
+
   const runtimeRows = useMemo(() => {
-    const rows: Array<{ key: string; value: string }> = [
-      { key: "protocol", value: service.meta.protocol },
-      { key: "engine", value: service.meta.engine },
-      { key: "endpoint", value: `nats://${service.host}:${service.port}` },
-      { key: "data_dir", value: service.data_dir || "-" },
-      { key: "uptime", value: formatDuration(service.metrics.uptime_seconds || 0) },
-      { key: "error_count", value: String(service.metrics.error_count ?? 0) },
+    const extra = (service.metrics.extra ?? {}) as Record<string, unknown>;
+    const maxPayloadKB = Number(
+      extra.max_payload_kb ?? service.options?.max_payload_kb ?? 1024,
+    );
+    const maxRing = Number(
+      extra.max_message_ring ?? service.options?.max_message_ring ?? 1000,
+    );
+    const ringCount = Number(extra.ring_messages ?? service.metrics.item_count ?? 0);
+    const persistHistory = Boolean(
+      extra.persist_history ?? service.options?.persist_history ?? true,
+    );
+    const inMsgs = Number(extra.in_msgs ?? 0);
+    const outMsgs = Number(extra.out_msgs ?? 0);
+    const inBytes = Number(extra.in_bytes ?? 0);
+    const outBytes = Number(extra.out_bytes ?? 0);
+    const subsCount = Number(extra.subscriptions ?? subscriptions.length);
+    const subjectsCount = Number(extra.subjects_count ?? subjects.length);
+
+    const authLabel = configuredToken
+      ? "Auth Token required (configured)"
+      : configuredUser
+        ? `Username / Password (user: ${configuredUser})`
+        : "Anonymous allowed";
+
+    const rows: Array<{ key: string; value: ReactNode }> = [
+      {
+        key: "NATS URL",
+        value: (
+          <div className="flex items-center justify-between gap-2">
+            <span>{natsUrl}</span>
+            <Button size="xs" variant="subtle" onClick={() => onCopy(natsUrl)}>
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </Button>
+          </div>
+        ),
+      },
+      { key: "Authentication", value: authLabel },
+      { key: "Protocol", value: service.meta.protocol },
+      { key: "Engine", value: service.meta.engine },
+      { key: "Server ID", value: String(extra.server_id || "-") },
+      { key: "Max Payload", value: `${maxPayloadKB.toLocaleString()} KB` },
+      {
+        key: "History Ring",
+        value: `${ringCount.toLocaleString()} / ${maxRing.toLocaleString()} messages`,
+      },
+      {
+        key: "Persistence",
+        value: persistHistory ? "Enabled (history.jsonl)" : "In-memory only",
+      },
+      {
+        key: "Traffic (In / Out)",
+        value: `${inMsgs.toLocaleString()} msgs (${formatBytes(inBytes)}) in · ${outMsgs.toLocaleString()} msgs (${formatBytes(outBytes)}) out`,
+      },
+      {
+        key: "Subscriptions / Subjects",
+        value: `${subsCount.toLocaleString()} active · ${subjectsCount.toLocaleString()} seen`,
+      },
+      { key: "Data Directory", value: service.data_dir || "-" },
+      { key: "Uptime", value: formatDuration(service.metrics.uptime_seconds || 0) },
     ];
-    for (const [k, v] of Object.entries(service.options ?? {})) {
-      const secret = (k === "password" || k === "auth_token") && v;
-      rows.push({
-        key: `option.${k}`,
-        value: secret ? "••••••••" : String(v),
-      });
-    }
-    for (const [k, v] of Object.entries(service.metrics.extra ?? {})) {
-      rows.push({
-        key: `metric.${k}`,
-        value: typeof v === "object" ? JSON.stringify(v) : String(v),
-      });
-    }
     return rows;
-  }, [service]);
+  }, [
+    configuredToken,
+    configuredUser,
+    natsUrl,
+    onCopy,
+    service,
+    subjects.length,
+    subscriptions.length,
+  ]);
 
   const lastPub = publishHistory[publishHistory.length - 1];
 
@@ -943,6 +1017,7 @@ await nc.flush();`;
       />
       <input
         type="text"
+        data-dock-focus={!compact ? "" : undefined}
         value={quickPayload}
         onChange={(e) => setQuickPayload(e.target.value)}
         placeholder='{"order_id":"ORD-10501"} or text payload'
@@ -961,7 +1036,7 @@ await nc.flush();`;
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "stream", label: "Live Stream", badge: running ? messages.length : undefined },
+          { id: "stream", label: "Live Stream", badge: running ? totalInRing : undefined },
           {
             id: "subscriptions",
             label: "Subscriptions",
@@ -1083,6 +1158,11 @@ await nc.flush();`;
             onFilterChange={setSearchQuery}
             onClear={() => void handleClearHistory()}
             events={streamEvents}
+            summary={
+              subjectFilter !== ">" || searchQuery.trim() !== ""
+                ? `${messages.length} of ${totalInRing}`
+                : `${totalInRing} in ring`
+            }
             selectedEventId={selectedMessage ? String(selectedMessage.seq) : null}
             onSelectEvent={(ev) => {
               const found = messageById.get(ev.id);
@@ -1506,7 +1586,7 @@ await nc.flush();`;
                 { key: "reply_to", value: selectedMessage.reply_to || "-" },
                 { key: "client_name", value: selectedMessage.client_name || "-" },
                 { key: "size", value: formatBytes(selectedMessage.size) },
-                { key: "timestamp", value: selectedMessage.ts },
+                { key: "timestamp", value: formatLocalTimestamp(selectedMessage.ts) },
                 ...(selectedMessage.status
                   ? [{ key: "status", value: selectedMessage.status }]
                   : []),
@@ -1681,7 +1761,7 @@ await nc.flush();`;
                   key: "out_msgs / bytes",
                   value: `${selectedClient.out_msgs.toLocaleString()} (${formatBytes(selectedClient.out_bytes)})`,
                 },
-                { key: "connected_at", value: selectedClient.connected_at },
+                { key: "connected_at", value: formatLocalTimestamp(selectedClient.connected_at) },
               ]}
             />
 
@@ -1742,6 +1822,7 @@ await nc.flush();`;
       >
         <form
           id="nats-publish-form"
+          noValidate
           onSubmit={(e) => void handlePublishDrawerSubmit(e)}
           className="flex flex-col gap-4"
         >
@@ -1817,6 +1898,7 @@ await nc.flush();`;
         <div className="flex flex-col gap-4">
           <form
             id="nats-request-form"
+            noValidate
             onSubmit={(e) => void handleRequestSubmit(e)}
             className="flex flex-col gap-3.5"
           >

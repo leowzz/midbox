@@ -64,19 +64,41 @@ export function WorkbenchShell({
 
   const [dockHeight, setDockHeight] = useState(dock?.defaultHeight ?? 230);
   const draggingDockRef = useRef(false);
+  const dockSectionRef = useRef<HTMLElement | null>(null);
+  const prevDockOpenRef = useRef(Boolean(dock?.open));
+  const dockToggleRef = useRef(dock?.onToggle);
+  dockToggleRef.current = dock?.onToggle;
+
+  const hasDock = Boolean(dock);
+  const isDockOpen = Boolean(dock?.open);
 
   // Global ⌘J / Ctrl+J toggles BottomDock when provided
   useEffect(() => {
-    if (!dock) return;
+    if (!hasDock || !running) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        dock.onToggle();
+        dockToggleRef.current?.();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dock]);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [hasDock, running]);
+
+  // Focus the dock's primary input whenever the dock opens (via ⌘J or button click)
+  useEffect(() => {
+    if (isDockOpen && !prevDockOpenRef.current && running) {
+      requestAnimationFrame(() => {
+        const container = dockSectionRef.current;
+        if (!container) return;
+        const target =
+          container.querySelector<HTMLElement>("[data-dock-focus]") ??
+          container.querySelector<HTMLInputElement>("input:not([type='hidden']):not([disabled])");
+        target?.focus();
+      });
+    }
+    prevDockOpenRef.current = isDockOpen;
+  }, [isDockOpen, running]);
 
   const startDockResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -104,8 +126,8 @@ export function WorkbenchShell({
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
       {/* Unified 48px Service Context Strip */}
-      <header className="min-h-[50px] px-4 md:px-5 py-2 border-b border-line bg-surface flex items-center justify-between gap-3 flex-wrap shrink-0">
-        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+      <header className="min-h-[50px] px-4 md:px-5 py-2 border-b border-line bg-surface flex items-center justify-between gap-2.5 flex-wrap shrink-0 max-w-full overflow-x-hidden">
+        <div className="flex items-center gap-2.5 flex-wrap min-w-0 max-w-full">
           <div className="flex items-center gap-2 min-w-0">
             <EngineLogo type={service.meta.type} size={20} />
             <h1 className="m-0 text-[15.5px] font-semibold tracking-[-0.02em] text-ink truncate">
@@ -119,7 +141,7 @@ export function WorkbenchShell({
           )}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
           {contextSlot}
           {actions}
           {(contextSlot || actions) && (
@@ -174,12 +196,17 @@ export function WorkbenchShell({
                 <div className="flex items-center gap-2">
                   <EngineLogo type={service.meta.type} size={20} />
                   <strong className="text-[15px] font-semibold text-ink">
-                    {service.meta.display_name} is {service.state}
+                    {service.state === "error"
+                      ? `${service.meta.display_name} failed to start`
+                      : service.state === "starting"
+                        ? `${service.meta.display_name} is starting`
+                        : `${service.meta.display_name} is stopped`}
                   </strong>
                 </div>
                 <p className="m-0 mt-1 text-muted text-[13px]">
-                  Start this embedded {service.meta.protocol} service ({addr}) to browse data and
-                  run commands.
+                  {service.state === "error"
+                    ? `Update the port or options below, then retry starting ${service.meta.protocol} on ${addr}.`
+                    : `Start this embedded ${service.meta.protocol} service (${addr}) to browse data and run commands.`}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -188,13 +215,22 @@ export function WorkbenchShell({
                   variant="primary"
                   onClick={() => void onServiceAction(service.meta.type, "start")}
                 >
-                  Start {service.meta.display_name}
+                  {service.state === "error" ? "Retry Start" : `Start ${service.meta.display_name}`}
                 </Button>
               </div>
             </div>
             {service.last_error && (
-              <div className="text-[12px] text-err bg-err-soft px-3 py-2.5 rounded-[8px] font-mono break-words">
-                {service.last_error}
+              <div className="text-[12px] text-err bg-err-soft px-3 py-2.5 rounded-[8px] font-mono break-words flex items-center justify-between gap-2.5">
+                <span className="min-w-0">{service.last_error}</span>
+                {/already in use|port/i.test(service.last_error) && (
+                  <Button
+                    size="xs"
+                    onClick={() => onConfigure(service)}
+                    className="shrink-0 font-sans"
+                  >
+                    Change Port
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -206,6 +242,7 @@ export function WorkbenchShell({
       {/* Collapsible BottomDock (⌘J) */}
       {dock && running && (
         <section
+          ref={dockSectionRef}
           aria-label={dock.title}
           className="border-t border-line bg-surface shrink-0 flex flex-col"
         >

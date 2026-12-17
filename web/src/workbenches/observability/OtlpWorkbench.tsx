@@ -122,6 +122,7 @@ interface OtlpMetricSeries {
   max_value: number;
   avg_value: number;
   point_count: number;
+  series_count?: number;
   self_monitor: boolean;
 }
 
@@ -200,8 +201,21 @@ function formatDurationMs(ms: number): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
+function isByteUnit(unit?: string): boolean {
+  return unit === "By" || unit === "B" || unit === "bytes";
+}
+
+function formatMetricUnit(unit?: string): string {
+  if (!unit || unit === "1") return "";
+  if (unit === "By") return "bytes";
+  return unit;
+}
+
 function formatMetricNumber(val: number, unit?: string): string {
   if (!Number.isFinite(val)) return "-";
+  if (isByteUnit(unit)) {
+    return formatBytes(Math.max(0, val));
+  }
   const formatted =
     Math.abs(val) >= 1000
       ? val.toLocaleString(undefined, { maximumFractionDigits: 1 })
@@ -210,8 +224,28 @@ function formatMetricNumber(val: number, unit?: string): string {
         : Number.isInteger(val)
           ? String(val)
           : val.toFixed(2);
-  if (!unit || unit === "1") return formatted;
-  return `${formatted} ${unit}`;
+  const displayUnit = formatMetricUnit(unit);
+  if (!displayUnit) return formatted;
+  return `${formatted} ${displayUnit}`;
+}
+
+function metricPointSeriesDescriptor(
+  point: OtlpMetricPoint,
+  multiProject: boolean,
+): { key: string; label: string } {
+  const attrs = point.attributes;
+  if (!attrs || Object.keys(attrs).length === 0) {
+    return { key: "__default__", label: "default" };
+  }
+  const entries = Object.entries(attrs).sort(([a], [b]) => a.localeCompare(b));
+  const key = entries.map(([k, v]) => `${k}=${String(v)}`).join("\u001f");
+  if (attrs["midbox.service"] !== undefined && attrs["midbox.service"] !== null) {
+    const svc = String(attrs["midbox.service"]);
+    const proj = attrs["midbox.project"] ? String(attrs["midbox.project"]) : "";
+    return { key, label: multiProject && proj ? `${proj}/${svc}` : svc };
+  }
+  const label = entries.map(([k, v]) => `${k}=${String(v)}`).join(", ");
+  return { key, label };
 }
 
 function shortId(id?: string, len = 10): string {
@@ -270,7 +304,7 @@ function MetricSparklineChart({
 
   const width = 760;
   const height = 186;
-  const padL = 56;
+  const padL = isByteUnit(unit) ? 66 : 56;
   const padR = 16;
   const padT = 16;
   const padB = 28;
@@ -334,9 +368,9 @@ function MetricSparklineChart({
 
           {/* Horizontal grid lines & Y-axis labels */}
           {[
-            { y: padT, label: formatMetricNumber(maxV) },
-            { y: padT + innerH / 2, label: formatMetricNumber(midV) },
-            { y: padT + innerH, label: formatMetricNumber(minV) },
+            { y: padT, label: isByteUnit(unit) ? formatBytes(Math.max(0, maxV)) : formatMetricNumber(maxV) },
+            { y: padT + innerH / 2, label: isByteUnit(unit) ? formatBytes(Math.max(0, midV)) : formatMetricNumber(midV) },
+            { y: padT + innerH, label: isByteUnit(unit) ? formatBytes(Math.max(0, minV)) : formatMetricNumber(minV) },
           ].map((tick) => (
             <g key={tick.y}>
               <line
@@ -498,9 +532,9 @@ function TraceWaterfallView({
       </div>
 
       {/* Timeline column header */}
-      <div className="grid grid-cols-[minmax(240px,38%)_1fr] border-b border-line bg-surface px-4 py-1.5 text-[10.5px] font-mono uppercase tracking-[0.04em] text-faint shrink-0">
-        <div>Service &amp; Operation</div>
-        <div className="relative h-4">
+      <div className="grid grid-cols-[minmax(240px,38%)_1fr] border-b border-line bg-surface px-4 py-1.5 text-[10.5px] font-mono text-faint shrink-0">
+        <div className="uppercase tracking-[0.04em]">Service &amp; Operation</div>
+        <div className="relative h-4 normal-case">
           {ticks.map((frac) => (
             <span
               key={frac}
@@ -660,6 +694,7 @@ export default function OtlpWorkbench({
   const [selectedMetricKey, setSelectedMetricKey] = useState<string | null>(null);
   const [selectedMetricPoints, setSelectedMetricPoints] = useState<OtlpMetricPoint[]>([]);
   const [selectedMetricMeta, setSelectedMetricMeta] = useState<OtlpMetricSeries | null>(null);
+  const [selectedDimensionKey, setSelectedDimensionKey] = useState<string | null>(null);
 
   // Logs tab state
   const [logService, setLogService] = useState("");
@@ -761,7 +796,7 @@ export default function OtlpWorkbench({
         const res = await inspect<OtlpMetricsResult>("metrics", {
           name,
           service: svc,
-          limit: 200,
+          limit: 1000,
         });
         setSelectedMetricPoints(res.points || []);
         setSelectedMetricMeta(res.metric ?? null);
@@ -844,6 +879,81 @@ export default function OtlpWorkbench({
       void loadMetricPoints(selectedMetricKey);
     }
   }, [activeTab, running, selectedMetricKey, loadMetricPoints]);
+
+  // Press Esc to exit Trace Waterfall back to Traces list (when no modal/drawer is open)
+  useEffect(() => {
+    if (activeTab !== "traces" || !selectedTrace || selectedSpan !== null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      setSelectedTrace(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, selectedTrace, selectedSpan]);
+
+  // Group multi-dimensional metric points (e.g. midbox.service.* by midbox.service) into clean series
+  const metricDimensionGroups = useMemo(() => {
+    if (selectedMetricPoints.length === 0) return [];
+    const projects = new Set<string>();
+    for (const p of selectedMetricPoints) {
+      const pr = p.attributes?.["midbox.project"];
+      if (pr) projects.add(String(pr));
+    }
+    const multiProject = projects.size > 1;
+    const map = new Map<string, { key: string; label: string; points: OtlpMetricPoint[] }>();
+    for (const p of selectedMetricPoints) {
+      const desc = metricPointSeriesDescriptor(p, multiProject);
+      const existing = map.get(desc.key);
+      if (existing) {
+        existing.points.push(p);
+      } else {
+        map.set(desc.key, { key: desc.key, label: desc.label, points: [p] });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [selectedMetricPoints]);
+
+  useEffect(() => {
+    if (metricDimensionGroups.length === 0) {
+      setSelectedDimensionKey(null);
+      return;
+    }
+    setSelectedDimensionKey((prev) =>
+      prev && metricDimensionGroups.some((g) => g.key === prev)
+        ? prev
+        : metricDimensionGroups[0].key,
+    );
+  }, [metricDimensionGroups]);
+
+  const activeMetricPoints = useMemo(() => {
+    if (metricDimensionGroups.length <= 1) return selectedMetricPoints;
+    const chosen =
+      metricDimensionGroups.find((g) => g.key === selectedDimensionKey) ??
+      metricDimensionGroups[0];
+    return chosen ? chosen.points : selectedMetricPoints;
+  }, [metricDimensionGroups, selectedDimensionKey, selectedMetricPoints]);
+
+  const activeMetricStats = useMemo(() => {
+    if (activeMetricPoints.length === 0) return null;
+    let min = activeMetricPoints[0].value;
+    let max = activeMetricPoints[0].value;
+    let sum = 0;
+    let latest = activeMetricPoints[0];
+    for (const p of activeMetricPoints) {
+      if (p.time_unix_nano >= latest.time_unix_nano) latest = p;
+      if (p.value < min) min = p.value;
+      if (p.value > max) max = p.value;
+      sum += p.value;
+    }
+    return {
+      latest: latest.value,
+      min,
+      max,
+      avg: sum / activeMetricPoints.length,
+    };
+  }, [activeMetricPoints]);
 
   // Periodic live refresh (safe because /services/otlp/inspect is excluded from HTTP span middleware)
   useEffect(() => {
@@ -1000,7 +1110,10 @@ export default function OtlpWorkbench({
       metricSeries.map((s) => ({
         id: `${s.service}::${s.name}`,
         label: s.name,
-        sublabel: `${s.service} · latest ${formatMetricNumber(s.latest_value, s.unit)}`,
+        sublabel:
+          (s.series_count ?? 1) > 1
+            ? `${s.service} · ${s.series_count} series`
+            : `${s.service} · latest ${formatMetricNumber(s.latest_value, s.unit)}`,
         badge: s.self_monitor ? "midbox" : s.type,
         badgeClass: s.self_monitor
           ? "bg-accent text-accent-fg"
@@ -1238,8 +1351,8 @@ sdk.start();`,
   );
 
   const reversedMetricPoints = useMemo(
-    () => [...selectedMetricPoints].reverse(),
-    [selectedMetricPoints],
+    () => [...activeMetricPoints].reverse(),
+    [activeMetricPoints],
   );
 
   return (
@@ -1371,7 +1484,7 @@ sdk.start();`,
             <ResourceTable
               title="Traces"
               filter={traceQuery}
-              filterPlaceholder="Search trace ID, operation, attribute..."
+              filterPlaceholder="Search trace ID, operation, attr..."
               onFilterChange={setTraceQuery}
               summary={`${tracesTotal.toLocaleString()} traces`}
               actions={
@@ -1526,6 +1639,7 @@ sdk.start();`,
           filter={metricFilter}
           filterPlaceholder="Filter metric name..."
           filterResetValue=""
+          liveFilter
           onFilterChange={setMetricFilter}
           onFilterSubmit={(override) => void loadMetricSeries(override)}
           countLabel={`${metricSeries.length} series`}
@@ -1566,10 +1680,10 @@ sdk.start();`,
                   <span>{selectedMetricMeta.service}</span>
                   <span>·</span>
                   <span className="uppercase">{selectedMetricMeta.type}</span>
-                  {selectedMetricMeta.unit && (
+                  {formatMetricUnit(selectedMetricMeta.unit) && (
                     <>
                       <span>·</span>
-                      <span>unit: {selectedMetricMeta.unit}</span>
+                      <span>unit: {formatMetricUnit(selectedMetricMeta.unit)}</span>
                     </>
                   )}
                 </div>
@@ -1585,13 +1699,47 @@ sdk.start();`,
                   <p className="m-0 text-[12.5px] text-muted">{selectedMetricMeta.description}</p>
                 )}
 
+                {metricDimensionGroups.length > 1 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-mono uppercase tracking-[0.04em] text-faint mr-1">
+                      Series
+                    </span>
+                    {metricDimensionGroups.map((g) => {
+                      const active = g.key === selectedDimensionKey;
+                      const lastPt = g.points[g.points.length - 1];
+                      return (
+                        <button
+                          key={g.key}
+                          type="button"
+                          onClick={() => setSelectedDimensionKey(g.key)}
+                          className={`inline-flex items-center gap-1.5 h-6 px-2.5 rounded-[6px] text-[11.5px] font-mono tnum border cursor-pointer transition-colors ${
+                            active
+                              ? "bg-accent text-accent-fg border-accent font-semibold"
+                              : "bg-subtle text-muted border-line hover:text-ink hover:border-line-strong"
+                          }`}
+                        >
+                          <span>{g.label}</span>
+                          {lastPt && (
+                            <span className={active ? "opacity-80" : "text-faint"}>
+                              {formatMetricNumber(lastPt.value, selectedMetricMeta.unit)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
                     <div className="text-[10px] uppercase tracking-[0.04em] text-faint font-semibold">
                       Latest
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
-                      {formatMetricNumber(selectedMetricMeta.latest_value, selectedMetricMeta.unit)}
+                      {formatMetricNumber(
+                        activeMetricStats?.latest ?? selectedMetricMeta.latest_value,
+                        selectedMetricMeta.unit,
+                      )}
                     </div>
                   </div>
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
@@ -1599,7 +1747,10 @@ sdk.start();`,
                       Min
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
-                      {formatMetricNumber(selectedMetricMeta.min_value, selectedMetricMeta.unit)}
+                      {formatMetricNumber(
+                        activeMetricStats?.min ?? selectedMetricMeta.min_value,
+                        selectedMetricMeta.unit,
+                      )}
                     </div>
                   </div>
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
@@ -1607,7 +1758,10 @@ sdk.start();`,
                       Avg
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
-                      {formatMetricNumber(selectedMetricMeta.avg_value, selectedMetricMeta.unit)}
+                      {formatMetricNumber(
+                        activeMetricStats?.avg ?? selectedMetricMeta.avg_value,
+                        selectedMetricMeta.unit,
+                      )}
                     </div>
                   </div>
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
@@ -1615,13 +1769,16 @@ sdk.start();`,
                       Max
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
-                      {formatMetricNumber(selectedMetricMeta.max_value, selectedMetricMeta.unit)}
+                      {formatMetricNumber(
+                        activeMetricStats?.max ?? selectedMetricMeta.max_value,
+                        selectedMetricMeta.unit,
+                      )}
                     </div>
                   </div>
                 </div>
 
                 <MetricSparklineChart
-                  points={selectedMetricPoints}
+                  points={activeMetricPoints}
                   unit={selectedMetricMeta.unit}
                 />
 
@@ -1654,7 +1811,7 @@ sdk.start();`,
           <ResourceTable
             title="Logs"
             filter={logQuery}
-            filterPlaceholder="Search log message, attribute, trace..."
+            filterPlaceholder="Search log message, attr, trace..."
             onFilterChange={setLogQuery}
             summary={`${logsTotal.toLocaleString()} records`}
             actions={

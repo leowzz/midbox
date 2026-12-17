@@ -15,6 +15,7 @@ interface SplitBrowserProps {
   filter: string;
   filterPlaceholder?: string;
   filterResetValue?: string;
+  liveFilter?: boolean;
   onFilterChange: (val: string) => void;
   onFilterSubmit: (override?: string) => void;
   countLabel: string;
@@ -33,6 +34,7 @@ export function SplitBrowser({
   filter,
   filterPlaceholder = "Filter (*)",
   filterResetValue = "*",
+  liveFilter = false,
   onFilterChange,
   onFilterSubmit,
   countLabel,
@@ -127,9 +129,11 @@ export function SplitBrowser({
               <Kbd className="absolute right-1.5 pointer-events-none hidden sm:inline-flex">/</Kbd>
             )}
           </div>
-          <Button size="sm" onClick={() => onFilterSubmit()}>
-            Filter
-          </Button>
+          {!liveFilter && (
+            <Button size="sm" onClick={() => onFilterSubmit()}>
+              Filter
+            </Button>
+          )}
           {toolbarExtra}
         </div>
 

@@ -869,7 +869,10 @@ func (s *Store) QueryMetrics(name, service, q string, limit int) MetricsResult {
 			pts = append(pts, *m)
 		}
 		sort.Slice(pts, func(i, j int) bool {
-			return pts[i].TimeUnixNano < pts[j].TimeUnixNano
+			if pts[i].TimeUnixNano != pts[j].TimeUnixNano {
+				return pts[i].TimeUnixNano < pts[j].TimeUnixNano
+			}
+			return metricAttrSignature(pts[i].Attributes) < metricAttrSignature(pts[j].Attributes)
 		})
 		total := len(pts)
 		if len(pts) > limit {
@@ -933,13 +936,37 @@ func (s *Store) QueryMetrics(name, service, q string, limit int) MetricsResult {
 	}
 }
 
+func metricAttrSignature(attrs map[string]any) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte('\x1f')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(fmt.Sprint(attrs[k]))
+	}
+	return b.String()
+}
+
 func summarizeMetricPoints(pts []MetricRecord) MetricSeriesSummary {
 	latest := pts[0]
 	minVal := pts[0].Value
 	maxVal := pts[0].Value
 	sum := 0.0
+	seriesSet := make(map[string]struct{})
 	for _, p := range pts {
-		if p.TimeUnixNano >= latest.TimeUnixNano {
+		seriesSet[metricAttrSignature(p.Attributes)] = struct{}{}
+		if p.TimeUnixNano > latest.TimeUnixNano ||
+			(p.TimeUnixNano == latest.TimeUnixNano && metricAttrSignature(p.Attributes) < metricAttrSignature(latest.Attributes)) {
 			latest = p
 		}
 		if p.Value < minVal {
@@ -962,6 +989,7 @@ func summarizeMetricPoints(pts []MetricRecord) MetricSeriesSummary {
 		MaxValue:           maxVal,
 		AvgValue:           sum / float64(len(pts)),
 		PointCount:         len(pts),
+		SeriesCount:        len(seriesSet),
 		SelfMonitor:        strings.HasPrefix(latest.Name, "midbox."),
 	}
 }

@@ -163,7 +163,7 @@ export function SegmentedTabs({
   return (
     <div
       role="tablist"
-      className={`inline-flex items-center gap-0.5 p-[3px] rounded-[8px] bg-sidebar border border-line ${className}`}
+      className={`inline-flex items-center gap-0.5 p-[3px] rounded-[8px] bg-sidebar border border-line max-w-full overflow-x-auto ${className}`}
     >
       {items.map((item) => {
         const active = item.id === value;
@@ -174,7 +174,7 @@ export function SegmentedTabs({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] text-[12px] whitespace-nowrap cursor-pointer transition-all ${
+            className={`inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] text-[12px] whitespace-nowrap shrink-0 cursor-pointer transition-all ${
               active
                 ? "bg-surface text-ink font-semibold shadow-xs"
                 : "bg-transparent text-muted font-medium hover:text-ink"

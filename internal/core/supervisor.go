@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -259,8 +260,9 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		Options: mergedOpts,
 	}
 	if err := svc.Start(ctx, startOpts); err != nil {
-		s.setError(key, err)
-		return err
+		cleaned := cleanStartError(resolvedAddr, err)
+		s.setError(key, cleaned)
+		return cleaned
 	}
 
 	now := time.Now()
@@ -857,6 +859,35 @@ func (s *Supervisor) Overview() SystemOverview {
 		NamespaceConfigPath: s.cfgMgr.NamespacePath(cfg.ActiveProject),
 		DataDir:             cfg.DataDir,
 	}
+}
+
+type formattedStartError struct {
+	msg string
+	err error
+}
+
+func (e *formattedStartError) Error() string { return e.msg }
+func (e *formattedStartError) Unwrap() error { return e.err }
+
+func cleanStartError(addr string, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	// Avoid double prefix like "listen 127.0.0.1:9200: listen tcp 127.0.0.1:9200: bind: ..."
+	if prefix := "listen " + addr + ": "; strings.HasPrefix(msg, prefix) && strings.HasPrefix(msg[len(prefix):], "listen ") {
+		msg = msg[len(prefix):]
+	}
+	if strings.Contains(msg, "address already in use") {
+		return &formattedStartError{
+			msg: fmt.Sprintf("%s is already in use (port conflict)", addr),
+			err: err,
+		}
+	}
+	if msg != err.Error() {
+		return &formattedStartError{msg: msg, err: err}
+	}
+	return err
 }
 
 func (s *Supervisor) setError(key instanceKey, err error) {

@@ -24,6 +24,7 @@ interface LiveStreamDeckProps {
   events: StreamEventRow[];
   selectedEventId?: string | null;
   onSelectEvent: (ev: StreamEventRow) => void;
+  summary?: string;
   streamActions?: ReactNode;
   emptyText?: string;
 }
@@ -41,6 +42,7 @@ export function LiveStreamDeck({
   events,
   selectedEventId,
   onSelectEvent,
+  summary,
   streamActions,
   emptyText = "Waiting for incoming messages...",
 }: LiveStreamDeckProps) {
@@ -100,6 +102,11 @@ export function LiveStreamDeck({
                 className="field-input font-mono w-full h-7 !py-0 !pl-7 !pr-2 text-[12px]"
               />
             </div>
+            {summary && (
+              <span className="text-[11.5px] font-mono text-faint tnum whitespace-nowrap">
+                {summary}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <Button size="sm" onClick={onToggleStreaming}>

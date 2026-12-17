@@ -14,6 +14,7 @@ import {
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { IconButton, StatusDot } from "@/components/ui";
+import { getEngineVisual } from "@/workbenches/theme";
 
 interface SidebarProps {
   version: string;
@@ -324,23 +325,27 @@ export function Sidebar({
           Services
         </div>
         <div className="flex flex-col gap-0.5">
-          {services.map((s) => (
-            <button
-              key={s.meta.type}
-              type="button"
-              onClick={() => onSelectView(s.meta.type)}
-              className={navBtnCls(activeView === s.meta.type)}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                <EngineLogo type={s.meta.type} size={15} />
-                <span className="truncate">{s.meta.display_name}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 shrink-0">
-                <span className="text-[11px] text-faint font-mono tnum">:{s.port}</span>
-                <StatusDot state={s.state} />
-              </span>
-            </button>
-          ))}
+          {services.map((s) => {
+            const label = getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name;
+            return (
+              <button
+                key={s.meta.type}
+                type="button"
+                onClick={() => onSelectView(s.meta.type)}
+                title={`${s.meta.display_name} (:${s.port})`}
+                className={navBtnCls(activeView === s.meta.type)}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <EngineLogo type={s.meta.type} size={15} />
+                  <span className="truncate">{label}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] text-faint font-mono tnum">:{s.port}</span>
+                  <StatusDot state={s.state} />
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
@@ -469,7 +474,7 @@ export function MobileNav({
           }`}
         >
           <StatusDot state={s.state} />
-          <span>{s.meta.display_name}</span>
+          <span>{getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name}</span>
         </button>
       ))}
       <button

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -451,6 +452,13 @@ func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
 		}
 	}
 	s.mu.RUnlock()
+
+	sort.Slice(running, func(i, j int) bool {
+		if running[i].project != running[j].project {
+			return running[i].project < running[j].project
+		}
+		return running[i].service < running[j].service
+	})
 
 	now := time.Now().UnixNano()
 	resAttrs := s.selfResourceAttrs()

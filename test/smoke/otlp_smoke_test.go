@@ -288,26 +288,29 @@ func TestSmokeOTLP(t *testing.T) {
 		time.Sleep(1200 * time.Millisecond)
 		env.stopService(t, "redis")
 
-		// Verify service.name="midbox" traces (both console HTTP and lifecycle spans).
+		// Verify service.name="midbox" traces (meaningful HTTP lifecycle requests, not GET polling).
 		tracesRes := env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox", "limit": 100})
 		traces := tracesRes["traces"].([]any)
 		if len(traces) < 2 {
 			t.Fatalf("expected midbox self-monitoring traces, got %+v", tracesRes)
 		}
-		foundHTTP := false
-		foundStart := false
+		foundHTTPStart := false
+		foundHTTPStop := false
 		for _, item := range traces {
 			tr := item.(map[string]any)
 			root := tr["root_span"].(string)
 			if strings.Contains(root, "HTTP GET /api/overview") {
-				foundHTTP = true
+				t.Fatalf("read-only polling GET /api/overview must not be traced, got %+v", tr)
 			}
 			if strings.Contains(root, "/api/services/redis/start") || strings.Contains(root, "midbox.lifecycle.start_service") {
-				foundStart = true
+				foundHTTPStart = true
+			}
+			if strings.Contains(root, "/api/services/redis/stop") || strings.Contains(root, "midbox.lifecycle.stop_service") {
+				foundHTTPStop = true
 			}
 		}
-		if !foundHTTP || !foundStart {
-			t.Fatalf("expected HTTP /api/overview and redis start trace in midbox traces, got %+v", traces)
+		if !foundHTTPStart || !foundHTTPStop {
+			t.Fatalf("expected redis start and stop traces in midbox traces, got %+v", traces)
 		}
 
 		// Verify service.name="midbox" metrics (host + service metrics).
@@ -335,18 +338,22 @@ func TestSmokeOTLP(t *testing.T) {
 			t.Fatalf("expected midbox lifecycle logs, got %+v", logsRes)
 		}
 
-		// CRITICAL: verify inspecting OTLP repeatedly does NOT flood midbox traces (no feedback loop).
+		// CRITICAL: verify read-only console polling and workbench inspect calls do NOT flood midbox traces.
 		before := env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox", "limit": 200})
 		beforeCount := int(before["total"].(float64))
 		for i := 0; i < 6; i++ {
 			_ = env.inspect(t, "otlp", "summary", nil)
 			_ = env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox"})
 			_, _ = env.apiGet(t, "/api/health")
+			_, _ = env.apiGet(t, "/api/overview")
+			_, _ = env.apiGet(t, "/api/services")
+			_, _ = env.apiGet(t, "/api/projects")
+			_, _ = env.apiGet(t, "/api/catalog")
 		}
 		after := env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox", "limit": 200})
 		afterCount := int(after["total"].(float64))
 		if afterCount != beforeCount {
-			t.Fatalf("inspecting otlp or /api/health must not generate spans: before=%d after=%d", beforeCount, afterCount)
+			t.Fatalf("console polling or otlp inspect must not generate spans: before=%d after=%d", beforeCount, afterCount)
 		}
 	})
 

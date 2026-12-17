@@ -20,6 +20,7 @@ import {
   Button,
   EmptyState,
   IconButton,
+  Modal,
   SegmentedTabs,
   SlideDrawer,
 } from "@/components/ui";
@@ -224,7 +225,11 @@ export default function MailWorkbench({
   const [detailTab, setDetailTab] = useState<DetailSubTab>("html");
   const [copiedOtp, setCopiedOtp] = useState<string | null>(null);
   const [downloadingIdx, setDownloadingIdx] = useState<number | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
   const selectSeqRef = useRef(0);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
 
   // Stats / Quick Start state
   const [stats, setStats] = useState<MailStats | null>(null);
@@ -242,6 +247,7 @@ export default function MailWorkbench({
     `<div style="font-family:-apple-system,sans-serif;padding:20px;color:#161615;">\n  <h2 style="margin:0 0 8px;">Verify your request</h2>\n  <p style="margin:0 0 12px;color:#6c6c66;">Use the code below to continue:</p>\n  <div style="font-family:monospace;font-size:26px;font-weight:700;letter-spacing:6px;padding:12px 16px;background:#f7f7f4;border:1px solid #e5e5e0;border-radius:8px;display:inline-block;">628491</div>\n</div>`,
   );
   const [sendingTest, setSendingTest] = useState(false);
+  const [compError, setCompError] = useState<string | null>(null);
 
   const inspect = useCallback(
     <T,>(action: string, params: Record<string, unknown> = {}) =>
@@ -258,26 +264,6 @@ export default function MailWorkbench({
       // Non-fatal; metrics fallback comes from service snapshot
     }
   }, [inspect, running]);
-
-  const loadMessages = useCallback(
-    async (queryOverride?: string) => {
-      if (!running) return;
-      const q = queryOverride !== undefined ? queryOverride : appliedQuery;
-      try {
-        const res = await inspect<MailMessagesResult>("messages", {
-          q,
-          limit: 200,
-          offset: 0,
-        });
-        setMessages(res.messages || []);
-        setTotalCount(res.total ?? 0);
-        setUnreadCount(res.unread ?? 0);
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : String(err), true);
-      }
-    },
-    [appliedQuery, inspect, onToast, running],
-  );
 
   const selectMessage = useCallback(
     async (id: string) => {
@@ -314,6 +300,38 @@ export default function MailWorkbench({
     [inspect, onToast],
   );
 
+  const loadMessages = useCallback(
+    async (queryOverride?: string) => {
+      if (!running) return;
+      const q = queryOverride !== undefined ? queryOverride : appliedQuery;
+      try {
+        const res = await inspect<MailMessagesResult>("messages", {
+          q,
+          limit: 200,
+          offset: 0,
+        });
+        const list = res.messages || [];
+        setMessages(list);
+        setTotalCount(res.total ?? 0);
+        setUnreadCount(res.unread ?? 0);
+        if (list.length === 0) {
+          if (selectedIdRef.current !== null) {
+            setSelectedId(null);
+            setDetail(null);
+          }
+        } else if (
+          selectedIdRef.current === null ||
+          !list.some((m) => m.id === selectedIdRef.current)
+        ) {
+          void selectMessage(list[0].id);
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [appliedQuery, inspect, onToast, running, selectMessage],
+  );
+
   useEffect(() => {
     if (running) {
       void loadMessages(appliedQuery);
@@ -327,6 +345,17 @@ export default function MailWorkbench({
       setStats(null);
     }
   }, [project, running]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-filter inbox as user types (debounced)
+  useEffect(() => {
+    if (!running) return;
+    if (filterText === appliedQuery) return;
+    const timer = window.setTimeout(() => {
+      setAppliedQuery(filterText);
+      void loadMessages(filterText);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [appliedQuery, filterText, loadMessages, running]);
 
   const handleSearchSubmit = (override?: string) => {
     const next = override !== undefined ? override : filterText;
@@ -367,9 +396,11 @@ export default function MailWorkbench({
 
   const handleClearAll = async () => {
     if (totalCount === 0) return;
+    setClearingAll(true);
     try {
       const res = await inspect<{ deleted: number }>("clear");
       onToast(`Cleared ${res.deleted} emails`);
+      setConfirmClearOpen(false);
       setSelectedId(null);
       setDetail(null);
       await onRefresh();
@@ -377,6 +408,8 @@ export default function MailWorkbench({
       await loadStats();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setClearingAll(false);
     }
   };
 
@@ -403,9 +436,18 @@ export default function MailWorkbench({
     e.preventDefault();
     const to = compTo.trim();
     if (!to) {
-      onToast("Recipient (To) is required", true);
+      const msg = "Recipient (To) is required.";
+      setCompError(msg);
+      onToast(msg, true);
       return;
     }
+    if (!compText.trim() && !compHtml.trim()) {
+      const msg = "Enter a Plain Text or HTML body before sending.";
+      setCompError(msg);
+      onToast(msg, true);
+      return;
+    }
+    setCompError(null);
     setSendingTest(true);
     try {
       const res = await inspect<{ id: string }>("send_test", {
@@ -425,7 +467,9 @@ export default function MailWorkbench({
         void selectMessage(res.id);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
+      const msg = err instanceof Error ? err.message : String(err);
+      setCompError(msg);
+      onToast(msg, true);
     } finally {
       setSendingTest(false);
     }
@@ -888,7 +932,10 @@ await transporter.sendMail({
               size="sm"
               variant="primary"
               disabled={!running}
-              onClick={() => setComposerOpen(true)}
+              onClick={() => {
+                setCompError(null);
+                setComposerOpen(true);
+              }}
             >
               <Send className="w-3.5 h-3.5" />
               <span>Send Test Email</span>
@@ -902,8 +949,9 @@ await transporter.sendMail({
         {activeTab === "inbox" ? (
           <SplitBrowser
             filter={filterText}
-            filterPlaceholder="Search subject, from, to, body..."
+            filterPlaceholder="Search subject, from, body..."
             filterResetValue=""
+            liveFilter
             onFilterChange={(v) => setFilterText(v)}
             onFilterSubmit={handleSearchSubmit}
             countLabel={
@@ -927,7 +975,7 @@ await transporter.sendMail({
                 {totalCount > 0 && (
                   <IconButton
                     subtle
-                    onClick={() => void handleClearAll()}
+                    onClick={() => setConfirmClearOpen(true)}
                     title="Clear all emails"
                     aria-label="Clear all emails"
                   >
@@ -944,7 +992,7 @@ await transporter.sendMail({
                 : "No emails caught yet. Send a test email or seed demo messages."
             }
             onSelect={(id) => void selectMessage(id)}
-            defaultLeftWidth={320}
+            defaultLeftWidth={340}
             detailHeader={
               <>
                 <div className="flex items-center gap-2 min-w-0">
@@ -1159,10 +1207,20 @@ await transporter.sendMail({
         title="Send Test Email"
         subtitle={`Delivers directly into ${smtpHost}:${smtpPort} Inbox`}
         size="lg"
-        onClose={() => setComposerOpen(false)}
+        onClose={() => {
+          setCompError(null);
+          setComposerOpen(false);
+        }}
         footer={
           <>
-            <Button onClick={() => setComposerOpen(false)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setCompError(null);
+                setComposerOpen(false);
+              }}
+            >
+              Cancel
+            </Button>
             <Button
               type="submit"
               form="smtp-send-test-form"
@@ -1177,15 +1235,28 @@ await transporter.sendMail({
       >
         <form
           id="smtp-send-test-form"
+          noValidate
           onSubmit={(e) => void handleSendTestSubmit(e)}
           className="flex flex-col gap-3.5"
         >
+          {compError && (
+            <div
+              role="alert"
+              className="text-[12.5px] text-err bg-err-soft px-3 py-2 rounded-[7px]"
+            >
+              {compError}
+            </div>
+          )}
+
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">From</span>
             <input
               type="text"
               value={compFrom}
-              onChange={(e) => setCompFrom(e.target.value)}
+              onChange={(e) => {
+                setCompFrom(e.target.value);
+                if (compError) setCompError(null);
+              }}
               placeholder="noreply@midbox.local"
               className="field-input font-mono text-[12.5px] w-full"
             />
@@ -1198,9 +1269,11 @@ await transporter.sendMail({
             <input
               type="text"
               value={compTo}
-              onChange={(e) => setCompTo(e.target.value)}
+              onChange={(e) => {
+                setCompTo(e.target.value);
+                if (compError) setCompError(null);
+              }}
               placeholder="dev@midbox.local"
-              required
               className="field-input font-mono text-[12.5px] w-full"
             />
           </label>
@@ -1221,7 +1294,10 @@ await transporter.sendMail({
             <textarea
               rows={4}
               value={compText}
-              onChange={(e) => setCompText(e.target.value)}
+              onChange={(e) => {
+                setCompText(e.target.value);
+                if (compError) setCompError(null);
+              }}
               placeholder="Plain text content..."
               className="field-input font-mono text-[12px] w-full resize-y"
             />
@@ -1234,13 +1310,44 @@ await transporter.sendMail({
             <textarea
               rows={6}
               value={compHtml}
-              onChange={(e) => setCompHtml(e.target.value)}
+              onChange={(e) => {
+                setCompHtml(e.target.value);
+                if (compError) setCompError(null);
+              }}
               placeholder="<div>Optional HTML content...</div>"
               className="field-input font-mono text-[12px] w-full resize-y"
             />
           </label>
         </form>
       </SlideDrawer>
+
+      {/* Clear All Emails Confirmation Modal */}
+      <Modal
+        open={confirmClearOpen}
+        title="Clear Inbox"
+        onClose={() => setConfirmClearOpen(false)}
+      >
+        <div className="px-[18px] py-4 flex flex-col gap-4">
+          <p className="m-0 text-[13px] text-muted leading-relaxed">
+            Delete all <strong className="text-ink font-mono">{totalCount}</strong> caught{" "}
+            {totalCount === 1 ? "email" : "emails"} from this namespace? This action cannot be
+            undone.
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <Button onClick={() => setConfirmClearOpen(false)} disabled={clearingAll}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={clearingAll}
+              onClick={() => void handleClearAll()}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{clearingAll ? "Clearing..." : "Clear All"}</span>
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </>
   );
 }

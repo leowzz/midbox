@@ -136,6 +136,7 @@ type MetricSeriesSummary struct {
 	MaxValue           float64 `json:"max_value"`
 	AvgValue           float64 `json:"avg_value"`
 	PointCount         int     `json:"point_count"`
+	SeriesCount        int     `json:"series_count,omitempty"`
 	SelfMonitor        bool    `json:"self_monitor"`
 }
 

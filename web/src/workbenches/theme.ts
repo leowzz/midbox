@@ -17,6 +17,7 @@ import {
 
 export interface EngineVisual {
   shortCode: string;
+  navLabel?: string;
   colorVar: string;
   icon: LucideIcon;
   primitiveLabel: string;
@@ -73,24 +74,28 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
   },
   smtp: {
     shortCode: "SM",
+    navLabel: "SMTP Mail",
     colorVar: "var(--engine-smtp)",
     icon: Mail,
     primitiveLabel: "SplitBrowser + MailViewer",
   },
   rabbitmq: {
     shortCode: "RM",
+    navLabel: "RabbitMQ",
     colorVar: "var(--engine-rabbitmq)",
     icon: Layers,
     primitiveLabel: "ResourceTable + LiveStreamDeck",
   },
   nats: {
     shortCode: "NT",
+    navLabel: "NATS Core",
     colorVar: "var(--engine-nats)",
     icon: Send,
     primitiveLabel: "LiveStreamDeck + ResourceTable",
   },
   otlp: {
     shortCode: "OT",
+    navLabel: "OTLP",
     colorVar: "var(--engine-otlp)",
     icon: Activity,
     primitiveLabel: "Waterfall + SplitBrowser",

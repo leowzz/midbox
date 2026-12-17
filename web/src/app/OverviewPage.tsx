@@ -177,14 +177,23 @@ export function OverviewPage({
                 </div>
 
                 {s.last_error && (
-                  <div className="text-[12px] text-err bg-err-soft px-2.5 py-2 rounded-[7px] font-mono break-words">
-                    {s.last_error}
+                  <div className="text-[12px] text-err bg-err-soft px-2.5 py-2 rounded-[7px] font-mono break-words flex items-center justify-between gap-2">
+                    <span className="min-w-0 leading-snug">{s.last_error}</span>
+                    {/already in use|port/i.test(s.last_error) && (
+                      <Button
+                        size="xs"
+                        onClick={() => onConfigure(s)}
+                        className="shrink-0 font-sans"
+                      >
+                        Change Port
+                      </Button>
+                    )}
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2.5 flex-wrap">
+                <div className="mt-auto pt-0.5 flex items-center justify-between gap-2 flex-wrap">
                   <AddrChip addr={addr} onCopy={onCopy} />
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 ml-auto">
                     <IconButton
                       subtle
                       onClick={() => onConfigure(s)}

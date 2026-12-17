@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Copy,
   Eraser,
@@ -167,6 +167,49 @@ function displayExchangeName(name: string): string {
   return name === "" ? "(AMQP default)" : name;
 }
 
+function sampleRoutingKeyForPattern(pattern: string): string {
+  const trimmed = pattern.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .split(".")
+    .map((seg, idx) => {
+      if (seg === "#") return idx === 0 ? "demo.event" : "sample";
+      if (seg === "*") return idx === 0 ? "demo" : "us";
+      return seg;
+    })
+    .join(".");
+}
+
+function pickDefaultPublishTarget(
+  exchanges: ExchangeInfo[],
+  queues: QueueInfo[],
+  bindings: BindingInfo[],
+): { exchange: string; routingKey: string } {
+  const isDlx = (name: string) => /(^|[._-])(dlx|dlq|dead)/i.test(name);
+  const nonDlxBinding = bindings.find((b) => b.exchange !== "" && !isDlx(b.exchange));
+  if (nonDlxBinding) {
+    return {
+      exchange: nonDlxBinding.exchange,
+      routingKey: sampleRoutingKeyForPattern(nonDlxBinding.routing_key),
+    };
+  }
+  const anyBinding = bindings.find((b) => b.exchange !== "");
+  if (anyBinding) {
+    return {
+      exchange: anyBinding.exchange,
+      routingKey: sampleRoutingKeyForPattern(anyBinding.routing_key),
+    };
+  }
+  if (queues.length > 0) {
+    return { exchange: "", routingKey: queues[0].name };
+  }
+  const nonDlxCustom = exchanges.find((e) => !e.built_in && !isDlx(e.name));
+  if (nonDlxCustom) {
+    return { exchange: nonDlxCustom.name, routingKey: "demo.event" };
+  }
+  return { exchange: "", routingKey: "" };
+}
+
 function formatClock(tsMs: number): string {
   const d = new Date(tsMs);
   if (Number.isNaN(d.getTime())) return "--:--:--";
@@ -265,8 +308,9 @@ export default function RabbitMQWorkbench({
   const [creatingBinding, setCreatingBinding] = useState(false);
 
   // Publish Tab + Activity LiveStreamDeck
-  const [pubExchange, setPubExchange] = useState("orders.topic");
-  const [pubRoutingKey, setPubRoutingKey] = useState("order.created.us");
+  const [pubExchange, setPubExchange] = useState("");
+  const [pubRoutingKey, setPubRoutingKey] = useState("");
+  const pubInitializedRef = useRef(false);
   const [pubDeliveryMode, setPubDeliveryMode] = useState<1 | 2>(2);
   const [pubContentType, setPubContentType] = useState("application/json");
   const [pubExpiration, setPubExpiration] = useState("");
@@ -322,10 +366,11 @@ export default function RabbitMQWorkbench({
       ]);
       const qList = qRes.queues || [];
       const exList = exRes.exchanges || [];
+      const bList = bRes.bindings || [];
       setOverview(ov);
       setExchanges(exList);
       setQueues(qList);
-      setBindings(bRes.bindings || []);
+      setBindings(bList);
       setConnections(cRes.connections || []);
       setActivity(actRes.events || []);
 
@@ -333,11 +378,17 @@ export default function RabbitMQWorkbench({
       setSelectedExchange((prev) =>
         prev ? exList.find((e) => e.name === prev.name) ?? null : null,
       );
-      setPubExchange((prev) => {
-        if (exList.some((e) => e.name === prev)) return prev;
-        const nonDefault = exList.find((e) => !e.built_in);
-        return nonDefault ? nonDefault.name : "";
-      });
+      const suggested = pickDefaultPublishTarget(exList, qList, bList);
+      if (!pubInitializedRef.current) {
+        pubInitializedRef.current = true;
+        setPubExchange(suggested.exchange);
+        setPubRoutingKey(suggested.routingKey);
+        setQpExchange(suggested.exchange);
+        setQpRoutingKey(suggested.routingKey);
+      } else {
+        setPubExchange((prev) => (exList.some((e) => e.name === prev) ? prev : suggested.exchange));
+        setQpExchange((prev) => (exList.some((e) => e.name === prev) ? prev : suggested.exchange));
+      }
       setNbQueue((prev) => (prev && qList.some((q) => q.name === prev) ? prev : qList[0]?.name || ""));
       setExBindQueue((prev) =>
         prev && qList.some((q) => q.name === prev) ? prev : qList[0]?.name || "",
@@ -368,6 +419,7 @@ export default function RabbitMQWorkbench({
 
   // Initial load on project / running state change
   useEffect(() => {
+    pubInitializedRef.current = false;
     setSelectedQueue(null);
     setSelectedExchange(null);
     setSelectedActivity(null);
@@ -417,6 +469,7 @@ export default function RabbitMQWorkbench({
     setSeeding(true);
     try {
       await inspect("seed_demo");
+      pubInitializedRef.current = false;
       onToast("Seeded demo RabbitMQ exchanges, queues, bindings & messages");
       await onRefresh();
       await loadAll();
@@ -857,10 +910,21 @@ await ch.consume("${sampleQueue}", (msg) => {
   }, [amqpUrl, password, queues, service.host, service.port, username, vhost]);
 
   const runtimeRows = useMemo(() => {
-    const rows: Array<{ key: string; value: string }> = [
+    const rows: Array<{ key: string; value: ReactNode }> = [
+      {
+        key: "amqp_url",
+        value: (
+          <div className="flex items-center justify-between gap-2">
+            <span>{amqpUrl}</span>
+            <Button size="xs" variant="subtle" onClick={() => onCopy(amqpUrl)}>
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </Button>
+          </div>
+        ),
+      },
       { key: "protocol", value: service.meta.protocol },
       { key: "engine", value: service.meta.engine },
-      { key: "amqp_url", value: amqpUrl },
       { key: "vhost", value: vhost },
       { key: "data_dir", value: service.data_dir || "-" },
       { key: "uptime", value: formatDuration(service.metrics.uptime_seconds || 0) },
@@ -880,12 +944,23 @@ await ch.consume("${sampleQueue}", (msg) => {
       });
     }
     return rows;
-  }, [amqpUrl, overview, service, vhost]);
+  }, [amqpUrl, onCopy, overview, service, vhost]);
 
   const nonDefaultExchanges = useMemo(
     () => exchanges.filter((e) => e.name !== ""),
     [exchanges],
   );
+
+  const suggestRoutingKeyForExchange = (exchangeName: string): string => {
+    if (exchangeName === "") {
+      return queues[0]?.name || "";
+    }
+    const matchingBinding = bindings.find((b) => b.exchange === exchangeName);
+    if (matchingBinding) {
+      return sampleRoutingKeyForPattern(matchingBinding.routing_key);
+    }
+    return "";
+  };
 
   const quickPublishForm = (compact: boolean) => (
     <form
@@ -897,7 +972,11 @@ await ch.consume("${sampleQueue}", (msg) => {
       <select
         aria-label="Quick publish exchange"
         value={qpExchange}
-        onChange={(e) => setQpExchange(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value;
+          setQpExchange(next);
+          setQpRoutingKey(suggestRoutingKeyForExchange(next));
+        }}
         className="field-input font-mono h-6 !py-0 !px-2 text-[11.5px] max-w-[165px] shrink-0"
       >
         {exchanges.map((ex) => (
@@ -916,6 +995,7 @@ await ch.consume("${sampleQueue}", (msg) => {
       <span className="text-line-strong select-none">|</span>
       <input
         type="text"
+        data-dock-focus={!compact ? "" : undefined}
         value={qpPayload}
         onChange={(e) => setQpPayload(e.target.value)}
         autoComplete="off"
@@ -955,9 +1035,14 @@ await ch.consume("${sampleQueue}", (msg) => {
         allowWhenStopped={activeTab === "quickstart"}
         actions={
           <>
-            <Button size="sm" disabled={!running} onClick={() => setNewQueueOpen(true)}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Queue</span>
+            <Button
+              size="sm"
+              disabled={!running || seeding}
+              onClick={() => void handleSeedDemo()}
+              title="Seed demo exchanges, queues, bindings, and messages"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{seeding ? "Seeding..." : "Seed Demo"}</span>
             </Button>
             <Button size="sm" disabled={!running} onClick={() => setNewExchangeOpen(true)}>
               <Plus className="w-3.5 h-3.5" />
@@ -967,10 +1052,10 @@ await ch.consume("${sampleQueue}", (msg) => {
               size="sm"
               variant="primary"
               disabled={!running}
-              onClick={() => setActiveTab("publish")}
+              onClick={() => setNewQueueOpen(true)}
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>Publish</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Queue</span>
             </Button>
           </>
         }
@@ -1242,7 +1327,11 @@ await ch.consume("${sampleQueue}", (msg) => {
                   <span className="text-[11.5px] text-muted">Exchange</span>
                   <select
                     value={pubExchange}
-                    onChange={(e) => setPubExchange(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setPubExchange(next);
+                      setPubRoutingKey(suggestRoutingKeyForExchange(next));
+                    }}
                     className="field-input font-mono text-[12px]"
                   >
                     {exchanges.map((ex) => (
