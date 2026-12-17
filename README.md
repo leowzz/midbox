@@ -26,12 +26,16 @@
 
 ## 当前内置与规划
 
-- **Redis（`:6379`，已内置）**：内存数据结构 + 索引跳表（SkipList）ZSet，1 万成员 `ZRANGE` O(log N) 亚毫秒级；原生 RESP2 AOF 持久化（`everysec` / `always` / `no`）与原子 `BGREWRITEAOF`；支持 Pipeline 及 65+ 常用命令（String / Hash / List / Set / ZSet / TTL / PubSub / MULTI-EXEC / Multi-DB / AUTH）。
-- **S3 Storage（`:9000`，已内置）**：本地流式文件实体 + 元数据索引，支持 Path/Virtual-Host 路由、Multipart 分片上传、Range 下载、AWS SigV4 与预签名 URL，配套 Storage Workbench。
-- **Kafka（`:9092`，已内置）**：分段顺序追加日志（Segmented Append-Only Log）+ 稀疏偏移索引，原生 Kafka Wire 协议（Produce / Fetch / Metadata / Consumer Group / Offset 管理），配套 Stream Workbench。
-- **MQTT Broker（`:1883`，已内置）**：Topic Trie 路由 + Retained WAL，支持 MQTT v3.1.1 & v5.0、QoS 0/1/2、共享订阅与 WebSocket 传输，配套 Pub/Sub Workbench。
-- **Elasticsearch（`:9200`，已内置）**：倒排索引 + BM25 相关性排序 + WAL，支持中英文/Unicode 分词、全文/布尔/范围查询与聚合及 ES REST API，配套 Search Workbench。
-- **MongoDB（`:27017`，已内置）**：BSON 编解码 + 二级索引存储 + WAL，原生 OP_MSG Wire 协议，支持 CRUD、查询过滤与 Aggregation Pipeline，配套 Document Workbench。
+| 中间件 | 默认端口 | 协议 | 存储与持久化 | 控制台工作台 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Redis**（`redis`） | `:6379` | RESP2 / Inline / Pipeline | 内存 + SkipList ZSet + `appendonly.aof`（原子重写） | Keys / Runtime / CLI |
+| **Kafka**（`kafka`） | `:9092` | Kafka Wire（17 个 API Key） | 分段顺序日志 + 4 KB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
+| **Elasticsearch**（`es`） | `:9200` | ES 8.14 兼容 HTTP JSON | 内存倒排索引 + BM25 + 中英文分词 + WAL/Snapshot | Dev Console / Indices |
+| **MongoDB**（`mongo`） | `:27017` | `OP_MSG` / `OP_QUERY` + BSON | 内存文档 + 二级哈希索引 + 二进制 BSON WAL/Snapshot | Collections / Query & Pipeline |
+| **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML + SigV4 / 预签名 | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
+| **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS `/mqtt`） | Topic Trie 路由 + `retained.json` 持久化 | Live Stream / Retained / Clients |
+
+- **详细能力与边界**：各引擎支持的命令/API/查询聚合操作符、配置参数以及明确不支持的特性，详见 [**中间件功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)。
 - **规划扩展**：MySQL / PostgreSQL（SQLite WAL + Group Commit）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
 
 ## 快速开始
@@ -69,11 +73,29 @@ internal/services/mqtt/     嵌入式 MQTT Broker (MQTT v3.1.1 & v5 / Topic Trie
 internal/services/es/       嵌入式 Elasticsearch (ES HTTP JSON / Inverted Index / BM25)
 internal/services/mongo/    嵌入式 MongoDB (OP_MSG / BSON / Secondary Index / Aggregation)
 web/src/workbenches/        按引擎懒加载的统一 Web 控制台工作台 (React 19 + Vite)
+test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 6 款中间件)
+docs/                       功能与兼容边界清单、冒烟测试规范
 ```
+
+## 文档
+
+- [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：6 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
+- [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
 
 ## 测试与压测
 
 ```bash
+# 运行全部单元测试与冒烟测试
 make test
+
+# 仅运行端到端冒烟测试（真实协议端口 + Inspector + 重启持久化）
+make smoke
+
+# 运行指定中间件冒烟测试（如 Kafka）
+make smoke-svc SVC=Kafka
+# 或直接指定测试函数
+go test -race -v ./test/smoke -run TestSmokeKafka
+
+# 运行基准压测
 make bench
 ```

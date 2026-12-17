@@ -1,0 +1,151 @@
+package smoke
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestSmokeConsole(t *testing.T) {
+	env := startEnv(t)
+
+	t.Run("control_plane/health_and_catalog", func(t *testing.T) {
+		status, body := env.apiGet(t, "/api/health")
+		if status != http.StatusOK || body["status"] != "ok" {
+			t.Fatalf("GET /api/health unexpected: status=%d body=%+v", status, body)
+		}
+
+		status, cat := env.apiGet(t, "/api/catalog")
+		if status != http.StatusOK {
+			t.Fatalf("GET /api/catalog status=%d", status)
+		}
+		regList, ok := cat["registered"].([]any)
+		if !ok || len(regList) != 6 {
+			t.Fatalf("expected 6 registered middlewares, got %+v", cat["registered"])
+		}
+		seen := map[string]bool{}
+		for _, item := range regList {
+			m := item.(map[string]any)
+			seen[m["type"].(string)] = true
+		}
+		for _, want := range []string{"redis", "kafka", "es", "mongo", "s3", "mqtt"} {
+			if !seen[want] {
+				t.Fatalf("missing middleware %q in catalog: %+v", want, seen)
+			}
+		}
+	})
+
+	t.Run("control_plane/overview", func(t *testing.T) {
+		status, ov := env.apiGet(t, "/api/overview")
+		if status != http.StatusOK {
+			t.Fatalf("GET /api/overview status=%d", status)
+		}
+		if ov["active_project"] != "default" {
+			t.Fatalf("expected active_project=default, got %v", ov["active_project"])
+		}
+		if int(ov["total_services"].(float64)) != 6 {
+			t.Fatalf("expected total_services=6, got %v", ov["total_services"])
+		}
+		if !strings.HasPrefix(ov["data_dir"].(string), env.tempDir) {
+			t.Fatalf("expected isolated data_dir under %s, got %v", env.tempDir, ov["data_dir"])
+		}
+	})
+
+	t.Run("projects/create_activate_delete", func(t *testing.T) {
+		status, created := env.apiPost(t, "/api/projects", map[string]any{
+			"name":        "smoke-staging",
+			"description": "Isolated staging workspace",
+			"activate":    false,
+		})
+		if status != http.StatusCreated || created["name"] != "smoke-staging" {
+			t.Fatalf("create project failed: status=%d body=%+v", status, created)
+		}
+
+		status, list := env.apiGet(t, "/api/projects")
+		if status != http.StatusOK || list["active"] != "default" {
+			t.Fatalf("list projects unexpected: status=%d body=%+v", status, list)
+		}
+		if len(list["projects"].([]any)) != 2 {
+			t.Fatalf("expected 2 projects, got %+v", list["projects"])
+		}
+
+		status, act := env.apiPost(t, "/api/projects/smoke-staging/activate", nil)
+		if status != http.StatusOK || act["active"] != "smoke-staging" {
+			t.Fatalf("activate project failed: status=%d body=%+v", status, act)
+		}
+
+		_, ov := env.apiGet(t, "/api/overview")
+		if ov["active_project"] != "smoke-staging" {
+			t.Fatalf("overview active_project=%v want smoke-staging", ov["active_project"])
+		}
+
+		// Default project cannot be deleted.
+		status, _ = env.apiDelete(t, "/api/projects/default")
+		if status != http.StatusBadRequest {
+			t.Fatalf("expected 400 deleting default project, got %d", status)
+		}
+
+		// Delete created project; active workspace falls back to default.
+		status, del := env.apiDelete(t, "/api/projects/smoke-staging?purge=true")
+		if status != http.StatusOK || del["deleted"] != "smoke-staging" {
+			t.Fatalf("delete project failed: status=%d body=%+v", status, del)
+		}
+		_, ovAfter := env.apiGet(t, "/api/overview")
+		if ovAfter["active_project"] != "default" {
+			t.Fatalf("expected fallback to default project, got %v", ovAfter["active_project"])
+		}
+	})
+
+	t.Run("services/config_and_lifecycle", func(t *testing.T) {
+		port := allocFreePort(t)
+		env.ports["redis"] = port
+
+		status, upd := env.apiPut(t, "/api/services/redis/config", map[string]any{
+			"host": "127.0.0.1",
+			"port": port,
+			"options": map[string]any{
+				"aof":       true,
+				"fsync":     "no",
+				"databases": 16,
+			},
+		})
+		if status != http.StatusOK || upd["status"] != "updated" {
+			t.Fatalf("update redis config failed: status=%d body=%+v", status, upd)
+		}
+
+		status, startRes := env.apiPost(t, "/api/services/redis/start", nil)
+		if status != http.StatusOK || startRes["status"] != "running" {
+			t.Fatalf("start redis failed: status=%d body=%+v", status, startRes)
+		}
+
+		_, ov := env.apiGet(t, "/api/overview")
+		if int(ov["running_count"].(float64)) != 1 {
+			t.Fatalf("expected running_count=1, got %v", ov["running_count"])
+		}
+
+		status, svcs := env.apiGet(t, "/api/services")
+		if status != http.StatusOK {
+			t.Fatalf("GET /api/services status=%d", status)
+		}
+		foundRunning := false
+		for _, item := range svcs["services"].([]any) {
+			m := item.(map[string]any)
+			if m["meta"].(map[string]any)["type"] == "redis" {
+				if m["state"] == "running" && int(m["port"].(float64)) == port {
+					foundRunning = true
+				}
+			}
+		}
+		if !foundRunning {
+			t.Fatalf("redis not listed as running on port %d", port)
+		}
+
+		env.restartService(t, "redis")
+		env.stopService(t, "redis")
+
+		_, ovStopped := env.apiGet(t, "/api/overview")
+		if int(ovStopped["running_count"].(float64)) != 0 {
+			t.Fatalf("expected running_count=0 after stop, got %v", ovStopped["running_count"])
+		}
+	})
+}

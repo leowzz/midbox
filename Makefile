@@ -5,7 +5,7 @@ DEV_ADDR ?= 127.0.0.1:8080
 DEV_UI_PORT ?= 5173
 DEV_ARGS ?=
 
-.PHONY: build-ui build run dev dev-api dev-ui test bench release clean
+.PHONY: build-ui build run dev dev-api dev-ui test smoke smoke-svc bench release clean
 
 build-ui:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
@@ -34,6 +34,14 @@ dev:
 
 test:
 	go test -race -v ./...
+
+smoke:
+	go test -race -v -count=1 ./test/smoke/...
+
+# Run a single middleware smoke suite: make smoke-svc SVC=Kafka
+# (or: go test -race -v ./test/smoke -run TestSmokeKafka)
+smoke-svc:
+	go test -race -v -count=1 ./test/smoke -run "TestSmoke$(SVC)"
 
 bench:
 	go test -bench=. -benchmem ./internal/services/...
