@@ -72,6 +72,7 @@ type Supervisor struct {
 	version   string
 	startedAt time.Time
 	instances map[instanceKey]*managedInstance
+	telemetry *TelemetryHub
 }
 
 // NewSupervisor creates the control plane orchestrator.
@@ -79,7 +80,7 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Supervisor{
+	s := &Supervisor{
 		cfgMgr:    cfgMgr,
 		registry:  registry,
 		logger:    logger,
@@ -87,6 +88,8 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 		startedAt: time.Now(),
 		instances: make(map[instanceKey]*managedInstance),
 	}
+	s.telemetry = NewTelemetryHub(s.collectSelfMonitorMetrics)
+	return s
 }
 
 // Registry exposes the plugin registry.
@@ -159,10 +162,22 @@ func (s *Supervisor) Shutdown(ctx context.Context) {
 			s.logger.Warn("error stopping service during shutdown", "project", k.project, "service", k.service, "err", err)
 		}
 	}
+	s.telemetry.Close()
 }
 
 // StartService launches a middleware instance inside the specified project.
-func (s *Supervisor) StartService(ctx context.Context, project, serviceType string) error {
+func (s *Supervisor) StartService(ctx context.Context, project, serviceType string) (retErr error) {
+	start := time.Now()
+	var resolvedAddr string
+	defer func() {
+		if retErr != nil {
+			attrs := map[string]any{"midbox.project": project, "midbox.service": serviceType}
+			if resolvedAddr != "" {
+				attrs["midbox.addr"] = resolvedAddr
+			}
+			s.emitLifecycleTelemetry(ctx, "start_service", start, attrs, retErr)
+		}
+	}()
 	meta, ok := s.registry.Meta(serviceType)
 	if !ok {
 		return fmt.Errorf("middleware %q is not registered", serviceType)
@@ -185,6 +200,7 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		svcCfg.Port = meta.DefaultPort
 	}
 	mergedOpts := mergeDefaults(meta, svcCfg.Options)
+	resolvedAddr = fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port)
 
 	key := instanceKey{project: project, service: serviceType}
 
@@ -253,6 +269,10 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 	inst.startedAt = &now
 	s.mu.Unlock()
 
+	if sink, ok := svc.(TelemetrySink); ok {
+		s.telemetry.Attach(project+"/"+serviceType, sink)
+	}
+
 	_ = s.cfgMgr.Update(func(c *config.Config) error {
 		p := c.Projects[project]
 		if p.Services == nil {
@@ -268,7 +288,12 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		return nil
 	})
 
-	s.logger.Info("service started", "project", project, "service", serviceType, "addr", fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port))
+	s.emitLifecycleTelemetry(ctx, "start_service", start, map[string]any{
+		"midbox.project": project,
+		"midbox.service": serviceType,
+		"midbox.addr":    resolvedAddr,
+	}, nil)
+	s.logger.InfoContext(contextWithSkipTelemetryLog(ctx), "service started", "project", project, "service", serviceType, "addr", resolvedAddr)
 	return nil
 }
 
@@ -278,6 +303,7 @@ func (s *Supervisor) StopService(ctx context.Context, project, serviceType strin
 }
 
 func (s *Supervisor) stopService(ctx context.Context, project, serviceType string, persistDisable bool) error {
+	start := time.Now()
 	key := instanceKey{project: project, service: serviceType}
 
 	s.mu.Lock()
@@ -297,6 +323,10 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 	svc := inst.service
 	s.mu.Unlock()
 
+	if _, ok := svc.(TelemetrySink); ok {
+		s.telemetry.Detach(project + "/" + serviceType)
+	}
+
 	err := svc.Stop(ctx)
 
 	s.mu.Lock()
@@ -312,7 +342,11 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 	if persistDisable {
 		_ = s.setEnabled(project, serviceType, false)
 	}
-	s.logger.Info("service stopped", "project", project, "service", serviceType)
+	s.emitLifecycleTelemetry(ctx, "stop_service", start, map[string]any{
+		"midbox.project": project,
+		"midbox.service": serviceType,
+	}, err)
+	s.logger.InfoContext(contextWithSkipTelemetryLog(ctx), "service stopped", "project", project, "service", serviceType)
 	return err
 }
 
@@ -397,7 +431,15 @@ func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]str
 }
 
 // UpdateServiceConfig updates host/port/options for a service, restarting it if currently running.
-func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) error {
+func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) (retErr error) {
+	start := time.Now()
+	defer func() {
+		s.emitLifecycleTelemetry(ctx, "update_service_config", start, map[string]any{
+			"midbox.project": project,
+			"midbox.service": serviceType,
+			"midbox.addr":    fmt.Sprintf("%s:%d", host, port),
+		}, retErr)
+	}()
 	meta, ok := s.registry.Meta(serviceType)
 	if !ok {
 		return fmt.Errorf("middleware %q is not registered", serviceType)
@@ -539,7 +581,13 @@ func (s *Supervisor) CreateProject(name, description string) error {
 }
 
 // CreateProjectWithServices creates a new isolated namespace and marks requested services as enabled.
-func (s *Supervisor) CreateProjectWithServices(name, description string, enabledServices []string) error {
+func (s *Supervisor) CreateProjectWithServices(name, description string, enabledServices []string) (retErr error) {
+	start := time.Now()
+	defer func() {
+		s.emitLifecycleTelemetry(context.Background(), "create_project", start, map[string]any{
+			"midbox.project": name,
+		}, retErr)
+	}()
 	if !validProjectName.MatchString(name) {
 		return fmt.Errorf("invalid project name %q (use 1-32 alphanumeric, _ or -)", name)
 	}
@@ -682,7 +730,14 @@ func (s *Supervisor) ActivateProject(ctx context.Context, name string) error {
 }
 
 // DeleteProject stops all services in a non-default project and removes its configuration.
-func (s *Supervisor) DeleteProject(ctx context.Context, name string, purgeData bool) error {
+func (s *Supervisor) DeleteProject(ctx context.Context, name string, purgeData bool) (retErr error) {
+	start := time.Now()
+	defer func() {
+		s.emitLifecycleTelemetry(ctx, "delete_project", start, map[string]any{
+			"midbox.project":    name,
+			"midbox.purge_data": purgeData,
+		}, retErr)
+	}()
 	if name == "default" {
 		return fmt.Errorf("cannot delete default project")
 	}
@@ -737,14 +792,14 @@ func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
 			sc.Port = meta.DefaultPort
 		}
 		snap := ServiceSnapshot{
-			Project:  project,
-			Meta:     meta,
-			Enabled:  sc.Enabled,
-			Host:     sc.Host,
-			Port:     sc.Port,
-			Options:  mergeDefaults(meta, sc.Options),
-			DataDir:  filepath.Join(cfg.DataDir, project, meta.Type),
-			State:    StateStopped,
+			Project: project,
+			Meta:    meta,
+			Enabled: sc.Enabled,
+			Host:    sc.Host,
+			Port:    sc.Port,
+			Options: mergeDefaults(meta, sc.Options),
+			DataDir: filepath.Join(cfg.DataDir, project, meta.Type),
+			State:   StateStopped,
 		}
 		if inst, ok := s.instances[instanceKey{project: project, service: meta.Type}]; ok {
 			snap.State = inst.state

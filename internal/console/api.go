@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -81,7 +82,7 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 
 	s.httpServer = &http.Server{
 		Addr:              addr,
-		Handler:           withCORS(mux),
+		Handler:           withCORS(s.withTelemetry(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s
@@ -368,5 +369,70 @@ func withCORS(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+func shouldTraceConsolePath(p string) bool {
+	if !strings.HasPrefix(p, "/api/") {
+		return false
+	}
+	if p == "/api/health" || strings.Contains(p, "/services/otlp/inspect") {
+		return false
+	}
+	return true
+}
+
+func (s *Server) withTelemetry(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.supervisor == nil || !s.supervisor.TelemetryActive() || !shouldTraceConsolePath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		traceID := core.NewTraceID()
+		spanID := core.NewSpanID()
+		ctx := core.ContextWithSpan(r.Context(), traceID, spanID)
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r.WithContext(ctx))
+
+		end := time.Now()
+		statusCode := "OK"
+		if rec.status >= 500 {
+			statusCode = "ERROR"
+		}
+		attrs := map[string]any{
+			"http.method":      r.Method,
+			"http.route":       r.URL.Path,
+			"http.status_code": rec.status,
+		}
+		if r.URL.RawQuery != "" {
+			attrs["url.query"] = r.URL.RawQuery
+		}
+		s.supervisor.EmitTelemetrySpan(core.TelemetrySpan{
+			TraceID:           traceID,
+			SpanID:            spanID,
+			Name:              fmt.Sprintf("HTTP %s %s", r.Method, r.URL.Path),
+			Kind:              "SERVER",
+			Service:           "midbox",
+			StartTimeUnixNano: start.UnixNano(),
+			EndTimeUnixNano:   end.UnixNano(),
+			StatusCode:        statusCode,
+			Attributes:        attrs,
+		})
 	})
 }
