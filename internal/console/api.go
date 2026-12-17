@@ -113,13 +113,8 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"registered": s.supervisor.Registry().List(),
 		"planned": []map[string]any{
-			{"type": "s3", "display_name": "S3 / Object Storage", "category": "storage", "engine": "Pebble Metadata + Local FS", "protocol": "S3 HTTP", "default_port": 9000, "workbench": "storage"},
 			{"type": "mysql", "display_name": "MySQL", "category": "database", "engine": "SQLite WAL + Group Commit", "protocol": "MySQL Wire", "default_port": 3306, "workbench": "sql"},
 			{"type": "postgres", "display_name": "PostgreSQL", "category": "database", "engine": "SQLite WAL + PG Rewrite", "protocol": "PG Wire v3", "default_port": 5432, "workbench": "sql"},
-			{"type": "mongo", "display_name": "MongoDB", "category": "database", "engine": "SQLite JSONB + Index Pushdown", "protocol": "OP_MSG / BSON", "default_port": 27017, "workbench": "document"},
-			{"type": "es", "display_name": "Elasticsearch", "category": "search", "engine": "Bleve Inverted Index", "protocol": "ES HTTP JSON", "default_port": 9200, "workbench": "search"},
-			{"type": "kafka", "display_name": "Kafka", "category": "queue", "engine": "Segmented Append-Only Log", "protocol": "Kafka Wire", "default_port": 9092, "workbench": "stream"},
-			{"type": "mqtt", "display_name": "MQTT Broker", "category": "queue", "engine": "Embedded Broker + Pebble", "protocol": "MQTT v3/v5", "default_port": 1883, "workbench": "pubsub"},
 			{"type": "vector", "display_name": "Vector DB (Qdrant)", "category": "vector", "engine": "Embedded HNSW + Snapshot", "protocol": "Qdrant HTTP", "default_port": 6333, "workbench": "vector"},
 		},
 	})

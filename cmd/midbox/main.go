@@ -17,7 +17,12 @@ import (
 	"github.com/leo/midbox/internal/config"
 	"github.com/leo/midbox/internal/console"
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/services/es"
+	"github.com/leo/midbox/internal/services/kafka"
+	"github.com/leo/midbox/internal/services/mongo"
+	"github.com/leo/midbox/internal/services/mqtt"
 	"github.com/leo/midbox/internal/services/redis"
+	"github.com/leo/midbox/internal/services/s3"
 )
 
 var version = "0.1.0"
@@ -43,7 +48,7 @@ func main() {
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
 	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:8080)")
 	dataDir := fs.String("data", "", "Override root data directory")
-	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis)")
+	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,s3,kafka,es,mongo,mqtt)")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
 	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
 	debug := fs.Bool("debug", false, "Enable debug level logging")
@@ -145,10 +150,15 @@ func main() {
 }
 
 // buildRegistry registers every compiled-in optional middleware plugin.
-// Add future middlewares (s3, mysql, postgres, mongo, es, kafka, mqtt, vector...) here.
+// Add future middlewares (mysql, postgres, vector...) here.
 func buildRegistry() *core.Registry {
 	reg := core.NewRegistry()
 	reg.MustRegister(redis.New)
+	reg.MustRegister(s3.New)
+	reg.MustRegister(kafka.New)
+	reg.MustRegister(mqtt.New)
+	reg.MustRegister(es.New)
+	reg.MustRegister(mongo.New)
 	return reg
 }
 
