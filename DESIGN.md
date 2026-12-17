@@ -1,6 +1,6 @@
 # MidBox Console Design System (Porcelain Studio)
 
-MidBox embeds multiple heterogeneous middleware engines (Redis, PostgreSQL, MySQL, Kafka, MQTT, Elasticsearch, MongoDB, S3, Vector) inside a single binary. To keep the console coherent as engines scale, every workbench follows one shell topology, four composable layout primitives, and one visual token language.
+MidBox embeds multiple heterogeneous middleware engines (Redis, Kafka, Elasticsearch, MongoDB, S3, MQTT, SMTP, RabbitMQ, NATS, OTLP, plus planned PostgreSQL, MySQL, and Vector) inside a single binary. To keep the console coherent as engines scale, every workbench follows one shell topology, four composable layout primitives, and one visual token language.
 
 ## 1. Visual Language
 
@@ -30,10 +30,10 @@ All middlewares compose from `web/src/components/workbench/`:
 
 | Primitive | Purpose | Target Engines & Sub-views |
 | :--- | :--- | :--- |
-| **`SplitBrowser`** | Resizable virtualized explorer (`/` filter focus) + right inspector | Redis Keys, PG/MySQL Tables & Schema, Mongo Collections, S3 Buckets/Objects |
-| **`QueryStudio`** | Resizable editor (`⌘↵` run) + structured result pane (`Table / JSON / Raw`) | PG/MySQL SQL Editor, Elasticsearch Dev Console, Mongo Aggregation Pipeline, Fallback Raw Inspector |
-| **`LiveStreamDeck`** | Channel/Topic explorer + live/paused append-only feed + row click -> `SlideDrawer` | Kafka Topics & Live Tail, MQTT Live Stream & Topic Tree, Redis Pub/Sub |
-| **`ResourceTable`** | Full-width searchable table (`StructuredTable`) + row click -> `SlideDrawer` | Kafka Consumer Groups, MQTT Clients/Retained, ES Indices/Mappings, PG/MySQL Active Queries |
+| **`SplitBrowser`** | Resizable virtualized explorer (`/` filter focus) + right inspector | Redis Keys, Mongo Collections, S3 Buckets/Objects, Mail Inbox (`smtp`), OTLP Metrics (`otlp`), PG/MySQL Tables & Schema |
+| **`QueryStudio`** | Resizable editor (`⌘↵` run) + structured result pane (`Table / JSON / Raw`) | Elasticsearch Dev Console, Mongo Aggregation Pipeline, Fallback Raw Inspector, PG/MySQL SQL Editor |
+| **`LiveStreamDeck`** | Channel/Topic explorer + live/paused append-only feed + row click -> `SlideDrawer` | Kafka Topics & Live Tail, MQTT Live Stream & Topic Tree, RabbitMQ Activity (`rabbitmq`), NATS Live Stream (`nats`), Redis Pub/Sub |
+| **`ResourceTable`** | Full-width searchable table (`StructuredTable`) + row click -> `SlideDrawer` | Kafka Consumer Groups, MQTT Clients/Retained, ES Indices/Mappings, RabbitMQ Queues & Exchanges (`rabbitmq`), NATS Subs & Clients (`nats`), OTLP Traces & Logs (`otlp`), PG/MySQL Active Queries |
 
 Shared data viewers (`JsonCodeBlock`, `KeyValueTable`, `StructuredTable`) live in `web/src/components/workbench/DataViewers.tsx`.
 
@@ -50,5 +50,6 @@ Shared data viewers (`JsonCodeBlock`, `KeyValueTable`, `StructuredTable`) live i
 
 1. Set `Workbench` in backend `core.ServiceMeta` (e.g., `"sql"` shared by PostgreSQL and MySQL).
 2. Add engine visual entry (`shortCode`, `colorVar`, `icon`, `primitiveLabel`) in `web/src/workbenches/theme.ts` and `--engine-*` CSS variables in `web/src/index.css`.
-3. Register the lazy-loaded workbench in `web/src/workbenches/registry.ts`.
-4. Build the workbench exclusively using `WorkbenchShell`, `SlideDrawer`, `DataViewers`, and the 4 primitives above.
+3. Add the inline SVG brand logo in `web/src/components/EngineLogo.tsx`.
+4. Register the lazy-loaded workbench in `web/src/workbenches/registry.ts`.
+5. Build the workbench exclusively using `WorkbenchShell`, `SlideDrawer`, `DataViewers`, and the 4 primitives above.

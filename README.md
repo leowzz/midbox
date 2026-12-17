@@ -29,7 +29,7 @@
 | 中间件 | 默认端口 | 协议 | 存储与持久化 | 控制台工作台 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Redis**（`redis`） | `:6379` | RESP2 / Inline / Pipeline | 内存 + SkipList ZSet + `appendonly.aof`（原子重写） | Keys / Runtime / CLI |
-| **Kafka**（`kafka`） | `:9092` | Kafka Wire（17 个 API Key） | 分段顺序日志 + 4 KB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
+| **Kafka**（`kafka`） | `:9092` | Kafka Wire（24 个 API Key） | 分段顺序日志 + 4 KB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
 | **Elasticsearch**（`es`） | `:9200` | ES 8.14 兼容 HTTP JSON | 内存倒排索引 + BM25 + 中英文分词 + WAL/Snapshot | Dev Console / Indices |
 | **MongoDB**（`mongo`） | `:27017` | `OP_MSG` / `OP_QUERY` + BSON | 内存文档 + 二级哈希索引 + 二进制 BSON WAL/Snapshot | Collections / Query & Pipeline |
 | **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML + SigV4 / 预签名 | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
@@ -88,7 +88,7 @@ docs/                       功能与兼容边界清单、冒烟测试规范、�
 ## 文档
 
 - [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：10 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
-- [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：9.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 6 款引擎微基准及真实协议压测数据（6 引擎全开静默仅 12.2 MB RSS、约 8 ms 启动）。
+- [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：12.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 10 款引擎微基准及真实协议压测数据（10 引擎全开默认静默仅 14.45 MB RSS、约 13 - 15 ms 启动）。
 - [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
 
 ## 测试与压测

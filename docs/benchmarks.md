@@ -1,6 +1,6 @@
 # MidBox 性能与资源占用基准报告
 
-本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、CPU、文件描述符与磁盘占用**，以及全部 6 款内置中间件的**微基准与真实线协议基准压测数据**。
+本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、CPU、文件描述符与磁盘占用**，以及全部 10 款内置中间件的**微基准与真实线协议基准压测数据**。
 
 ## 测试环境
 
@@ -9,26 +9,31 @@
 | CPU | Apple M4（10 核，arm64） |
 | 操作系统 | macOS 15.8.1（darwin/arm64） |
 | Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 3 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`） |
-| 单文件体积（`dist/midbox`） | **11.3 MB**（`11,833,874 bytes`，含 6 款中间件引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd 编解码 + 内嵌 React 19 控制台） |
+| 单文件体积（`dist/midbox`） | **12.4 MB**（`12,961,410 bytes`，含 10 款中间件引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd 编解码 + OTLP Protobuf 解码与自监控 + 内嵌 React 19 控制台） |
 | 复现命令 | `make build`、`make bench`（`go test -bench=. -benchmem ./internal/services/...`） |
 
 ---
 
 ## 一、单进程资源占用与启动速度实测
 
-通过编译后的真实单文件 `./dist/midbox serve` 在独立临时配置与数据目录中依次测量 5 种典型状态（进程稳态采样）：
+通过编译后的真实单文件 `./dist/midbox serve` 在独立临时配置与数据目录中依次测量 5 种典型状态（进程稳态采样；Go Heap 取自 `/api/overview`，OS RSS 与 CPU 取自 `ps`，打开 FD 数按 `lsof -p <pid>` 数值文件描述符统计）：
 
 | 运行场景 | 启动 / 恢复耗时 | OS RSS 内存 | Go Heap 内存 | 静默 CPU | 打开 FD 数 | 数据目录落盘 | 持久化条目 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **仅控制台**（`--no-autostart`，0 引擎） | **10.15 ms** | **10.84 MB** | 0.45 MB | 0.00% | 12 | 0 KB | 0 |
-| **6 引擎全开 · 空载待机**（Redis/Kafka/ES/Mongo/S3/MQTT） | **8.20 ms** | **12.17 MB** | 1.10 MB | 0.00% | 21 | 0 KB | 0 |
-| **6 引擎全开 · 灌入全部 Demo 数据** | — | **15.91 MB** | 2.88 MB | 0.10% | 39 | 17 KB | 52 |
-| **6 引擎全开 · 混合实负载后稳态**（见下方明细） | 停服 **1.19 ms** | **37.66 MB** | 14.89 MB | 0.00% | 48 | 3.80 MB | 7,122 |
-| **6 引擎全开 · 含 7,122 条数据冷重启恢复** | **29.47 ms** | **30.89 MB** | 12.96 MB | 0.00% | — | 3.80 MB | 7,122 / 7,122 |
+| **仅控制台**（`--no-autostart`，0 引擎） | **8.84 ms** | **11.14 MB** | 0.59 MB | 0.00% | 7 | 0 KB | 0 |
+| **10 引擎全开 · 纯空载待机**（`otlp.self_monitor=false`） | **14.83 ms** | **14.02 MB** | 1.64 MB | 0.00% | 24 | 0 KB | 0 |
+| **10 引擎全开 · 默认空载待机**（含 `otlp.self_monitor=true`） | **13.00 ms** | **14.45 MB** | 1.84 MB | 0.00% | 24 | 25.9 KB | 68（自监控） |
+| **10 引擎全开 · 全部灌入 Demo 数据**（10 服务 `seed_demo`/`demo`） | 停服 **78.19 ms** | **19.44 MB** | 2.54 MB | 0.00% | 42 | 102.6 KB | 238 |
+| **10 引擎全开 · 含持久化数据冷重启恢复** | **18.10 ms** | **16.98 MB** | 3.20 MB | 0.00% | 42 | 130.6 KB | 306（全量恢复） |
 
-> 对比传统本地 Docker Compose 全家桶（Redis + Kafka + Elasticsearch + MongoDB + MinIO + Mosquitto 通常需要 2.5 - 4.5 GB 内存与数十秒冷启动），MidBox 全开 6 个引擎静默仅占 **12.17 MB RSS**、**约 8 ms 冷启动**，且静默 CPU 为 **0.00%**。
+> 对比传统本地 Docker Compose 全家桶（Redis + Kafka + Elasticsearch + MongoDB + MinIO + Mosquitto + Mailpit + RabbitMQ + NATS + OTel Collector 通常需要 3.5 - 6.0 GB 内存与数十秒冷启动），MidBox 单进程全开 10 款引擎默认静默仅占 **14.45 MB RSS**（关闭 OTLP 自监控为 **14.02 MB RSS**）、**约 13 - 15 ms 冷启动**，且静默 CPU 保持 **0.00%**。
 
-### 混合实负载明细（场景 4，单进程同时承载 6 款引擎）
+### 10 引擎 Demo 灌入与冷重启恢复明细
+
+- **10 服务 `seed_demo` / `demo` 总耗时**：160.06 ms（全部经控制台 `/api/services/{type}/inspect` 写入并落盘），写入后 10 款引擎共 **238 条**（Redis 7、Kafka 8、ES 14、MongoDB 11、S3 7、MQTT 5、SMTP 4、RabbitMQ 7、NATS 7、OTLP 168 含自监控），总数据目录占用 **102.6 KB**（`105,081 bytes`）。
+- **优雅停服与冷重启**：`SIGTERM` 全引擎刷盘停服耗时 **78.19 ms**；冷重启拉起控制面并恢复全部 10 款引擎仅需 **18.10 ms**，9 款业务引擎 **70 / 70** 条目 100% 完整恢复，OTLP 原持久化 168 条完整恢复并追加冷重启阶段自监控采集的 68 条指标与日志（合计 **236 条**，总计 306 条，数据目录 130.6 KB）。
+
+### 混合实负载明细（6 款核心数据面引擎并发压测基线）
 
 | 引擎与负载内容 | 总耗时 | 折合吞吐 / 延迟 |
 | :--- | ---: | :--- |
@@ -101,25 +106,56 @@
 | `BenchmarkBrokerFanOut/subs=10` | 3,734 ns | 约 **26.8 万 msg/s** | 3,352 B | 37 | 10 订阅者并发扇出（折合 268 万投递/s） |
 | `BenchmarkBrokerFanOut/subs=50` | 18,747 ns | 约 **5.33 万 msg/s** | 16,232 B | 160 | 50 订阅者并发扇出（折合 266 万投递/s） |
 
+### 7. SMTP Mail Catcher（`internal/services/smtp`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配（B/op） | 分配次数（allocs/op） | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkSMTPDeliver` | **68,560 ns**（68.56 µs） | 约 **1.46 万封/s** | 8,583 B | 95 | 真实 TCP `net/smtp` `MAIL`/`RCPT`/`DATA` + MIME 解析与 OTP 提取（内存模式） |
+
+### 8. RabbitMQ / AMQP 0-9-1（`internal/services/rabbitmq`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配（B/op） | 分配次数（allocs/op） | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkAMQPPublishConsume` | **17,037 ns**（17.04 µs） | 约 **5.87 万 msg/s** | 2,112 B | 56 | 真实双 TCP 连接 `Basic.Publish` -> 队列路由 -> `Basic.Deliver` 端到端往返（`fsync=no`） |
+
+### 9. NATS Core（`internal/services/nats`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配（B/op） | 分配次数（allocs/op） | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkSubjectMatch` | **14.89 ns** | 约 **6,716 万 match/s** | **0 B** | **0** | Core NATS Subject `*` / `>` 通配符匹配（零堆分配） |
+| `BenchmarkNATSPubSub` | **632.0 ns** | 约 **158 万 msg/s** | 296 B | 13 | 真实双 TCP 连接 `PUB` -> Subject Trie 路由 -> `MSG` 端到端吞吐（32 条批量刷新） |
+
+### 10. OTLP Telemetry（`internal/services/otlp`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配（B/op） | 分配次数（allocs/op） | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkOTLPIngestJSON` | **4,368 ns**（4.37 µs） | 约 **22.9 万 req/s** | 3,677 B | 41 | `POST /v1/traces` OTLP/HTTP JSON 解码 + 环形存储摄入（内存模式） |
+| `BenchmarkOTLPIngestProtobuf` | **3,070 ns**（3.07 µs） | 约 **32.6 万 req/s** | 4,530 B | 52 | `POST /v1/traces` 零依赖手写 OTLP Protobuf v1 解码 + 环形存储摄入（内存模式） |
+
 ---
 
 ## 三、容量规划与调优建议
 
-- **持久化策略权衡**：`redis`、`kafka`、`es`、`mongo` 均默认采用 `fsync: "everysec"`（兼顾吞吐与最多 1 秒丢失窗口）；CI 临时测试环境可设为 `no`/`none` 获得更高写吞吐，单机重要数据可切换为 `always`。
-- **内存占用模型**：
+- **持久化策略权衡**：`redis`、`kafka`、`es`、`mongo`、`rabbitmq` 均默认采用 `fsync: "everysec"`（兼顾吞吐与最多 1 秒丢失窗口）；CI 临时测试环境可设为 `no`/`none` 获得更高写吞吐，单机重要数据可切换为 `always`。
+- **内存与磁盘占用模型**：
   - `s3` 与 `kafka` 属于**磁盘流式引擎**（S3 大对象流式 `io.Copy` 零全量缓冲、Kafka 数据落分段 `.log` 仅保留稀疏索引），可承载远超可用内存的数据规模。
   - `redis`、`es`、`mongo` 为**内存引擎 + WAL/快照持久化**，建议按单机工作集内存控制在数百 MB 至数 GB 级别；写入频繁后可在控制台 `Quick Start / Runtime` 一键触发 `Compact AOF` / `Compact Snapshot` 回收日志体积。
-  - `mqtt` 的控制台实时流环形缓冲区默认保留最近 `1000` 条消息（可通过 `max_message_ring` 调整），防止长时间高吞吐发布导致内存无限增长。
+  - `mqtt` 与 `nats` 的控制台实时流环形缓冲区默认各保留最近 `1000` 条消息（均可通过 `max_message_ring` 在 `50 - 50000` 间调整，NATS 还可设 `persist_history: false` 关闭 `history.jsonl` 落盘），防止长时间高吞吐发布导致内存无限增长。
+  - `smtp` 按 `max_messages`（默认 `500`，范围 `10 - 50000`）与 `max_size_mb`（默认 `10 MB`，范围 `1 - 100`）控制 `.eml` 磁盘与索引保留规模，超限时自动淘汰最早邮件并压缩 `index.jsonl`；高频压测场景可将 `persist` 设为 `false`。
+  - `rabbitmq` 通过 `max_queue_messages`（默认 `100000`，范围 `100 - 5000000`）限制单队列就绪消息上限，持久化消息写 `messages.wal` 并自动压缩为 `messages.snap`，避免堆积撑爆内存或磁盘。
+  - `otlp` 通过 `max_spans`、`max_metrics`、`max_logs`（默认各 `5000`，范围 `100 - 100000`）做有界环形淘汰与 JSONL WAL 压缩；自监控默认每 `5s` 采集一次（`scrape_interval_sec`，范围 `1 - 300`），长跑环境可调大采集间隔，或设置 `self_monitor: false` 走 `atomic.Bool` 零开销关闭路径。
 
 ## 四、本地复现压测
 
 ```bash
-# 运行全部 6 款中间件的 Go 基准压测
+# 运行全部 10 款中间件的 Go 基准压测
 make bench
 
-# 指定单个中间件压测（示例：Kafka / ES）
+# 指定单个中间件压测（示例：Kafka / NATS / OTLP / RabbitMQ）
 go test -bench=. -benchmem ./internal/services/kafka/...
-go test -bench=. -benchmem ./internal/services/es/...
+go test -bench=. -benchmem ./internal/services/nats/...
+go test -bench=. -benchmem ./internal/services/otlp/...
+go test -bench=. -benchmem ./internal/services/rabbitmq/...
 
 # 构建单文件查看最终体积
 make build && ls -lh dist/midbox
