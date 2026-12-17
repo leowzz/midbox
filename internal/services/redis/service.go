@@ -365,15 +365,61 @@ func (s *Service) handleConn(conn net.Conn) {
 		}
 
 		if cmd == "HELLO" {
-			if !authed && len(args) >= 5 && strings.EqualFold(args[2], "AUTH") {
-				if args[4] == s.password {
-					authed = true
-				} else {
-					_ = writeReply(ErrorReply("WRONGPASS invalid username-password pair"), false)
+			if len(args) >= 2 {
+				protoVer, err := strconv.Atoi(args[1])
+				if err != nil {
+					s.errorCount.Add(1)
+					_ = writeReply(ErrorReply("ERR Protocol version is not an integer or out of range"), false)
+					continue
+				}
+				if protoVer != 2 {
+					s.errorCount.Add(1)
+					_ = writeReply(ErrorReply("NOPROTO unsupported protocol version"), false)
 					continue
 				}
 			}
-			// Return RESP2 handshake map encoded as flat array for full go-redis/redis-py compatibility.
+			authErr := false
+			for i := 2; i < len(args); {
+				opt := strings.ToUpper(args[i])
+				switch opt {
+				case "AUTH":
+					if i+2 >= len(args) {
+						authErr = true
+						_ = writeReply(ErrorReply("ERR Syntax error in HELLO option 'AUTH'"), false)
+						break
+					}
+					if s.password == "" || args[i+2] == s.password {
+						authed = true
+					} else {
+						s.errorCount.Add(1)
+						authErr = true
+						_ = writeReply(ErrorReply("WRONGPASS invalid username-password pair"), false)
+					}
+					i += 3
+				case "SETNAME":
+					if i+1 >= len(args) {
+						authErr = true
+						_ = writeReply(ErrorReply("ERR Syntax error in HELLO option 'SETNAME'"), false)
+						break
+					}
+					clientName = args[i+1]
+					i += 2
+				default:
+					i++
+				}
+				if authErr {
+					break
+				}
+			}
+			if authErr {
+				continue
+			}
+			if !authed {
+				s.errorCount.Add(1)
+				_ = writeReply(ErrorReply("NOAUTH Authentication required."), false)
+				continue
+			}
+			// Return RESP2 handshake map encoded as flat array for RESP2 clients.
 			rep := ArrayReply([]Reply{
 				BulkString("server"), BulkString("midbox-redis"),
 				BulkString("version"), BulkString("7.2.0"),
@@ -575,8 +621,8 @@ func (s *Service) buildInfo() string {
 	}
 	sb.WriteString("\r\n# Keyspace\r\n")
 	for i := 0; i < s.numDBs; i++ {
-		if n := s.store.DBSize(i); n > 0 {
-			sb.WriteString(fmt.Sprintf("db%d:keys=%d,expires=0\r\n", i, n))
+		if keys, expires := s.store.DBStats(i); keys > 0 {
+			sb.WriteString(fmt.Sprintf("db%d:keys=%d,expires=%d\r\n", i, keys, expires))
 		}
 	}
 	return sb.String()
@@ -643,7 +689,16 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			return nil, fmt.Errorf("empty command")
 		}
 		start := time.Now()
-		rep := s.store.Execute(dbIdx, args, true)
+		var rep Reply
+		switch strings.ToUpper(args[0]) {
+		case "INFO":
+			rep = BulkString(s.buildInfo())
+		case "CLIENT":
+			var cliName string
+			rep = handleClientCmd(args[1:], &cliName)
+		default:
+			rep = s.store.Execute(dbIdx, args, true)
+		}
 		s.totalOps.Add(1)
 		return map[string]any{
 			"command":    cmdLine,

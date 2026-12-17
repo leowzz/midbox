@@ -116,9 +116,9 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"registered": s.supervisor.Registry().List(),
 		"planned": []map[string]any{
-			{"type": "mysql", "display_name": "MySQL", "category": "database", "engine": "SQLite WAL + Group Commit", "protocol": "MySQL Wire", "default_port": 3306, "workbench": "sql"},
-			{"type": "postgres", "display_name": "PostgreSQL", "category": "database", "engine": "SQLite WAL + PG Rewrite", "protocol": "PG Wire v3", "default_port": 5432, "workbench": "sql"},
-			{"type": "vector", "display_name": "Vector DB (Qdrant)", "category": "vector", "engine": "Embedded HNSW + Snapshot", "protocol": "Qdrant HTTP", "default_port": 6333, "workbench": "vector"},
+			{"type": "mysql", "display_name": "MySQL", "category": "database", "engine": "SQLite WAL + Group Commit", "protocol": "MySQL Wire", "default_port": 3306, "workbench": "sql", "description": "Planned embedded MySQL wire-compatible relational database backed by SQLite WAL."},
+			{"type": "postgres", "display_name": "PostgreSQL", "category": "database", "engine": "SQLite WAL + PG Rewrite", "protocol": "PG Wire v3", "default_port": 5432, "workbench": "sql", "description": "Planned embedded PostgreSQL wire v3 database for zero-Docker local SQL development."},
+			{"type": "vector", "display_name": "Vector DB (Qdrant)", "category": "vector", "engine": "Embedded HNSW + Snapshot", "protocol": "Qdrant HTTP", "default_port": 6333, "workbench": "vector", "description": "Planned embedded vector similarity search engine with HNSW indexing and Qdrant HTTP API."},
 		},
 	})
 }

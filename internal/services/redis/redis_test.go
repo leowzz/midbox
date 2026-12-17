@@ -233,6 +233,59 @@ func TestRedisPubSub(t *testing.T) {
 	}
 }
 
+func TestRedisHelloNegotiationAndWebCLIInfo(t *testing.T) {
+	dir := t.TempDir()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), core.StartOptions{
+		Project: "test",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: dir,
+		Options: map[string]any{"aof": false},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+
+	// RESP3 clients must receive -NOPROTO so they cleanly fall back to RESP2.
+	if got := sendCmd(t, conn, r, "HELLO", "3"); !strings.HasPrefix(got, "-NOPROTO") {
+		t.Fatalf("HELLO 3 = %q, want -NOPROTO...", got)
+	}
+	// HELLO 2 succeeds with an 8-element RESP2 array.
+	if got := sendCmd(t, conn, r, "HELLO", "2"); got != "*8" {
+		t.Fatalf("HELLO 2 header = %q, want *8", got)
+	}
+	for i := 0; i < 15; i++ {
+		if _, err := r.ReadString('\n'); err != nil {
+			t.Fatalf("drain HELLO 2 line %d: %v", i, err)
+		}
+	}
+
+	if got := sendCmd(t, conn, r, "SET", "k:ttl", "v", "EX", "60"); got != "+OK" {
+		t.Fatalf("SET EX = %q, want +OK", got)
+	}
+
+	res, err := svc.Inspect(context.Background(), "exec", map[string]any{"db": 0, "command": "INFO"})
+	if err != nil {
+		t.Fatalf("Inspect INFO: %v", err)
+	}
+	replyStr, _ := res.(map[string]any)["reply"].(string)
+	if !strings.Contains(replyStr, "db0:keys=1,expires=1") {
+		t.Fatalf("INFO reply = %q, want db0:keys=1,expires=1", replyStr)
+	}
+}
+
 func BenchmarkStoreSet(b *testing.B) {
 	store := newStore(16, nil)
 	defer store.Close()

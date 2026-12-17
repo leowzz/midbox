@@ -194,14 +194,9 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		return nil
 	}
 	// Guard against port collisions among managed running services.
-	for otherKey, other := range s.instances {
-		if otherKey == key || other.state != StateRunning {
-			continue
-		}
-		if other.port == svcCfg.Port && (other.host == svcCfg.Host || other.host == "0.0.0.0" || svcCfg.Host == "0.0.0.0") {
-			s.mu.Unlock()
-			return fmt.Errorf("port %d is already in use by %s/%s", svcCfg.Port, otherKey.project, otherKey.service)
-		}
+	if err := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port); err != nil {
+		s.mu.Unlock()
+		return err
 	}
 	svc, err := s.registry.New(serviceType)
 	if err != nil {
@@ -304,10 +299,22 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 
 // RestartService stops and restarts a middleware instance.
 func (s *Supervisor) RestartService(ctx context.Context, project, serviceType string) error {
-	if err := s.StopService(ctx, project, serviceType); err != nil {
+	if err := s.stopService(ctx, project, serviceType, false); err != nil {
 		return err
 	}
 	return s.StartService(ctx, project, serviceType)
+}
+
+func (s *Supervisor) portCollisionLocked(self instanceKey, host string, port int) error {
+	for otherKey, other := range s.instances {
+		if otherKey == self || other.state != StateRunning {
+			continue
+		}
+		if other.port == port && (other.host == host || other.host == "0.0.0.0" || host == "0.0.0.0") {
+			return fmt.Errorf("port %d is already in use by %s/%s", port, otherKey.project, otherKey.service)
+		}
+	}
+	return nil
 }
 
 // StartAllServices starts every registered middleware in project that is not already running.
@@ -383,11 +390,21 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 		host = meta.DefaultHost
 	}
 
+	key := instanceKey{project: project, service: serviceType}
 	s.mu.RLock()
-	inst, exists := s.instances[instanceKey{project: project, service: serviceType}]
+	inst, exists := s.instances[key]
 	wasRunning := exists && inst.state == StateRunning
+	var collisionErr error
+	if wasRunning {
+		collisionErr = s.portCollisionLocked(key, host, port)
+	}
 	s.mu.RUnlock()
+	if collisionErr != nil {
+		return collisionErr
+	}
 
+	var prevCfg config.ServiceConfig
+	var hadPrev bool
 	if err := s.cfgMgr.Update(func(c *config.Config) error {
 		p, ok := c.Projects[project]
 		if !ok {
@@ -396,7 +413,8 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 		if p.Services == nil {
 			p.Services = make(map[string]config.ServiceConfig)
 		}
-		sc := p.Services[serviceType]
+		prevCfg, hadPrev = p.Services[serviceType]
+		sc := prevCfg
 		sc.Host = host
 		sc.Port = port
 		sc.Options = mergeDefaults(meta, options)
@@ -408,7 +426,24 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	}
 
 	if wasRunning {
-		return s.RestartService(ctx, project, serviceType)
+		if err := s.RestartService(ctx, project, serviceType); err != nil {
+			// Roll back config and restore the previously running service on restart failure.
+			_ = s.cfgMgr.Update(func(c *config.Config) error {
+				p, ok := c.Projects[project]
+				if !ok {
+					return nil
+				}
+				if hadPrev {
+					p.Services[serviceType] = prevCfg
+				} else {
+					delete(p.Services, serviceType)
+				}
+				c.Projects[project] = p
+				return nil
+			})
+			_ = s.StartService(ctx, project, serviceType)
+			return err
+		}
 	}
 	return nil
 }

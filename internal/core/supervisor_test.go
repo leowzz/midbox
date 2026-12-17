@@ -162,3 +162,61 @@ func TestNamespaceConfigAndRememberedServices(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateServiceConfigPortCollisionKeepsRunning(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "midbox.json")
+	cfgMgr, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(redis.New)
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	port1 := getFreePort(t)
+	port2 := getFreePort(t)
+	if err := sup.UpdateServiceConfig(context.Background(), "default", "redis", "127.0.0.1", port1, nil); err != nil {
+		t.Fatalf("set default port: %v", err)
+	}
+	if err := sup.StartService(context.Background(), "default", "redis"); err != nil {
+		t.Fatalf("start default redis: %v", err)
+	}
+
+	if err := sup.CreateProject("other", "other ns"); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if err := sup.UpdateServiceConfig(context.Background(), "other", "redis", "127.0.0.1", port2, nil); err != nil {
+		t.Fatalf("set other port: %v", err)
+	}
+	if err := sup.StartService(context.Background(), "other", "redis"); err != nil {
+		t.Fatalf("start other redis: %v", err)
+	}
+
+	// Updating a running service to a colliding managed port must fail without stopping it or mutating its port.
+	if err := sup.UpdateServiceConfig(context.Background(), "other", "redis", "127.0.0.1", port1, nil); err == nil {
+		t.Fatalf("expected collision error")
+	}
+	svcs, _ := sup.ListServices("other")
+	if len(svcs) != 1 || svcs[0].State != core.StateRunning || svcs[0].Port != port2 || !svcs[0].Enabled {
+		t.Fatalf("expected other/redis to remain running on %d (enabled=true), got %+v", port2, svcs)
+	}
+
+	// Also verify rollback when an external TCP listener occupies the target port.
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	defer blocker.Close()
+	blockedPort := blocker.Addr().(*net.TCPAddr).Port
+
+	if err := sup.UpdateServiceConfig(context.Background(), "other", "redis", "127.0.0.1", blockedPort, nil); err == nil {
+		t.Fatalf("expected bind failure on externally occupied port")
+	}
+	svcs, _ = sup.ListServices("other")
+	if len(svcs) != 1 || svcs[0].State != core.StateRunning || svcs[0].Port != port2 || !svcs[0].Enabled {
+		t.Fatalf("expected other/redis to roll back and stay running on %d, got %+v", port2, svcs)
+	}
+}

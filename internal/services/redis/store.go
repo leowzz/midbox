@@ -150,17 +150,25 @@ func (s *Store) TotalKeys() int64 {
 }
 
 func (s *Store) DBSize(dbIdx int) int64 {
+	keys, _ := s.DBStats(dbIdx)
+	return keys
+}
+
+// DBStats returns the number of live keys and the number of live keys with a TTL in dbIdx.
+func (s *Store) DBStats(dbIdx int) (keys, expires int64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := time.Now().UnixMilli()
 	db := s.dbLocked(dbIdx)
-	var total int64
 	for _, e := range db.data {
 		if e.expireAt == 0 || now < e.expireAt {
-			total++
+			keys++
+			if e.expireAt > 0 {
+				expires++
+			}
 		}
 	}
-	return total
+	return keys, expires
 }
 
 // SnapshotCommands serializes all live entries across all DBs into minimal RESP commands for AOF rewrite.
