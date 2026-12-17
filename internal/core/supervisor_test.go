@@ -195,6 +195,11 @@ func TestUpdateServiceConfigPortCollisionKeepsRunning(t *testing.T) {
 		t.Fatalf("start other redis: %v", err)
 	}
 
+	// Overview().RunningCount must reflect only the active namespace (1/1, not 2/1).
+	if ov := sup.Overview(); ov.RunningCount != 1 || ov.TotalServices != 1 {
+		t.Fatalf("expected active namespace overview 1/1, got %d/%d", ov.RunningCount, ov.TotalServices)
+	}
+
 	// Updating a running service to a colliding managed port must fail without stopping it or mutating its port.
 	if err := sup.UpdateServiceConfig(context.Background(), "other", "redis", "127.0.0.1", port1, nil); err == nil {
 		t.Fatalf("expected collision error")

@@ -90,7 +90,7 @@ export function OverviewPage({
             <span className="text-[11.5px] text-muted font-medium">Running</span>
             <div className="flex items-baseline gap-2 flex-wrap">
               <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
-                {overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
+                {services.length > 0 ? `${runningInNs} / ${services.length}` : overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
               </strong>
               {otherRunning > 0 && (
                 <button

@@ -730,8 +730,8 @@ func (s *Supervisor) Overview() SystemOverview {
 	running := 0
 	var totalOps, totalConns int64
 	var opsPerSec float64
-	for _, inst := range s.instances {
-		if inst.state != StateRunning {
+	for key, inst := range s.instances {
+		if key.project != cfg.ActiveProject || inst.state != StateRunning {
 			continue
 		}
 		running++

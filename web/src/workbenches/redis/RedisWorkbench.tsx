@@ -454,7 +454,7 @@ fmt.Println(val)`,
         label: "PYTHON (redis-py)",
         code: `import redis
 
-r = redis.from_url("${uri}", decode_responses=True)
+r = redis.from_url("${uri}", decode_responses=True, protocol=2)
 r.set("greeting", "hello midbox")
 print(r.get("greeting"))`,
       },
