@@ -17,6 +17,7 @@ import { api, formatBytes } from "@/api/client";
 import {
   Button,
   IconButton,
+  Modal,
   SegmentedTabs,
   SlideDrawer,
   StatusPill,
@@ -337,6 +338,8 @@ export default function NatsWorkbench({
   // Quick Start state
   const [snippetLang, setSnippetLang] = useState<SnippetLang>("cli");
   const [seeding, setSeeding] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
 
   const inspect = useCallback(
     <T,>(action: string, params: Record<string, unknown> = {}) =>
@@ -601,8 +604,10 @@ export default function NatsWorkbench({
   };
 
   const handleClearHistory = async () => {
+    setClearingHistory(true);
     try {
       await inspect("clear_history");
+      setConfirmClearOpen(false);
       lastSeqRef.current = 0;
       setMessages([]);
       setTotalInRing(0);
@@ -612,6 +617,8 @@ export default function NatsWorkbench({
       void onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setClearingHistory(false);
     }
   };
 
@@ -1156,7 +1163,10 @@ await nc.flush();`;
             onToggleStreaming={() => setStreaming((s) => !s)}
             filter={searchQuery}
             onFilterChange={setSearchQuery}
-            onClear={() => void handleClearHistory()}
+            onClear={() => {
+              if (totalInRing === 0 && messages.length === 0) return;
+              setConfirmClearOpen(true);
+            }}
             events={streamEvents}
             summary={
               subjectFilter !== ">" || searchQuery.trim() !== ""
@@ -1997,6 +2007,34 @@ await nc.flush();`;
           )}
         </div>
       </SlideDrawer>
+
+      {/* Clear Message History Confirmation Modal */}
+      <Modal
+        open={confirmClearOpen}
+        title="Clear Message History"
+        onClose={() => setConfirmClearOpen(false)}
+      >
+        <div className="px-[18px] py-4 flex flex-col gap-4">
+          <p className="m-0 text-[13px] text-muted leading-relaxed">
+            Delete all <strong className="text-ink font-mono">{totalInRing.toLocaleString()}</strong>{" "}
+            persisted {totalInRing === 1 ? "message" : "messages"} from the NATS history ring? This
+            action cannot be undone.
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <Button onClick={() => setConfirmClearOpen(false)} disabled={clearingHistory}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={clearingHistory}
+              onClick={() => void handleClearHistory()}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{clearingHistory ? "Clearing..." : "Clear All"}</span>
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </>
   );
 }

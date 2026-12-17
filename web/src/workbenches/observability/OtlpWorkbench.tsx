@@ -20,6 +20,7 @@ import {
   Button,
   EmptyState,
   IconButton,
+  Modal,
   SegmentedTabs,
   SlideDrawer,
   StatusPill,
@@ -707,6 +708,8 @@ export default function OtlpWorkbench({
 
   // Quick Start state
   const [snippetLang, setSnippetLang] = useState<SnippetLang>("curl");
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const inspect = useCallback(
     <T,>(action: string, params: Record<string, unknown> = {}) =>
@@ -978,8 +981,10 @@ export default function OtlpWorkbench({
   };
 
   const handleClear = async (signal: "all" | "traces" | "metrics" | "logs" = "all") => {
+    setClearingAll(true);
     try {
       await inspect("clear", { signal });
+      setConfirmClearOpen(false);
       if (signal === "all" || signal === "traces") {
         setSelectedTrace(null);
         setSelectedSpan(null);
@@ -992,6 +997,8 @@ export default function OtlpWorkbench({
       await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setClearingAll(false);
     }
   };
 
@@ -1390,7 +1397,7 @@ sdk.start();`,
             </Button>
             <IconButton
               subtle
-              onClick={() => void handleClear("all")}
+              onClick={() => setConfirmClearOpen(true)}
               title="Clear all stored telemetry"
               aria-label="Clear telemetry"
             >
@@ -2043,6 +2050,43 @@ sdk.start();`,
           </div>
         </div>
       )}
+      {/* Clear All Telemetry Confirmation Modal */}
+      <Modal
+        open={confirmClearOpen}
+        title="Clear Telemetry"
+        onClose={() => setConfirmClearOpen(false)}
+      >
+        <div className="px-[18px] py-4 flex flex-col gap-4">
+          <p className="m-0 text-[13px] text-muted leading-relaxed">
+            Delete all stored traces (
+            <strong className="text-ink font-mono">
+              {(summary?.traces ?? 0).toLocaleString()}
+            </strong>
+            ), metric points (
+            <strong className="text-ink font-mono">
+              {(summary?.metrics ?? 0).toLocaleString()}
+            </strong>
+            ), and logs (
+            <strong className="text-ink font-mono">
+              {(summary?.logs ?? 0).toLocaleString()}
+            </strong>
+            ) from this namespace? This action cannot be undone.
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <Button onClick={() => setConfirmClearOpen(false)} disabled={clearingAll}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={clearingAll}
+              onClick={() => void handleClear("all")}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{clearingAll ? "Clearing..." : "Clear All"}</span>
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </WorkbenchShell>
   );
 }
