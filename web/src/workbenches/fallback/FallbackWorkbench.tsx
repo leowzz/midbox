@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, formatBytes } from "@/api/client";
 import { JsonCodeBlock, KeyValueTable, QueryStudio, WorkbenchShell } from "@/components/workbench";
 import type { WorkbenchProps } from "@/workbenches/registry";
@@ -6,12 +6,21 @@ import type { WorkbenchProps } from "@/workbenches/registry";
 export default function FallbackWorkbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<"inspector" | "runtime">("inspector");
+  const [activeTab, setActiveTab] = useState<"inspector" | "runtime">(
+    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "inspector",
+  );
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("runtime");
+    }
+  }, [initialTab]);
   const [action, setAction] = useState("info");
   const [paramsText, setParamsText] = useState("{}");
   const [result, setResult] = useState<unknown>(null);
@@ -42,6 +51,7 @@ export default function FallbackWorkbench({
       ]}
       activeTab={activeTab}
       onTabChange={(id) => setActiveTab(id as "inspector" | "runtime")}
+      allowWhenStopped={activeTab === "runtime"}
       onCopy={onCopy}
       onConfigure={onConfigure}
       onServiceAction={onServiceAction}

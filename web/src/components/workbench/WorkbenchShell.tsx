@@ -206,7 +206,7 @@ export function WorkbenchShell({
       </div>
 
       {/* Collapsible BottomDock (⌘J) */}
-      {dock && (running || allowWhenStopped) && (
+      {dock && running && (
         <section
           aria-label={dock.title}
           className="border-t border-line bg-surface shrink-0 flex flex-col"

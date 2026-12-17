@@ -275,13 +275,22 @@ function stripHighlightTags(snippet: string): Array<{ text: string; mark: boolea
 export default function EsWorkbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<"console" | "indices" | "runtime">("console");
+  const [activeTab, setActiveTab] = useState<"console" | "indices" | "runtime">(
+    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "console",
+  );
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("runtime");
+    }
+  }, [initialTab]);
   const [indices, setIndices] = useState<EsIndexSummary[]>([]);
   const [selectedIndexScope, setSelectedIndexScope] = useState<string>("");
   const [indexFilter, setIndexFilter] = useState("");
@@ -1038,6 +1047,7 @@ console.log(res.hits.hits);`,
         ]}
         activeTab={activeTab}
         onTabChange={(id) => setActiveTab(id as "console" | "indices" | "runtime")}
+        allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <select
             aria-label="Target Index Scope"
@@ -1341,11 +1351,11 @@ console.log(res.hits.hits);`,
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="primary" onClick={() => void handleSeedDemo()}>
+                  <Button size="sm" variant="primary" disabled={!running} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Seed Demo Index</span>
                   </Button>
-                  <Button size="sm" onClick={() => void handleCompactSnapshot()}>
+                  <Button size="sm" disabled={!running} onClick={() => void handleCompactSnapshot()}>
                     Compact Snapshot
                   </Button>
                 </div>

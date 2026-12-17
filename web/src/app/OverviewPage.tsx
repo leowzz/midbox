@@ -1,4 +1,4 @@
-import { RefreshCw, RotateCw, SlidersHorizontal } from "lucide-react";
+import { RefreshCw, Rocket, RotateCw, SlidersHorizontal } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import type { OverviewResponse, ServiceSnapshot } from "@/api/types";
 import { AddrChip, Button, EngineDot, IconButton, StatusPill } from "@/components/ui";
@@ -10,7 +10,7 @@ interface OverviewPageProps {
   services: ServiceSnapshot[];
   onRefresh: () => void;
   onCopy: (text: string) => void;
-  onOpenWorkbench: (type: string) => void;
+  onOpenWorkbench: (type: string, tab?: string) => void;
   onConfigure: (svc: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => void;
 }
@@ -154,6 +154,14 @@ export function OverviewPage({
                         <RotateCw className="w-3.5 h-3.5" />
                       </IconButton>
                     )}
+                    <Button
+                      size="sm"
+                      onClick={() => onOpenWorkbench(s.meta.type, "runtime")}
+                      title="Quick Start & Runtime"
+                    >
+                      <Rocket className="w-3.5 h-3.5" />
+                      <span>Quick Start</span>
+                    </Button>
                     {running && (
                       <Button size="sm" onClick={() => onOpenWorkbench(s.meta.type)}>
                         Open

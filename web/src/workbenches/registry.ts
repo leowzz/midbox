@@ -4,6 +4,7 @@ import type { ServiceSnapshot } from "@/api/types";
 export interface WorkbenchProps {
   project: string;
   service: ServiceSnapshot;
+  initialTab?: string;
   onCopy: (text: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
   onRefresh: () => Promise<void>;

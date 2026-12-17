@@ -208,14 +208,23 @@ function compactPreview(payload: string, isBinary: boolean, size: number): strin
 export default function MqttWorkbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("stream");
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "stream",
+  );
   const running = service.state === "running";
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("runtime");
+    }
+  }, [initialTab]);
 
   // Live Stream state
   const [topicFilter, setTopicFilter] = useState("#");
@@ -803,6 +812,7 @@ client.loop_forever()`;
         ]}
         activeTab={activeTab}
         onTabChange={(id) => setActiveTab(id as WorkbenchTab)}
+        allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           activeTab === "stream" ? (
             <form
@@ -1170,13 +1180,13 @@ client.loop_forever()`;
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={seeding}
+                    disabled={!running || seeding}
                     onClick={() => void handleSeedDemo()}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>{seeding ? "Seeding..." : "Seed Demo Telemetry"}</span>
                   </Button>
-                  <Button size="sm" onClick={() => openPublishDrawerWith()}>
+                  <Button size="sm" disabled={!running} onClick={() => openPublishDrawerWith()}>
                     <Send className="w-3.5 h-3.5" />
                     <span>Publish Message</span>
                   </Button>

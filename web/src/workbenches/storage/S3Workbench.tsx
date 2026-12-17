@@ -183,13 +183,22 @@ function readFileAsBase64(file: File): Promise<string> {
 export default function S3Workbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<S3Tab>("objects");
+  const [activeTab, setActiveTab] = useState<S3Tab>(
+    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "objects",
+  );
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("runtime");
+    }
+  }, [initialTab]);
   const [overview, setOverview] = useState<S3Overview | null>(null);
   const [buckets, setBuckets] = useState<S3BucketInfo[]>([]);
   const [selectedBucket, setSelectedBucket] = useState<string>("");
@@ -843,10 +852,11 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
             label: "Buckets",
             badge: running ? buckets.length : undefined,
           },
-          { id: "runtime", label: "Quick Start" },
+          { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => setActiveTab(id as S3Tab)}
+        allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <div className="flex items-center gap-1.5">
             <select
@@ -1200,7 +1210,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="primary" onClick={() => void handleSeedDemo()}>
+                  <Button size="sm" variant="primary" disabled={!running} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Seed Demo Bucket</span>
                   </Button>

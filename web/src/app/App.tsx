@@ -20,7 +20,13 @@ function readInitialTheme(): "light" | "dark" {
 export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [view, setView] = useState<string>("overview");
+  const [workbenchTab, setWorkbenchTab] = useState<string | undefined>(undefined);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+
+  const openView = useCallback((nextView: string, tab?: string) => {
+    setWorkbenchTab(tab);
+    setView(nextView);
+  }, []);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [activeProject, setActiveProject] = useState<string>("default");
@@ -175,12 +181,12 @@ export function App() {
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
-      { id: "v-overview", label: "Go to Overview", hint: "View", run: () => setView("overview") },
+      { id: "v-overview", label: "Go to Overview", hint: "View", run: () => openView("overview") },
       {
         id: "v-catalog",
         label: "Go to Engine Catalog",
         hint: "View",
-        run: () => setView("catalog"),
+        run: () => openView("catalog"),
       },
       {
         id: "a-sidebar",
@@ -204,7 +210,13 @@ export function App() {
         id: `open-${s.meta.type}`,
         label: `Open ${s.meta.display_name} Workbench`,
         hint: "Service",
-        run: () => setView(s.meta.type),
+        run: () => openView(s.meta.type),
+      });
+      items.push({
+        id: `quickstart-${s.meta.type}`,
+        label: `${s.meta.display_name} Quick Start / Runtime`,
+        hint: "Quick Start",
+        run: () => openView(s.meta.type, "runtime"),
       });
       items.push({
         id: `toggle-${s.meta.type}`,
@@ -235,6 +247,7 @@ export function App() {
     activeProject,
     handleActivateProject,
     handleServiceAction,
+    openView,
     projects,
     refreshAll,
     services,
@@ -262,7 +275,7 @@ export function App() {
         theme={theme}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
-        onSelectView={setView}
+        onSelectView={(v) => openView(v)}
         onSelectProject={(n) => void handleActivateProject(n)}
         onNewProject={() => setNewProjOpen(true)}
         onCopyDataDir={() => {
@@ -289,7 +302,7 @@ export function App() {
             services={services}
             onRefresh={() => void refreshAll()}
             onCopy={(t) => void copyText(t)}
-            onOpenWorkbench={setView}
+            onOpenWorkbench={openView}
             onConfigure={setConfigTarget}
             onServiceAction={(t, a) => void handleServiceAction(t, a)}
           />
@@ -308,8 +321,10 @@ export function App() {
             }
           >
             <ActiveWorkbench
+              key={activeService.meta.type}
               project={activeProject}
               service={activeService}
+              initialTab={workbenchTab}
               onCopy={(t) => void copyText(t)}
               onToast={showToast}
               onRefresh={refreshAll}
@@ -320,7 +335,7 @@ export function App() {
         )}
       </main>
 
-      <MobileNav activeView={view} services={services} onSelectView={setView} />
+      <MobileNav activeView={view} services={services} onSelectView={(v) => openView(v)} />
 
       <ServiceConfigDrawer
         service={configTarget}

@@ -221,6 +221,7 @@ function buildDynamicColumns(docs: MongoDoc[]): TableColumn<MongoDoc>[] {
 export default function MongoWorkbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onRefresh,
@@ -230,7 +231,15 @@ export default function MongoWorkbench({
   const defaultDbOpt = String(service.options?.default_db || "test");
   const running = service.state === "running";
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("collections");
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+    initialTab === "runtime" || initialTab === "quickstart" ? "quickstart" : "collections",
+  );
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("quickstart");
+    }
+  }, [initialTab]);
   const [databases, setDatabases] = useState<MongoDatabaseEntry[]>([]);
   const [activeDb, setActiveDb] = useState<string>(defaultDbOpt);
   const [collections, setCollections] = useState<MongoCollectionEntry[]>([]);
@@ -900,10 +909,11 @@ export default function MongoWorkbench({
         tabs={[
           { id: "collections", label: "Collections", badge: running ? collections.length : undefined },
           { id: "query", label: "Query & Pipeline" },
-          { id: "quickstart", label: "Quick Start" },
+          { id: "quickstart", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => setActiveTab(id as WorkbenchTab)}
+        allowWhenStopped={activeTab === "quickstart"}
         contextSlot={
           <div className="flex items-center gap-1.5">
             <select
@@ -1489,11 +1499,11 @@ export default function MongoWorkbench({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="primary" disabled={seeding} onClick={() => void handleSeedDemo()}>
+                  <Button size="sm" variant="primary" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>{seeding ? "Seeding..." : "Seed Demo Database"}</span>
                   </Button>
-                  <Button size="sm" onClick={() => void handleCompactSnapshot()}>
+                  <Button size="sm" disabled={!running} onClick={() => void handleCompactSnapshot()}>
                     <Layers className="w-3.5 h-3.5" />
                     <span>Compact Snapshot</span>
                   </Button>

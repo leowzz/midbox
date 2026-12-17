@@ -168,13 +168,22 @@ function groupPillState(state: string): "running" | "stopped" | "error" | "neutr
 export default function KafkaWorkbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<StreamTab>("stream");
+  const [activeTab, setActiveTab] = useState<StreamTab>(
+    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "stream",
+  );
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("runtime");
+    }
+  }, [initialTab]);
   const [topics, setTopics] = useState<KafkaTopicInfo[]>([]);
   const [totalMessages, setTotalMessages] = useState(0);
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
@@ -707,6 +716,7 @@ export default function KafkaWorkbench({
         ]}
         activeTab={activeTab}
         onTabChange={(id) => setActiveTab(id as StreamTab)}
+        allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           activeTab === "stream" && activeTopicObj ? (
             <select
@@ -1001,7 +1011,7 @@ export default function KafkaWorkbench({
                     JSON events, headers, and demo consumer group offsets.
                   </div>
                 </div>
-                <Button size="sm" variant="primary" disabled={seeding} onClick={() => void handleSeedDemo()}>
+                <Button size="sm" variant="primary" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{seeding ? "Seeding..." : "Seed Demo Topic"}</span>
                 </Button>

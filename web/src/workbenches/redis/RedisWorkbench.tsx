@@ -9,7 +9,7 @@ import type {
   RedisRewriteResult,
   RedisZSetItem,
 } from "@/api/types";
-import { Button, EmptyState, IconButton, SlideDrawer } from "@/components/ui";
+import { Button, EmptyState, IconButton, SegmentedTabs, SlideDrawer } from "@/components/ui";
 import {
   JsonCodeBlock,
   KeyValueTable,
@@ -35,16 +35,28 @@ function formatDuration(seconds: number): string {
   return `${h}h ${m % 60}m`;
 }
 
+type RedisSnippetLang = "cli" | "go" | "python" | "node";
+
 export default function RedisWorkbench({
   project,
   service,
+  initialTab,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<"keys" | "runtime">("keys");
+  const [activeTab, setActiveTab] = useState<"keys" | "runtime">(
+    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "keys",
+  );
+  const [snippetLang, setSnippetLang] = useState<RedisSnippetLang>("cli");
+
+  useEffect(() => {
+    if (initialTab === "runtime" || initialTab === "quickstart") {
+      setActiveTab("runtime");
+    }
+  }, [initialTab]);
   const [db, setDb] = useState(0);
   const [pattern, setPattern] = useState("*");
   const [total, setTotal] = useState(0);
@@ -406,16 +418,60 @@ export default function RedisWorkbench({
     return rows;
   }, [service]);
 
+  const clientSnippets = useMemo<Record<RedisSnippetLang, { label: string; code: string }>>(() => {
+    const addr = `${service.host}:${service.port}`;
+    const pwd = String(service.options?.password ?? "");
+    const cliAuth = pwd ? ` -a '${pwd}'` : "";
+    const uri = pwd ? `redis://:${encodeURIComponent(pwd)}@${addr}/0` : `redis://${addr}/0`;
+    return {
+      cli: {
+        label: "SHELL",
+        code: `redis-cli -h ${service.host} -p ${service.port}${cliAuth} PING
+redis-cli -h ${service.host} -p ${service.port}${cliAuth} SET greeting "hello midbox"
+redis-cli -h ${service.host} -p ${service.port}${cliAuth} GET greeting`,
+      },
+      go: {
+        label: "GO (go-redis)",
+        code: `rdb := redis.NewClient(&redis.Options{
+\tAddr:     "${addr}",
+\tPassword: "${pwd}",
+\tDB:       0,
+})
+ctx := context.Background()
+_ = rdb.Set(ctx, "greeting", "hello midbox", 0).Err()
+val, _ := rdb.Get(ctx, "greeting").Result()
+fmt.Println(val)`,
+      },
+      python: {
+        label: "PYTHON (redis-py)",
+        code: `import redis
+
+r = redis.from_url("${uri}", decode_responses=True)
+r.set("greeting", "hello midbox")
+print(r.get("greeting"))`,
+      },
+      node: {
+        label: "NODE.JS (ioredis)",
+        code: `import Redis from "ioredis";
+
+const redis = new Redis("${uri}");
+await redis.set("greeting", "hello midbox");
+console.log(await redis.get("greeting"));`,
+      },
+    };
+  }, [service.host, service.port, service.options]);
+
   return (
     <>
       <WorkbenchShell
         service={service}
         tabs={[
           { id: "keys", label: "Keys", badge: running ? total : undefined },
-          { id: "runtime", label: "Runtime" },
+          { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => setActiveTab(id as "keys" | "runtime")}
+        allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <select
             aria-label="Redis DB"
@@ -585,14 +641,44 @@ export default function RedisWorkbench({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" onClick={() => void handleSeedDemo()}>
+                  <Button size="sm" variant="primary" disabled={!running} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Seed Demo</span>
                   </Button>
-                  <Button size="sm" onClick={() => void handleCompactAof()}>
+                  <Button size="sm" disabled={!running} onClick={() => void handleCompactAof()}>
                     Compact AOF
                   </Button>
                 </div>
+              </div>
+
+              <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-ink">Client Quick Start</div>
+                    <div className="text-[12px] text-muted mt-0.5">
+                      Connect standard Redis clients directly to{" "}
+                      <span className="font-mono text-ink">
+                        {service.host}:{service.port}
+                      </span>
+                      .
+                    </div>
+                  </div>
+                  <SegmentedTabs
+                    items={[
+                      { id: "cli", label: "redis-cli" },
+                      { id: "go", label: "Go" },
+                      { id: "python", label: "Python" },
+                      { id: "node", label: "Node.js" },
+                    ]}
+                    value={snippetLang}
+                    onChange={(id) => setSnippetLang(id as RedisSnippetLang)}
+                  />
+                </div>
+                <JsonCodeBlock
+                  value={clientSnippets[snippetLang].code}
+                  label={clientSnippets[snippetLang].label}
+                  onCopy={onCopy}
+                />
               </div>
 
               <KeyValueTable
