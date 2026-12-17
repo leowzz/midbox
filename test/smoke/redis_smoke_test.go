@@ -264,6 +264,59 @@ func TestSmokeRedis(t *testing.T) {
 		}
 	})
 
+	t.Run("protocol/lua_scripts", func(t *testing.T) {
+		c := dialRESP(t, addr)
+		defer c.close()
+
+		// SCRIPT LOAD + SCRIPT EXISTS + EVALSHA (distributed lock CAS release)
+		unlockScript := `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end`
+		shaRes := c.cmd("SCRIPT", "LOAD", unlockScript)
+		if shaRes.kind != '$' || len(shaRes.str) != 40 {
+			t.Fatalf("SCRIPT LOAD got %+v", shaRes)
+		}
+		sha := shaRes.str
+		exRes := c.cmd("SCRIPT", "EXISTS", sha, "0000000000000000000000000000000000000000")
+		if exRes.kind != '*' || len(exRes.arr) != 2 || exRes.arr[0].num != 1 || exRes.arr[1].num != 0 {
+			t.Fatalf("SCRIPT EXISTS got %+v", exRes)
+		}
+
+		if v := c.cmd("SET", "smoke:lock", "owner-1"); v.kind != '+' || v.str != "OK" {
+			t.Fatalf("SET smoke:lock got %+v", v)
+		}
+		if v := c.cmd("EVALSHA", sha, "1", "smoke:lock", "owner-2"); v.kind != ':' || v.num != 0 {
+			t.Fatalf("EVALSHA wrong owner got %+v", v)
+		}
+		if v := c.cmd("EVALSHA", sha, "1", "smoke:lock", "owner-1"); v.kind != ':' || v.num != 1 {
+			t.Fatalf("EVALSHA matching owner got %+v", v)
+		}
+
+		// EVAL with cjson + sliding-window ZREMRANGEBYSCORE
+		rlRes := c.cmd("EVAL", `
+local cfg = cjson.decode(ARGV[1])
+redis.call('ZADD', KEYS[1], 100, 'm1', 250, 'm2')
+local removed = redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', cfg.cutoff)
+return {removed, redis.call('ZCARD', KEYS[1])}
+`, "1", "smoke:lua_z", `{"cutoff":150}`)
+		if rlRes.kind != '*' || len(rlRes.arr) != 2 || rlRes.arr[0].num != 1 || rlRes.arr[1].num != 1 {
+			t.Fatalf("EVAL cjson+zremrangebyscore got %+v", rlRes)
+		}
+
+		// EVAL_RO rejects writes
+		roErr := c.cmd("EVAL_RO", "return redis.call('SET', KEYS[1], 'x')", "1", "smoke:ro")
+		if roErr.kind != '-' || !strings.Contains(roErr.str, "read-only") {
+			t.Fatalf("EVAL_RO expected read-only error, got %+v", roErr)
+		}
+
+		// SCRIPT FLUSH -> NOSCRIPT
+		if v := c.cmd("SCRIPT", "FLUSH"); v.kind != '+' || v.str != "OK" {
+			t.Fatalf("SCRIPT FLUSH got %+v", v)
+		}
+		noScript := c.cmd("EVALSHA", sha, "1", "smoke:lock", "owner-1")
+		if noScript.kind != '-' || !strings.HasPrefix(noScript.str, "NOSCRIPT") {
+			t.Fatalf("expected NOSCRIPT after SCRIPT FLUSH, got %+v", noScript)
+		}
+	})
+
 	t.Run("inspector/keys_get_exec_demo", func(t *testing.T) {
 		demo := env.inspect(t, "redis", "demo", map[string]any{"db": 0})
 		if demo["status"] != "seeded" || int(demo["total_keys"].(float64)) < 5 {

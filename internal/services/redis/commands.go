@@ -16,10 +16,43 @@ type execContext struct {
 }
 
 // Execute runs a single Redis command against the Store and optionally records mutations to AOF.
+// Lua scripting commands (EVAL/EVALSHA/EVAL_RO/EVALSHA_RO) execute atomically under an exclusive lock.
 func (s *Store) Execute(dbIdx int, args []string, persist bool) Reply {
 	if len(args) == 0 {
 		return ErrorReply("ERR empty command")
 	}
+	cmd := strings.ToUpper(args[0])
+
+	// SCRIPT KILL must be able to interrupt a long-running script without blocking on execMu.
+	if cmd == "SCRIPT" {
+		return s.cmdScript(args[1:])
+	}
+
+	switch cmd {
+	case "EVAL":
+		s.execMu.Lock()
+		defer s.execMu.Unlock()
+		return s.cmdEval(execContext{db: dbIdx, persist: persist}, args[1:], false)
+	case "EVAL_RO":
+		s.execMu.Lock()
+		defer s.execMu.Unlock()
+		return s.cmdEval(execContext{db: dbIdx, persist: persist}, args[1:], true)
+	case "EVALSHA":
+		s.execMu.Lock()
+		defer s.execMu.Unlock()
+		return s.cmdEvalSHA(execContext{db: dbIdx, persist: persist}, args[1:], false)
+	case "EVALSHA_RO":
+		s.execMu.Lock()
+		defer s.execMu.Unlock()
+		return s.cmdEvalSHA(execContext{db: dbIdx, persist: persist}, args[1:], true)
+	}
+
+	s.execMu.RLock()
+	defer s.execMu.RUnlock()
+	return s.executeInternal(dbIdx, args, persist)
+}
+
+func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 	cmd := strings.ToUpper(args[0])
 	ctx := execContext{db: dbIdx, persist: persist}
 
@@ -251,6 +284,8 @@ func (s *Store) Execute(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdZRange(ctx, args[1:], true)
 	case "ZRANGEBYSCORE":
 		return s.cmdZRangeByScore(ctx, args[1:])
+	case "ZREMRANGEBYSCORE":
+		return s.cmdZRemRangeByScore(ctx, args[1:])
 	case "ZSCAN":
 		return s.cmdZScan(ctx, args[1:])
 
@@ -2379,6 +2414,50 @@ func (s *Store) cmdZRangeByScore(ctx execContext, args []string) Reply {
 	items := e.zsetVal.RangeByScore(minS, minEx, maxS, maxEx, offset, count)
 	s.mu.RUnlock()
 	return formatZItems(items, withScores)
+}
+
+func (s *Store) cmdZRemRangeByScore(ctx execContext, args []string) Reply {
+	if len(args) != 3 {
+		return wrongArgs("zremrangebyscore")
+	}
+	minS, minEx, err := parseScoreBound(args[1])
+	if err != nil {
+		return ErrorReply(err.Error())
+	}
+	maxS, maxEx, err := parseScoreBound(args[2])
+	if err != nil {
+		return ErrorReply(err.Error())
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	e, ok := db.data[args[0]]
+	if !ok || (e.expireAt > 0 && now >= e.expireAt) {
+		if ok {
+			delete(db.data, args[0])
+		}
+		s.mu.Unlock()
+		return replyZero
+	}
+	if e.kind != kindZSet {
+		s.mu.Unlock()
+		return replyWrong
+	}
+	items := e.zsetVal.RangeByScore(minS, minEx, maxS, maxEx, 0, -1)
+	var removed int64
+	for _, item := range items {
+		if e.zsetVal.Remove(item.Member) {
+			removed++
+		}
+	}
+	if e.zsetVal.Len() == 0 {
+		delete(db.data, args[0])
+	}
+	s.mu.Unlock()
+	if removed > 0 {
+		s.recordAOF(ctx, append([]string{"ZREMRANGEBYSCORE"}, args...))
+	}
+	return IntReply(removed)
 }
 
 func (s *Store) cmdZScan(ctx execContext, args []string) Reply {

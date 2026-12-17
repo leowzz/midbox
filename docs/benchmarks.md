@@ -8,8 +8,8 @@
 | :--- | :--- |
 | CPU | Apple M4（10 核，arm64） |
 | 操作系统 | macOS 15.8.1（darwin/arm64） |
-| Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，0 外部 Go 依赖） |
-| 单文件体积（`dist/midbox`） | **9.4 MB**（含 6 款中间件引擎 + 内嵌 React 19 控制台） |
+| Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 1 个纯 Go 依赖 `gopher-lua`） |
+| 单文件体积（`dist/midbox`） | **10 MB**（含 6 款中间件引擎 + Lua 5.1 VM + 内嵌 React 19 控制台） |
 | 复现命令 | `make build`、`make bench`（`go test -bench=. -benchmem ./internal/services/...`） |
 
 ---
@@ -54,6 +54,8 @@
 | `BenchmarkStoreGet` | 64.12 ns | 约 1,560 万 ops/s | 15 B | 1 | 内存 KV 读取 |
 | `BenchmarkZRangeTop10Of10k` | 627.4 ns | 约 159 万 ops/s | 1,688 B | 12 | 10,000 成员 SkipList `ZRANGE 0 9` |
 | `BenchmarkTCPPipeline100Set` | 51,310 ns | 约 195 万 ops/s | 35,927 B | 1,400 | 真实 RESP2 TCP 100 条 Pipeline `SET` |
+| `BenchmarkLuaUnlockScript` | **2,264 ns**（2.26 µs） | 约 **44.2 万 ops/s** | 15,888 B | 49 | `EVALSHA` 分布式锁 CAS 校验脚本（池化 Lua VM） |
+| `BenchmarkLuaSlidingWindowRateLimit` | **3,411 ns**（3.41 µs） | 约 **29.3 万 ops/s** | 16,216 B | 60 | `EVALSHA` 滑动窗口限流（`ZREMRANGEBYSCORE`+`ZCARD`+`ZADD`） |
 
 ### 2. Kafka（`internal/services/kafka`）
 

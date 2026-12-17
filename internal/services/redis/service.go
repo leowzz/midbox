@@ -59,7 +59,7 @@ func (s *Service) Meta() core.ServiceMeta {
 		DefaultHost: "127.0.0.1",
 		DefaultPort: 6379,
 		Workbench:   "redis",
-		Description: "In-memory KV, Hash, List, Set, SkipList ZSet & Pub/Sub with sequential AOF persistence.",
+		Description: "In-memory KV, Hash, List, Set, SkipList ZSet, Pub/Sub & Lua scripting with sequential AOF persistence.",
 		Options: []core.OptionSpec{
 			{
 				Key:         "aof",
@@ -90,6 +90,13 @@ func (s *Service) Meta() core.ServiceMeta {
 				Default:     "",
 				Description: "Optional AUTH password (leave empty for no auth).",
 			},
+			{
+				Key:         "lua_time_limit_ms",
+				Label:       "Lua Timeout (ms)",
+				Type:        "int",
+				Default:     5000,
+				Description: "Max execution time per Lua script (EVAL/EVALSHA) in milliseconds.",
+			},
 		},
 	}
 }
@@ -109,6 +116,10 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.password = optString(opts.Options, "password", "")
 	enableAOF := optBool(opts.Options, "aof", true)
 	s.fsync = optString(opts.Options, "fsync", "everysec")
+	luaLimitMs := optInt(opts.Options, "lua_time_limit_ms", 5000)
+	if luaLimitMs < 50 {
+		luaLimitMs = 5000
+	}
 
 	var aof *aofWriter
 	if enableAOF {
@@ -120,7 +131,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		}
 	}
 
-	store := newStore(s.numDBs, aof)
+	store := newStoreWithLuaLimit(s.numDBs, aof, time.Duration(luaLimitMs)*time.Millisecond)
 	if aof != nil {
 		replayDB := 0
 		if err := aof.Replay(func(args []string) {

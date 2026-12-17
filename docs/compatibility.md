@@ -37,6 +37,7 @@
   - `fsync`（`select`，默认 `everysec`，可选 `everysec` / `always` / `no`）：AOF 刷盘策略。
   - `databases`（`int`，默认 `16`，有效范围 `1-128`）：逻辑数据库数量（`SELECT 0..N-1`）。
   - `password`（`string`，默认 `""`）：可选 `AUTH` 密码，留空则无需认证。
+  - `lua_time_limit_ms`（`int`，默认 `5000`）：单次 Lua 脚本（`EVAL` / `EVALSHA`）最大执行超时（毫秒），防止死循环阻塞服务。
 - **推荐客户端**：`redis-cli`、`github.com/redis/go-redis`、`redis-py`、`ioredis`（注意关闭强制 RESP3 或接受服务端回退 RESP2）。
 
 ### 已实现功能
@@ -50,7 +51,12 @@
 - **Hash**：`HSET`、`HMSET`、`HSETNX`、`HGET`、`HMGET`、`HGETALL`、`HDEL`、`HEXISTS`、`HLEN`、`HKEYS`、`HVALS`、`HINCRBY`、`HINCRBYFLOAT`、`HSCAN`。
 - **List**：`LPUSH`、`RPUSH`、`LPOP`（支持 `count`）、`RPOP`（支持 `count`）、`LLEN`、`LRANGE`、`LINDEX`、`LSET`、`LREM`、`LTRIM`。
 - **Set**：`SADD`、`SREM`、`SMEMBERS`、`SISMEMBER`、`SCARD`、`SPOP`（支持 `count`）、`SRANDMEMBER`（支持正/负 `count`）、`SINTER`、`SUNION`、`SDIFF`、`SSCAN`。
-- **Sorted Set（SkipList）**：`ZADD`（支持 `NX` / `XX` / `GT` / `LT` / `CH`）、`ZREM`、`ZSCORE`、`ZINCRBY`、`ZCARD`、`ZCOUNT`（支持 `(` 开区间与 `-inf`/`+inf`）、`ZRANK`、`ZREVRANK`、`ZRANGE`（支持 `WITHSCORES` / `REV`）、`ZREVRANGE`（支持 `WITHSCORES`）、`ZRANGEBYSCORE`（支持 `WITHSCORES` / `LIMIT`）、`ZSCAN`。
+- **Sorted Set（SkipList）**：`ZADD`（支持 `NX` / `XX` / `GT` / `LT` / `CH`）、`ZREM`、`ZSCORE`、`ZINCRBY`、`ZCARD`、`ZCOUNT`（支持 `(` 开区间与 `-inf`/`+inf`）、`ZRANK`、`ZREVRANK`、`ZRANGE`（支持 `WITHSCORES` / `REV`）、`ZREVRANGE`（支持 `WITHSCORES`）、`ZRANGEBYSCORE`（支持 `WITHSCORES` / `LIMIT`）、`ZREMRANGEBYSCORE`、`ZSCAN`。
+- **Lua 5.1 脚本（纯 Go `gopher-lua`，零 CGO）**：
+  - 核心命令：`EVAL`、`EVALSHA`、`EVAL_RO`、`EVALSHA_RO`（只读脚本禁止写命令）、`SCRIPT LOAD`、`SCRIPT EXISTS`、`SCRIPT FLUSH [SYNC|ASYNC]`、`SCRIPT KILL`（可打断运行中的只读死循环脚本，已写数据时返回 `UNKILLABLE`）。
+  - 执行语义与安全：脚本执行期独占原子锁；预编译字节码缓存 + `sync.Pool` 隔离环境（每次调用独立 `KEYS` / `ARGV`，无全局变量泄漏）；禁用 `os` / `io` / `dofile` / `loadfile` / `require` 并受 `lua_time_limit_ms` 超时保护。
+  - 内置库与桥接：`redis.call`、`redis.pcall`、`redis.status_reply`、`redis.error_reply`、`redis.sha1hex`、`redis.log`、`redis.replicate_commands`、`redis.set_repl`；内置 `cjson`（`encode` / `decode` / `null`）与 `bit`（LuaBitOp 全部位运算函数）。
+  - 持久化：采用 Effects Replication，脚本中实际生效的写命令自动记录到 `appendonly.aof`，重启重放无需重新执行 Lua VM。
 - **Pub/Sub 与事务**：
   - `PUBLISH`、`SUBSCRIBE`、`UNSUBSCRIBE`、`PUBSUB CHANNELS`、`PUBSUB NUMSUB`（单订阅者发送缓冲区为 256 条，满载时丢弃新消息以保护发布吞吐）。
   - `MULTI`、`EXEC`、`DISCARD`（连接级命令排队并按序执行）。
@@ -61,12 +67,12 @@
 
 - **协议限制**：不支持 RESP3 原生帧类型（`HELLO 3` 仍返回 `proto: 2`）。
 - **未实现的数据类型与高阶命令**：
-  - **Lua 脚本与函数**：`EVAL`、`EVALSHA`、`SCRIPT`、`FCALL` 等。
+  - **Redis 7 Functions 与低频 Lua 扩展**：不支持 `FUNCTION` / `FCALL` / `FCALL_RO`、`SCRIPT DEBUG`、以及 Lua 内置 `cmsgpack` / `struct` 扩展库。
   - **阻塞命令**：`BLPOP`、`BRPOP`、`BLMOVE`、`BZPOPMIN`、`BZPOPMAX` 等。
   - **扩展数据结构**：Streams（`XADD`/`XREAD`/`XREADGROUP`/`XGROUP`）、Bitmaps（`SETBIT`/`GETBIT`/`BITCOUNT`）、HyperLogLog（`PFADD`/`PFCOUNT`）、Geo（`GEOADD`/`GEORADIUS`）、RedisJSON / RediSearch / Bloom 等模块命令。
   - **模式与分片订阅**：`PSUBSCRIBE`、`PUNSUBSCRIBE`、`PUBSUB NUMPAT`、`SSUBSCRIBE`。
   - **事务隔离边界**：不支持 `WATCH` / `UNWATCH` 乐观锁；`EXEC` 逐条执行队列命令，不持有覆盖整个事务批次的全局独占锁。
-  - **其他未实现命令**：`MSETNX`、`SETRANGE`、`SORT`、`ZREVRANGEBYSCORE`、`ZRANGEBYLEX`、`ZREMRANGEBYRANK`、`ZREMRANGEBYSCORE`、`ZINTERSTORE`/`ZUNIONSTORE`、`SINTERSTORE`/`SUNIONSTORE`/`SDIFFSTORE`、`ACL`、`MONITOR`、`SLOWLOG`、`WAIT`、`CLUSTER`、`SENTINEL`、`REPLICAOF`、`DUMP`/`RESTORE`。
+  - **其他未实现命令**：`MSETNX`、`SETRANGE`、`SORT`、`ZREVRANGEBYSCORE`、`ZRANGEBYLEX`、`ZREMRANGEBYRANK`、`ZINTERSTORE`/`ZUNIONSTORE`、`SINTERSTORE`/`SUNIONSTORE`/`SDIFFSTORE`、`ACL`、`MONITOR`、`SLOWLOG`、`WAIT`、`CLUSTER`、`SENTINEL`、`REPLICAOF`、`DUMP`/`RESTORE`。
 - **内存与快照限制**：不支持 RDB 二进制快照（`dump.rdb` / `BGSAVE`），不支持 `maxmemory` 上限与 LRU/LFU 淘汰策略。
 - **未支持调用的返回行为**：调用未实现命令时返回标准 RESP2 错误 `-ERR unknown command '<cmd>'`；`PUBSUB` 未知子命令返回 `-ERR unknown subcommand '<subcmd>'`；类型冲突返回 `-WRONGTYPE Operation against a key holding the wrong kind of value`。
 

@@ -49,11 +49,13 @@ type subscriber struct {
 	channels map[string]struct{}
 }
 
-// Store is the in-memory multi-database Redis engine with lazy + periodic TTL expiration and Pub/Sub.
+// Store is the in-memory multi-database Redis engine with lazy + periodic TTL expiration, Pub/Sub, and Lua scripting.
 type Store struct {
+	execMu  sync.RWMutex // RLock for normal commands, exclusive Lock for atomic Lua script execution
 	mu      sync.RWMutex
 	dbs     []*database
 	aof     *aofWriter
+	lua     *luaEngine
 	stopCh  chan struct{}
 	doneCh  chan struct{}
 	subMu   sync.RWMutex
@@ -62,6 +64,10 @@ type Store struct {
 }
 
 func newStore(numDBs int, aof *aofWriter) *Store {
+	return newStoreWithLuaLimit(numDBs, aof, defaultLuaTimeLimit)
+}
+
+func newStoreWithLuaLimit(numDBs int, aof *aofWriter, luaTimeLimit time.Duration) *Store {
 	if numDBs <= 0 {
 		numDBs = 16
 	}
@@ -76,11 +82,15 @@ func newStore(numDBs int, aof *aofWriter) *Store {
 		doneCh: make(chan struct{}),
 		subs:   make(map[string]map[uint64]*subscriber),
 	}
+	s.lua = newLuaEngine(s, luaTimeLimit)
 	go s.expireLoop()
 	return s
 }
 
 func (s *Store) Close() {
+	if s.lua != nil {
+		s.lua.CancelAll()
+	}
 	close(s.stopCh)
 	<-s.doneCh
 }
@@ -94,6 +104,9 @@ func (s *Store) expireLoop() {
 	for {
 		select {
 		case <-ticker.C:
+			if !s.execMu.TryRLock() {
+				continue
+			}
 			now := time.Now().UnixMilli()
 			s.mu.Lock()
 			for _, db := range s.dbs {
@@ -109,6 +122,7 @@ func (s *Store) expireLoop() {
 				}
 			}
 			s.mu.Unlock()
+			s.execMu.RUnlock()
 		case <-s.stopCh:
 			return
 		}
