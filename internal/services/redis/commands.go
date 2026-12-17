@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -15,6 +16,42 @@ type execContext struct {
 	persist bool
 }
 
+func isBlockingCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch strings.ToUpper(args[0]) {
+	case "BLPOP", "BRPOP":
+		return true
+	case "XREAD", "XREADGROUP":
+		return isBlockingStreamCmd(args)
+	default:
+		return false
+	}
+}
+
+// ExecuteBlocking executes potentially blocking commands (BLPOP, BRPOP, XREAD BLOCK, XREADGROUP BLOCK)
+// without holding execMu while waiting. Cancelling waitCtx or closing Store unblocks immediately.
+func (s *Store) ExecuteBlocking(waitCtx context.Context, dbIdx int, args []string, persist bool) Reply {
+	if len(args) == 0 {
+		return ErrorReply("ERR empty command")
+	}
+	cmd := strings.ToUpper(args[0])
+	ctx := execContext{db: dbIdx, persist: persist}
+	switch cmd {
+	case "BLPOP":
+		return s.cmdBlockingPop(waitCtx, ctx, args[1:], true)
+	case "BRPOP":
+		return s.cmdBlockingPop(waitCtx, ctx, args[1:], false)
+	case "XREAD":
+		return s.cmdXReadBlocking(waitCtx, ctx, args[1:])
+	case "XREADGROUP":
+		return s.cmdXReadGroupBlocking(waitCtx, ctx, args[1:])
+	default:
+		return s.Execute(dbIdx, args, persist)
+	}
+}
+
 // Execute runs a single Redis command against the Store and optionally records mutations to AOF.
 // Lua scripting commands (EVAL/EVALSHA/EVAL_RO/EVALSHA_RO) execute atomically under an exclusive lock.
 func (s *Store) Execute(dbIdx int, args []string, persist bool) Reply {
@@ -26,6 +63,10 @@ func (s *Store) Execute(dbIdx int, args []string, persist bool) Reply {
 	// SCRIPT KILL must be able to interrupt a long-running script without blocking on execMu.
 	if cmd == "SCRIPT" {
 		return s.cmdScript(args[1:])
+	}
+
+	if isBlockingCommand(args) {
+		return s.ExecuteBlocking(context.Background(), dbIdx, args, persist)
 	}
 
 	switch cmd {
@@ -111,6 +152,8 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdRename(ctx, args[1:], false)
 	case "RENAMENX":
 		return s.cmdRename(ctx, args[1:], true)
+	case "COPY":
+		return s.cmdCopy(ctx, args[1:])
 
 	// String commands
 	case "SET":
@@ -141,6 +184,8 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return replyZero
 	case "MSET":
 		return s.cmdMSet(ctx, args[1:])
+	case "MSETNX":
+		return s.cmdMSetNX(ctx, args[1:])
 	case "MGET":
 		return s.cmdMGet(ctx, args[1:])
 	case "INCR":
@@ -184,8 +229,24 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdSet(ctx, []string{args[1], args[2], "GET"})
 	case "GETDEL":
 		return s.cmdGetDel(ctx, args[1:])
+	case "GETEX":
+		return s.cmdGetEx(ctx, args[1:])
 	case "GETRANGE":
 		return s.cmdGetRange(ctx, args[1:])
+	case "SETRANGE":
+		return s.cmdSetRange(ctx, args[1:])
+
+	// Bitmap commands
+	case "SETBIT":
+		return s.cmdSetBit(ctx, args[1:])
+	case "GETBIT":
+		return s.cmdGetBit(ctx, args[1:])
+	case "BITCOUNT":
+		return s.cmdBitCount(ctx, args[1:])
+	case "BITPOS":
+		return s.cmdBitPos(ctx, args[1:])
+	case "BITOP":
+		return s.cmdBitOp(ctx, args[1:])
 
 	// Hash commands
 	case "HSET", "HMSET":
@@ -224,6 +285,10 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdListPop(ctx, args[1:], true)
 	case "RPOP":
 		return s.cmdListPop(ctx, args[1:], false)
+	case "BLPOP":
+		return s.cmdBlockingPopNonBlocking(ctx, args[1:], true)
+	case "BRPOP":
+		return s.cmdBlockingPopNonBlocking(ctx, args[1:], false)
 	case "LLEN":
 		return s.cmdLLen(ctx, args[1:])
 	case "LRANGE":
@@ -246,6 +311,8 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdSMembers(ctx, args[1:])
 	case "SISMEMBER":
 		return s.cmdSIsMember(ctx, args[1:])
+	case "SMISMEMBER":
+		return s.cmdSMIsMember(ctx, args[1:])
 	case "SCARD":
 		return s.cmdSCard(ctx, args[1:])
 	case "SPOP":
@@ -258,6 +325,12 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdSetOp(ctx, args[1:], "union")
 	case "SDIFF":
 		return s.cmdSetOp(ctx, args[1:], "diff")
+	case "SINTERSTORE":
+		return s.cmdSetOpStore(ctx, args[1:], "inter")
+	case "SUNIONSTORE":
+		return s.cmdSetOpStore(ctx, args[1:], "union")
+	case "SDIFFSTORE":
+		return s.cmdSetOpStore(ctx, args[1:], "diff")
 	case "SSCAN":
 		return s.cmdSScan(ctx, args[1:])
 
@@ -284,10 +357,46 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdZRange(ctx, args[1:], true)
 	case "ZRANGEBYSCORE":
 		return s.cmdZRangeByScore(ctx, args[1:])
+	case "ZREVRANGEBYSCORE":
+		return s.cmdZRevRangeByScore(ctx, args[1:])
 	case "ZREMRANGEBYSCORE":
 		return s.cmdZRemRangeByScore(ctx, args[1:])
+	case "ZREMRANGEBYRANK":
+		return s.cmdZRemRangeByRank(ctx, args[1:])
+	case "ZPOPMIN":
+		return s.cmdZPop(ctx, args[1:], false)
+	case "ZPOPMAX":
+		return s.cmdZPop(ctx, args[1:], true)
+	case "ZINTERSTORE":
+		return s.cmdZStore(ctx, args[1:], true)
+	case "ZUNIONSTORE":
+		return s.cmdZStore(ctx, args[1:], false)
 	case "ZSCAN":
 		return s.cmdZScan(ctx, args[1:])
+
+	// Stream commands
+	case "XADD":
+		return s.cmdXAdd(ctx, args[1:])
+	case "XLEN":
+		return s.cmdXLen(ctx, args[1:])
+	case "XDEL":
+		return s.cmdXDel(ctx, args[1:])
+	case "XTRIM":
+		return s.cmdXTrim(ctx, args[1:])
+	case "XRANGE":
+		return s.cmdXRange(ctx, args[1:], false)
+	case "XREVRANGE":
+		return s.cmdXRange(ctx, args[1:], true)
+	case "XREAD":
+		return s.cmdXRead(ctx, args[1:])
+	case "XGROUP":
+		return s.cmdXGroup(ctx, args[1:])
+	case "XREADGROUP":
+		return s.cmdXReadGroup(ctx, args[1:])
+	case "XACK":
+		return s.cmdXAck(ctx, args[1:])
+	case "XPENDING":
+		return s.cmdXPending(ctx, args[1:])
 
 	// Pub/Sub publish (SUBSCRIBE/UNSUBSCRIBE handled at connection level)
 	case "PUBLISH":
@@ -333,7 +442,10 @@ func (s *Store) recordAOF(ctx execContext, args []string) {
 
 func (s *Store) cmdFlushDB(ctx execContext) Reply {
 	s.mu.Lock()
-	s.dbs[ctx.db] = newDatabase()
+	db := s.dbLocked(ctx.db)
+	db.data = make(map[string]*entry)
+	db.keyVersions = make(map[string]uint64)
+	db.flushGen++
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"FLUSHDB"})
 	return replyOK
@@ -341,8 +453,10 @@ func (s *Store) cmdFlushDB(ctx execContext) Reply {
 
 func (s *Store) cmdFlushAll(ctx execContext) Reply {
 	s.mu.Lock()
-	for i := range s.dbs {
-		s.dbs[i] = newDatabase()
+	for _, db := range s.dbs {
+		db.data = make(map[string]*entry)
+		db.keyVersions = make(map[string]uint64)
+		db.flushGen++
 	}
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"FLUSHALL"})
@@ -361,6 +475,7 @@ func (s *Store) cmdDel(ctx execContext, keys []string) Reply {
 	for _, k := range keys {
 		if _, ok := s.getValidLocked(db, k, now); ok {
 			delete(db.data, k)
+			s.touchKeyLocked(db, k)
 			removed++
 			deletedKeys = append(deletedKeys, k)
 		}
@@ -536,11 +651,13 @@ func (s *Store) cmdExpire(ctx execContext, args []string, unit time.Duration, ab
 	}
 	if expireAt <= now {
 		delete(db.data, key)
+		s.touchKeyLocked(db, key)
 		s.mu.Unlock()
 		s.recordAOF(ctx, []string{"DEL", key})
 		return replyOne
 	}
 	e.expireAt = expireAt
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"PEXPIREAT", key, strconv.FormatInt(expireAt, 10)})
 	return replyOne
@@ -583,6 +700,7 @@ func (s *Store) cmdPersist(ctx execContext, args []string) Reply {
 		return replyZero
 	}
 	e.expireAt = 0
+	s.touchKeyLocked(db, args[0])
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"PERSIST", args[0]})
 	return replyOne
@@ -616,12 +734,66 @@ func (s *Store) cmdRename(ctx execContext, args []string, nx bool) Reply {
 	}
 	db.data[dst] = e
 	delete(db.data, src)
+	s.touchKeyLocked(db, src)
+	s.touchKeyLocked(db, dst)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"RENAME", src, dst})
 	if nx {
 		return replyOne
 	}
 	return replyOK
+}
+
+func (s *Store) cmdCopy(ctx execContext, args []string) Reply {
+	if len(args) < 2 {
+		return wrongArgs("copy")
+	}
+	src, dst := args[0], args[1]
+	dstDBIdx := ctx.db
+	replace := false
+	for i := 2; i < len(args); i++ {
+		switch strings.ToUpper(args[i]) {
+		case "DB":
+			if i+1 >= len(args) {
+				return ErrorReply("ERR syntax error")
+			}
+			i++
+			idx, err := strconv.Atoi(args[i])
+			if err != nil || idx < 0 || idx >= len(s.dbs) {
+				return ErrorReply("ERR DB index is out of range")
+			}
+			dstDBIdx = idx
+		case "REPLACE":
+			replace = true
+		default:
+			return ErrorReply("ERR syntax error")
+		}
+	}
+	if dstDBIdx == ctx.db && src == dst {
+		return ErrorReply("ERR source and destination objects are the same")
+	}
+
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	srcDB := s.dbLocked(ctx.db)
+	dstDB := s.dbLocked(dstDBIdx)
+	e, ok := s.getValidLocked(srcDB, src, now)
+	if !ok {
+		s.mu.Unlock()
+		return replyZero
+	}
+	if !replace {
+		if _, exists := s.getValidLocked(dstDB, dst, now); exists {
+			s.mu.Unlock()
+			return replyZero
+		}
+	}
+	dstDB.data[dst] = cloneEntry(e)
+	s.touchKeyLocked(dstDB, dst)
+	s.mu.Unlock()
+
+	s.recordAOF(ctx, []string{"COPY", src, dst, "DB", strconv.Itoa(dstDBIdx), "REPLACE"})
+	return replyOne
 }
 
 // --- String Commands ---
@@ -731,6 +903,7 @@ func (s *Store) cmdSet(ctx execContext, args []string) Reply {
 		strVal:   val,
 		expireAt: finalExp,
 	}
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 
 	if finalExp > 0 {
@@ -783,8 +956,86 @@ func (s *Store) cmdGetDel(ctx execContext, args []string) Reply {
 	}
 	val := e.strVal
 	delete(db.data, args[0])
+	s.touchKeyLocked(db, args[0])
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"DEL", args[0]})
+	return BulkString(val)
+}
+
+func (s *Store) cmdGetEx(ctx execContext, args []string) Reply {
+	if len(args) < 1 {
+		return wrongArgs("getex")
+	}
+	key := args[0]
+	now := time.Now().UnixMilli()
+	var (
+		hasMod   bool
+		persist  bool
+		expireAt int64
+	)
+	if len(args) == 2 {
+		if !strings.EqualFold(args[1], "PERSIST") {
+			return ErrorReply("ERR syntax error")
+		}
+		hasMod = true
+		persist = true
+	} else if len(args) == 3 {
+		opt := strings.ToUpper(args[1])
+		v, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil || v <= 0 {
+			return ErrorReply("ERR invalid expire time in 'getex' command")
+		}
+		hasMod = true
+		switch opt {
+		case "EX":
+			expireAt = now + v*1000
+		case "PX":
+			expireAt = now + v
+		case "EXAT":
+			expireAt = v * 1000
+		case "PXAT":
+			expireAt = v
+		default:
+			return ErrorReply("ERR syntax error")
+		}
+	} else if len(args) > 3 {
+		return ErrorReply("ERR syntax error")
+	}
+
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	e, ok := s.getValidLocked(db, key, now)
+	if !ok {
+		s.mu.Unlock()
+		return NullBulk()
+	}
+	if e.kind != kindString {
+		s.mu.Unlock()
+		return replyWrong
+	}
+	val := e.strVal
+	var aofCmd []string
+	if hasMod {
+		if persist {
+			if e.expireAt != 0 {
+				e.expireAt = 0
+				s.touchKeyLocked(db, key)
+				aofCmd = []string{"PERSIST", key}
+			}
+		} else if expireAt <= now {
+			delete(db.data, key)
+			s.touchKeyLocked(db, key)
+			aofCmd = []string{"DEL", key}
+		} else {
+			e.expireAt = expireAt
+			s.touchKeyLocked(db, key)
+			aofCmd = []string{"PEXPIREAT", key, strconv.FormatInt(expireAt, 10)}
+		}
+	}
+	s.mu.Unlock()
+	if len(aofCmd) > 0 {
+		s.recordAOF(ctx, aofCmd)
+	}
 	return BulkString(val)
 }
 
@@ -796,10 +1047,33 @@ func (s *Store) cmdMSet(ctx execContext, args []string) Reply {
 	db := s.dbLocked(ctx.db)
 	for i := 0; i < len(args); i += 2 {
 		db.data[args[i]] = &entry{kind: kindString, strVal: args[i+1]}
+		s.touchKeyLocked(db, args[i])
 	}
 	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"MSET"}, args...))
 	return replyOK
+}
+
+func (s *Store) cmdMSetNX(ctx execContext, args []string) Reply {
+	if len(args) == 0 || len(args)%2 != 0 {
+		return wrongArgs("msetnx")
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	for i := 0; i < len(args); i += 2 {
+		if _, exists := s.getValidLocked(db, args[i], now); exists {
+			s.mu.Unlock()
+			return replyZero
+		}
+	}
+	for i := 0; i < len(args); i += 2 {
+		db.data[args[i]] = &entry{kind: kindString, strVal: args[i+1]}
+		s.touchKeyLocked(db, args[i])
+	}
+	s.mu.Unlock()
+	s.recordAOF(ctx, append([]string{"MSET"}, args...))
+	return replyOne
 }
 
 func (s *Store) cmdMGet(ctx execContext, args []string) Reply {
@@ -845,6 +1119,7 @@ func (s *Store) cmdIncrBy(ctx execContext, key string, delta int64) Reply {
 	}
 	next := cur + delta
 	e.strVal = strconv.FormatInt(next, 10)
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"INCRBY", key, strconv.FormatInt(delta, 10)})
 	return IntReply(next)
@@ -886,6 +1161,7 @@ func (s *Store) cmdIncrByFloat(ctx execContext, args []string) Reply {
 	}
 	res := formatFloat(next)
 	e.strVal = res
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"INCRBYFLOAT", key, args[1]})
 	return BulkString(res)
@@ -910,6 +1186,7 @@ func (s *Store) cmdAppend(ctx execContext, args []string) Reply {
 		e.strVal += args[1]
 	}
 	n := int64(len(e.strVal))
+	s.touchKeyLocked(db, args[0])
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"APPEND", args[0], args[1]})
 	return IntReply(n)
@@ -982,6 +1259,62 @@ func (s *Store) cmdGetRange(ctx execContext, args []string) Reply {
 	return BulkString(str[start : end+1])
 }
 
+func (s *Store) cmdSetRange(ctx execContext, args []string) Reply {
+	if len(args) != 3 {
+		return wrongArgs("setrange")
+	}
+	key := args[0]
+	offset, err := strconv.Atoi(args[1])
+	if err != nil || offset < 0 {
+		return ErrorReply("ERR offset is out of range")
+	}
+	val := args[2]
+	if int64(offset)+int64(len(val)) > maxBitmapBytes {
+		return ErrorReply("ERR string exceeds maximum allowed size (512MB)")
+	}
+
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	e, ok := s.getValidLocked(db, key, now)
+	if len(val) == 0 {
+		if !ok {
+			s.mu.Unlock()
+			return replyZero
+		}
+		if e.kind != kindString {
+			s.mu.Unlock()
+			return replyWrong
+		}
+		n := int64(len(e.strVal))
+		s.mu.Unlock()
+		return IntReply(n)
+	}
+
+	if !ok {
+		e = &entry{kind: kindString}
+		db.data[key] = e
+	} else if e.kind != kindString {
+		s.mu.Unlock()
+		return replyWrong
+	}
+	b := []byte(e.strVal)
+	need := offset + len(val)
+	if need > len(b) {
+		grown := make([]byte, need)
+		copy(grown, b)
+		b = grown
+	}
+	copy(b[offset:], val)
+	e.strVal = string(b)
+	s.touchKeyLocked(db, key)
+	n := int64(len(b))
+	s.mu.Unlock()
+
+	s.recordAOF(ctx, []string{"SETRANGE", key, args[1], val})
+	return IntReply(n)
+}
+
 // --- Hash Commands ---
 
 func (s *Store) cmdHSet(ctx execContext, args []string, isHMSet bool) Reply {
@@ -1007,6 +1340,7 @@ func (s *Store) cmdHSet(ctx execContext, args []string, isHMSet bool) Reply {
 		}
 		e.hashVal[args[i]] = args[i+1]
 	}
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"HSET"}, args...))
 	if isHMSet {
@@ -1036,6 +1370,7 @@ func (s *Store) cmdHSetNX(ctx execContext, args []string) Reply {
 		return replyZero
 	}
 	e.hashVal[field] = val
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"HSET", key, field, val})
 	return replyOne
@@ -1146,6 +1481,9 @@ func (s *Store) cmdHDel(ctx execContext, args []string) Reply {
 	}
 	if len(e.hashVal) == 0 {
 		delete(db.data, key)
+	}
+	if removed > 0 {
+		s.touchKeyLocked(db, key)
 	}
 	s.mu.Unlock()
 	if removed > 0 {
@@ -1258,6 +1596,7 @@ func (s *Store) cmdHIncrBy(ctx execContext, args []string) Reply {
 	}
 	next := cur + delta
 	e.hashVal[field] = strconv.FormatInt(next, 10)
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"HINCRBY", key, field, args[2]})
 	return IntReply(next)
@@ -1295,6 +1634,7 @@ func (s *Store) cmdHIncrByFloat(ctx execContext, args []string) Reply {
 	next := cur + delta
 	res := formatFloat(next)
 	e.hashVal[field] = res
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"HINCRBYFLOAT", key, field, args[2]})
 	return BulkString(res)
@@ -1379,12 +1719,14 @@ func (s *Store) cmdListPush(ctx execContext, args []string, left bool) Reply {
 		e.listVal = append(e.listVal, vals...)
 	}
 	n := int64(len(e.listVal))
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	if left {
 		s.recordAOF(ctx, append([]string{"LPUSH"}, args...))
 	} else {
 		s.recordAOF(ctx, append([]string{"RPUSH"}, args...))
 	}
+	s.notifyListWaiters(ctx.db, key)
 	return IntReply(n)
 }
 
@@ -1434,6 +1776,9 @@ func (s *Store) cmdListPop(ctx execContext, args []string, left bool) Reply {
 	if len(e.listVal) == 0 {
 		delete(db.data, key)
 	}
+	if count > 0 {
+		s.touchKeyLocked(db, key)
+	}
 	s.mu.Unlock()
 
 	if count > 0 {
@@ -1455,6 +1800,127 @@ func (s *Store) cmdListPop(ctx execContext, args []string, left bool) Reply {
 		res[i] = BulkString(v)
 	}
 	return ArrayReply(res)
+}
+
+func parseBlockingPopArgs(args []string, left bool) ([]string, time.Duration, *Reply) {
+	if len(args) < 2 {
+		name := "brpop"
+		if left {
+			name = "blpop"
+		}
+		r := wrongArgs(name)
+		return nil, 0, &r
+	}
+	timeoutSec, err := strconv.ParseFloat(args[len(args)-1], 64)
+	if err != nil || math.IsNaN(timeoutSec) || math.IsInf(timeoutSec, 0) {
+		r := ErrorReply("ERR timeout is not a float or out of range")
+		return nil, 0, &r
+	}
+	if timeoutSec < 0 {
+		r := ErrorReply("ERR timeout is negative")
+		return nil, 0, &r
+	}
+	return args[:len(args)-1], time.Duration(timeoutSec * float64(time.Second)), nil
+}
+
+func (s *Store) tryBlockingPopLocked(ctx execContext, keys []string, left bool) (Reply, bool) {
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	for _, key := range keys {
+		e, ok := s.getValidLocked(db, key, now)
+		if !ok {
+			continue
+		}
+		if e.kind != kindList {
+			s.mu.Unlock()
+			return replyWrong, true
+		}
+		if len(e.listVal) == 0 {
+			continue
+		}
+		var val string
+		if left {
+			val = e.listVal[0]
+			e.listVal = e.listVal[1:]
+		} else {
+			val = e.listVal[len(e.listVal)-1]
+			e.listVal = e.listVal[:len(e.listVal)-1]
+		}
+		if len(e.listVal) == 0 {
+			delete(db.data, key)
+		}
+		s.touchKeyLocked(db, key)
+		s.mu.Unlock()
+
+		op := "RPOP"
+		if left {
+			op = "LPOP"
+		}
+		s.recordAOF(ctx, []string{op, key})
+		return ArrayReply([]Reply{BulkString(key), BulkString(val)}), true
+	}
+	s.mu.Unlock()
+	return NullArray(), false
+}
+
+// cmdBlockingPopNonBlocking handles BLPOP/BRPOP inside MULTI/EXEC (Redis non-blocking semantics).
+func (s *Store) cmdBlockingPopNonBlocking(ctx execContext, args []string, left bool) Reply {
+	keys, _, errRep := parseBlockingPopArgs(args, left)
+	if errRep != nil {
+		return *errRep
+	}
+	rep, ok := s.tryBlockingPopLocked(ctx, keys, left)
+	if !ok {
+		return NullArray()
+	}
+	return rep
+}
+
+// cmdBlockingPop blocks without holding execMu until an item is pushed, timeout expires, or waitCtx/stopCh closes.
+func (s *Store) cmdBlockingPop(waitCtx context.Context, ctx execContext, args []string, left bool) Reply {
+	keys, timeout, errRep := parseBlockingPopArgs(args, left)
+	if errRep != nil {
+		return *errRep
+	}
+
+	// Fast path without allocating a waiter channel.
+	s.execMu.RLock()
+	rep, ok := s.tryBlockingPopLocked(ctx, keys, left)
+	s.execMu.RUnlock()
+	if ok {
+		return rep
+	}
+
+	notifyCh := make(chan struct{}, 1)
+	s.registerListWaiter(ctx.db, keys, notifyCh)
+	defer s.unregisterListWaiter(ctx.db, keys, notifyCh)
+
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
+
+	for {
+		s.execMu.RLock()
+		rep, ok := s.tryBlockingPopLocked(ctx, keys, left)
+		s.execMu.RUnlock()
+		if ok {
+			return rep
+		}
+		select {
+		case <-notifyCh:
+		case <-timerCh:
+			return NullArray()
+		case <-waitCtx.Done():
+			return NullArray()
+		case <-s.stopCh:
+			return NullArray()
+		}
+	}
 }
 
 func (s *Store) cmdLLen(ctx execContext, args []string) Reply {
@@ -1584,6 +2050,7 @@ func (s *Store) cmdLSet(ctx execContext, args []string) Reply {
 		return ErrorReply("ERR index out of range")
 	}
 	e.listVal[idx] = args[2]
+	s.touchKeyLocked(db, args[0])
 	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"LSET"}, args...))
 	return replyOK
@@ -1644,6 +2111,9 @@ func (s *Store) cmdLRem(ctx execContext, args []string) Reply {
 	if len(e.listVal) == 0 {
 		delete(db.data, args[0])
 	}
+	if removed > 0 {
+		s.touchKeyLocked(db, args[0])
+	}
 	s.mu.Unlock()
 	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"LREM"}, args...))
@@ -1692,6 +2162,7 @@ func (s *Store) cmdLTrim(ctx execContext, args []string) Reply {
 		copy(trimmed, e.listVal[start:stop+1])
 		e.listVal = trimmed
 	}
+	s.touchKeyLocked(db, args[0])
 	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"LTRIM"}, args...))
 	return replyOK
@@ -1721,6 +2192,9 @@ func (s *Store) cmdSAdd(ctx execContext, args []string) Reply {
 			e.setVal[m] = struct{}{}
 			added++
 		}
+	}
+	if added > 0 {
+		s.touchKeyLocked(db, key)
 	}
 	s.mu.Unlock()
 	if added > 0 {
@@ -1755,6 +2229,9 @@ func (s *Store) cmdSRem(ctx execContext, args []string) Reply {
 	}
 	if len(e.setVal) == 0 {
 		delete(db.data, key)
+	}
+	if removed > 0 {
+		s.touchKeyLocked(db, key)
 	}
 	s.mu.Unlock()
 	if removed > 0 {
@@ -1809,6 +2286,37 @@ func (s *Store) cmdSIsMember(ctx execContext, args []string) Reply {
 		return replyOne
 	}
 	return replyZero
+}
+
+func (s *Store) cmdSMIsMember(ctx execContext, args []string) Reply {
+	if len(args) < 2 {
+		return wrongArgs("smismember")
+	}
+	now := time.Now().UnixMilli()
+	s.mu.RLock()
+	db := s.dbLocked(ctx.db)
+	e, ok := db.data[args[0]]
+	out := make([]Reply, len(args)-1)
+	if !ok || (e.expireAt > 0 && now >= e.expireAt) {
+		s.mu.RUnlock()
+		for i := range out {
+			out[i] = replyZero
+		}
+		return ArrayReply(out)
+	}
+	if e.kind != kindSet {
+		s.mu.RUnlock()
+		return replyWrong
+	}
+	for i, m := range args[1:] {
+		if _, exists := e.setVal[m]; exists {
+			out[i] = replyOne
+		} else {
+			out[i] = replyZero
+		}
+	}
+	s.mu.RUnlock()
+	return ArrayReply(out)
 }
 
 func (s *Store) cmdSCard(ctx execContext, args []string) Reply {
@@ -1871,6 +2379,9 @@ func (s *Store) cmdSPop(ctx execContext, args []string) Reply {
 	}
 	if len(e.setVal) == 0 {
 		delete(db.data, args[0])
+	}
+	if len(popped) > 0 {
+		s.touchKeyLocked(db, args[0])
 	}
 	s.mu.Unlock()
 	if len(popped) > 0 {
@@ -2015,6 +2526,91 @@ func (s *Store) cmdSetOp(ctx execContext, keys []string, op string) Reply {
 	return ArrayReply(out)
 }
 
+func computeSetOp(sets []map[string]struct{}, op string) map[string]struct{} {
+	result := make(map[string]struct{})
+	switch op {
+	case "union":
+		for _, st := range sets {
+			for m := range st {
+				result[m] = struct{}{}
+			}
+		}
+	case "inter":
+		if len(sets) > 0 && sets[0] != nil {
+			for m := range sets[0] {
+				inAll := true
+				for _, other := range sets[1:] {
+					if other == nil {
+						inAll = false
+						break
+					}
+					if _, ok := other[m]; !ok {
+						inAll = false
+						break
+					}
+				}
+				if inAll {
+					result[m] = struct{}{}
+				}
+			}
+		}
+	case "diff":
+		if len(sets) > 0 && sets[0] != nil {
+			for m := range sets[0] {
+				excluded := false
+				for _, other := range sets[1:] {
+					if other != nil {
+						if _, ok := other[m]; ok {
+							excluded = true
+							break
+						}
+					}
+				}
+				if !excluded {
+					result[m] = struct{}{}
+				}
+			}
+		}
+	}
+	return result
+}
+
+func (s *Store) cmdSetOpStore(ctx execContext, args []string, op string) Reply {
+	if len(args) < 2 {
+		return wrongArgs("s" + op + "store")
+	}
+	dest := args[0]
+	keys := args[1:]
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	sets := make([]map[string]struct{}, len(keys))
+	for i, k := range keys {
+		e, ok := s.getValidLocked(db, k, now)
+		if !ok {
+			sets[i] = nil
+			continue
+		}
+		if e.kind != kindSet {
+			s.mu.Unlock()
+			return replyWrong
+		}
+		sets[i] = e.setVal
+	}
+	result := computeSetOp(sets, op)
+	if len(result) == 0 {
+		delete(db.data, dest)
+	} else {
+		db.data[dest] = &entry{kind: kindSet, setVal: result}
+	}
+	s.touchKeyLocked(db, dest)
+	s.mu.Unlock()
+
+	cmdName := "S" + strings.ToUpper(op) + "STORE"
+	s.recordAOF(ctx, append([]string{cmdName}, args...))
+	return IntReply(int64(len(result)))
+}
+
 func (s *Store) cmdSScan(ctx execContext, args []string) Reply {
 	if len(args) < 2 {
 		return wrongArgs("sscan")
@@ -2150,6 +2746,9 @@ parsePairs:
 	if e.zsetVal.Len() == 0 {
 		delete(db.data, key)
 	}
+	if len(aofArgs) > 0 {
+		s.touchKeyLocked(db, key)
+	}
 	s.mu.Unlock()
 
 	if len(aofArgs) > 0 {
@@ -2186,6 +2785,9 @@ func (s *Store) cmdZRem(ctx execContext, args []string) Reply {
 	}
 	if e.zsetVal.Len() == 0 {
 		delete(db.data, key)
+	}
+	if removed > 0 {
+		s.touchKeyLocked(db, key)
 	}
 	s.mu.Unlock()
 	if removed > 0 {
@@ -2245,6 +2847,7 @@ func (s *Store) cmdZIncrBy(ctx execContext, args []string) Reply {
 		return ErrorReply("ERR resulting score is not a number (NaN)")
 	}
 	e.zsetVal.Add(next, member)
+	s.touchKeyLocked(db, key)
 	s.mu.Unlock()
 	res := formatFloat(next)
 	s.recordAOF(ctx, []string{"ZADD", key, res, member})
@@ -2416,6 +3019,56 @@ func (s *Store) cmdZRangeByScore(ctx execContext, args []string) Reply {
 	return formatZItems(items, withScores)
 }
 
+func (s *Store) cmdZRevRangeByScore(ctx execContext, args []string) Reply {
+	if len(args) < 3 {
+		return wrongArgs("zrevrangebyscore")
+	}
+	maxS, maxEx, err := parseScoreBound(args[1])
+	if err != nil {
+		return ErrorReply(err.Error())
+	}
+	minS, minEx, err := parseScoreBound(args[2])
+	if err != nil {
+		return ErrorReply(err.Error())
+	}
+	withScores := false
+	offset, count := 0, -1
+	for i := 3; i < len(args); i++ {
+		switch strings.ToUpper(args[i]) {
+		case "WITHSCORES":
+			withScores = true
+		case "LIMIT":
+			if i+2 >= len(args) {
+				return ErrorReply("ERR syntax error")
+			}
+			o, err1 := strconv.Atoi(args[i+1])
+			c, err2 := strconv.Atoi(args[i+2])
+			if err1 != nil || err2 != nil {
+				return ErrorReply("ERR value is not an integer or out of range")
+			}
+			offset, count = o, c
+			i += 2
+		default:
+			return ErrorReply("ERR syntax error")
+		}
+	}
+	now := time.Now().UnixMilli()
+	s.mu.RLock()
+	db := s.dbLocked(ctx.db)
+	e, ok := db.data[args[0]]
+	if !ok || (e.expireAt > 0 && now >= e.expireAt) {
+		s.mu.RUnlock()
+		return ArrayReply([]Reply{})
+	}
+	if e.kind != kindZSet {
+		s.mu.RUnlock()
+		return replyWrong
+	}
+	items := e.zsetVal.RevRangeByScore(maxS, maxEx, minS, minEx, offset, count)
+	s.mu.RUnlock()
+	return formatZItems(items, withScores)
+}
+
 func (s *Store) cmdZRemRangeByScore(ctx execContext, args []string) Reply {
 	if len(args) != 3 {
 		return wrongArgs("zremrangebyscore")
@@ -2431,11 +3084,8 @@ func (s *Store) cmdZRemRangeByScore(ctx execContext, args []string) Reply {
 	now := time.Now().UnixMilli()
 	s.mu.Lock()
 	db := s.dbLocked(ctx.db)
-	e, ok := db.data[args[0]]
-	if !ok || (e.expireAt > 0 && now >= e.expireAt) {
-		if ok {
-			delete(db.data, args[0])
-		}
+	e, ok := s.getValidLocked(db, args[0], now)
+	if !ok {
 		s.mu.Unlock()
 		return replyZero
 	}
@@ -2453,11 +3103,268 @@ func (s *Store) cmdZRemRangeByScore(ctx execContext, args []string) Reply {
 	if e.zsetVal.Len() == 0 {
 		delete(db.data, args[0])
 	}
+	if removed > 0 {
+		s.touchKeyLocked(db, args[0])
+	}
 	s.mu.Unlock()
 	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"ZREMRANGEBYSCORE"}, args...))
 	}
 	return IntReply(removed)
+}
+
+func (s *Store) cmdZRemRangeByRank(ctx execContext, args []string) Reply {
+	if len(args) != 3 {
+		return wrongArgs("zremrangebyrank")
+	}
+	start, err1 := strconv.Atoi(args[1])
+	stop, err2 := strconv.Atoi(args[2])
+	if err1 != nil || err2 != nil {
+		return ErrorReply("ERR value is not an integer or out of range")
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	e, ok := s.getValidLocked(db, args[0], now)
+	if !ok {
+		s.mu.Unlock()
+		return replyZero
+	}
+	if e.kind != kindZSet {
+		s.mu.Unlock()
+		return replyWrong
+	}
+	items := e.zsetVal.RangeByRank(start, stop, false)
+	var removed int64
+	for _, item := range items {
+		if e.zsetVal.Remove(item.Member) {
+			removed++
+		}
+	}
+	if e.zsetVal.Len() == 0 {
+		delete(db.data, args[0])
+	}
+	if removed > 0 {
+		s.touchKeyLocked(db, args[0])
+	}
+	s.mu.Unlock()
+	if removed > 0 {
+		s.recordAOF(ctx, append([]string{"ZREMRANGEBYRANK"}, args...))
+	}
+	return IntReply(removed)
+}
+
+func (s *Store) cmdZPop(ctx execContext, args []string, max bool) Reply {
+	if len(args) < 1 || len(args) > 2 {
+		if max {
+			return wrongArgs("zpopmax")
+		}
+		return wrongArgs("zpopmin")
+	}
+	count := 1
+	if len(args) == 2 {
+		c, err := strconv.Atoi(args[1])
+		if err != nil || c < 0 {
+			return ErrorReply("ERR value is out of range, must be positive")
+		}
+		count = c
+	}
+	if count == 0 {
+		return ArrayReply([]Reply{})
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	e, ok := s.getValidLocked(db, args[0], now)
+	if !ok {
+		s.mu.Unlock()
+		return ArrayReply([]Reply{})
+	}
+	if e.kind != kindZSet {
+		s.mu.Unlock()
+		return replyWrong
+	}
+	items := e.zsetVal.RangeByRank(0, count-1, max)
+	var removedMembers []string
+	for _, it := range items {
+		if e.zsetVal.Remove(it.Member) {
+			removedMembers = append(removedMembers, it.Member)
+		}
+	}
+	if e.zsetVal.Len() == 0 {
+		delete(db.data, args[0])
+	}
+	if len(removedMembers) > 0 {
+		s.touchKeyLocked(db, args[0])
+	}
+	s.mu.Unlock()
+	if len(removedMembers) > 0 {
+		s.recordAOF(ctx, append([]string{"ZREM", args[0]}, removedMembers...))
+	}
+	return formatZItems(items, true)
+}
+
+func (s *Store) cmdZStore(ctx execContext, args []string, inter bool) Reply {
+	cmdName := "zunionstore"
+	if inter {
+		cmdName = "zinterstore"
+	}
+	if len(args) < 2 {
+		return wrongArgs(cmdName)
+	}
+	dest := args[0]
+	numKeys, err := strconv.Atoi(args[1])
+	if err != nil {
+		return ErrorReply("ERR value is not an integer or out of range")
+	}
+	if numKeys < 0 {
+		return ErrorReply("ERR at least 1 input key is needed for '" + cmdName + "' command")
+	}
+	if 2+numKeys > len(args) {
+		return ErrorReply("ERR syntax error")
+	}
+	srcKeys := args[2 : 2+numKeys]
+	weights := make([]float64, numKeys)
+	for i := range weights {
+		weights[i] = 1
+	}
+	agg := "SUM"
+
+	for idx := 2 + numKeys; idx < len(args); {
+		switch strings.ToUpper(args[idx]) {
+		case "WEIGHTS":
+			if idx+numKeys >= len(args) {
+				return ErrorReply("ERR syntax error")
+			}
+			for j := 0; j < numKeys; j++ {
+				w, err := strconv.ParseFloat(args[idx+1+j], 64)
+				if err != nil || math.IsNaN(w) {
+					return ErrorReply("ERR weight value is not a float")
+				}
+				weights[j] = w
+			}
+			idx += 1 + numKeys
+		case "AGGREGATE":
+			if idx+1 >= len(args) {
+				return ErrorReply("ERR syntax error")
+			}
+			a := strings.ToUpper(args[idx+1])
+			if a != "SUM" && a != "MIN" && a != "MAX" {
+				return ErrorReply("ERR syntax error")
+			}
+			agg = a
+			idx += 2
+		default:
+			return ErrorReply("ERR syntax error")
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	db := s.dbLocked(ctx.db)
+	sources := make([]map[string]float64, numKeys)
+	for i, k := range srcKeys {
+		e, ok := s.getValidLocked(db, k, now)
+		if !ok {
+			sources[i] = nil
+			continue
+		}
+		switch e.kind {
+		case kindZSet:
+			sources[i] = e.zsetVal.dict
+		case kindSet:
+			m := make(map[string]float64, len(e.setVal))
+			for member := range e.setVal {
+				m[member] = 1
+			}
+			sources[i] = m
+		default:
+			s.mu.Unlock()
+			return replyWrong
+		}
+	}
+
+	weightedScore := func(score, weight float64) float64 {
+		v := score * weight
+		if math.IsNaN(v) {
+			return 0
+		}
+		return v
+	}
+	combine := func(a, b float64) float64 {
+		switch agg {
+		case "MIN":
+			if b < a {
+				return b
+			}
+			return a
+		case "MAX":
+			if b > a {
+				return b
+			}
+			return a
+		default:
+			sum := a + b
+			if math.IsNaN(sum) {
+				return 0
+			}
+			return sum
+		}
+	}
+
+	res := newZSet()
+	if numKeys > 0 {
+		if inter {
+			if sources[0] != nil {
+				for member, sc := range sources[0] {
+					acc := weightedScore(sc, weights[0])
+					inAll := true
+					for i := 1; i < numKeys; i++ {
+						if sources[i] == nil {
+							inAll = false
+							break
+						}
+						sc2, ok := sources[i][member]
+						if !ok {
+							inAll = false
+							break
+						}
+						acc = combine(acc, weightedScore(sc2, weights[i]))
+					}
+					if inAll {
+						res.Add(acc, member)
+					}
+				}
+			}
+		} else {
+			accMap := make(map[string]float64)
+			for i, src := range sources {
+				for member, sc := range src {
+					ws := weightedScore(sc, weights[i])
+					if cur, exists := accMap[member]; exists {
+						accMap[member] = combine(cur, ws)
+					} else {
+						accMap[member] = ws
+					}
+				}
+			}
+			for member, sc := range accMap {
+				res.Add(sc, member)
+			}
+		}
+	}
+
+	if res.Len() == 0 {
+		delete(db.data, dest)
+	} else {
+		db.data[dest] = &entry{kind: kindZSet, zsetVal: res}
+	}
+	s.touchKeyLocked(db, dest)
+	n := int64(res.Len())
+	s.mu.Unlock()
+
+	s.recordAOF(ctx, append([]string{strings.ToUpper(cmdName)}, args...))
+	return IntReply(n)
 }
 
 func (s *Store) cmdZScan(ctx execContext, args []string) Reply {
@@ -2537,6 +3444,11 @@ func (s *Store) cmdPubSub(args []string) Reply {
 		}
 		s.subMu.RUnlock()
 		return ArrayReply(out)
+	case "NUMPAT":
+		if len(args) != 1 {
+			return wrongArgs("pubsub|numpat")
+		}
+		return IntReply(s.numPat())
 	default:
 		return ErrorReply(fmt.Sprintf("ERR unknown subcommand '%s'", args[0]))
 	}

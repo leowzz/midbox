@@ -164,6 +164,9 @@ func (z *ZSet) RangeByScore(minScore float64, minExclusive bool, maxScore float6
 	if minScore > maxScore || (minScore == maxScore && (minExclusive || maxExclusive)) {
 		return nil
 	}
+	if count == 0 || offset < 0 {
+		return nil
+	}
 
 	x := z.header
 	for i := z.level - 1; i >= 0; i-- {
@@ -188,6 +191,55 @@ func (z *ZSet) RangeByScore(minScore float64, minExclusive bool, maxScore float6
 		x = x.level[0].forward
 	}
 	return out
+}
+
+// RevRangeByScore returns items in descending score order within [minScore, maxScore].
+func (z *ZSet) RevRangeByScore(maxScore float64, maxExclusive bool, minScore float64, minExclusive bool, offset, count int) []ZItem {
+	if z.length == 0 {
+		return nil
+	}
+	if minScore > maxScore || (minScore == maxScore && (minExclusive || maxExclusive)) {
+		return nil
+	}
+	if count == 0 || offset < 0 {
+		return nil
+	}
+
+	// Find the last node whose score satisfies meetsMax.
+	x := z.header
+	for i := z.level - 1; i >= 0; i-- {
+		for x.level[i].forward != nil && meetsMax(x.level[i].forward.score, maxScore, maxExclusive) {
+			x = x.level[i].forward
+		}
+	}
+	if x == z.header {
+		return nil
+	}
+
+	var out []ZItem
+	skipped := 0
+	for x != nil && meetsMin(x.score, minScore, minExclusive) {
+		if skipped < offset {
+			skipped++
+			x = x.backward
+			continue
+		}
+		out = append(out, ZItem{Member: x.member, Score: x.score})
+		if count >= 0 && len(out) >= count {
+			break
+		}
+		x = x.backward
+	}
+	return out
+}
+
+// Clone returns a deep copy of the sorted set.
+func (z *ZSet) Clone() *ZSet {
+	cp := newZSet()
+	for node := z.header.level[0].forward; node != nil; node = node.level[0].forward {
+		cp.Add(node.score, node.member)
+	}
+	return cp
 }
 
 // CountByScore counts members within the specified score bounds.

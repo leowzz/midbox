@@ -317,6 +317,111 @@ return {removed, redis.call('ZCARD', KEYS[1])}
 		}
 	})
 
+	t.Run("protocol/upgrades_blpop_psub_watch_bitmaps_streams", func(t *testing.T) {
+		c1 := dialRESP(t, addr)
+		defer c1.close()
+		c2 := dialRESP(t, addr)
+		defer c2.close()
+
+		// 1. BLPOP wakeup
+		blpopRes := make(chan respValue, 1)
+		go func() {
+			blpopRes <- c1.cmd("BLPOP", "smoke:bq", "2")
+		}()
+		time.Sleep(20 * time.Millisecond)
+		if v := c2.cmd("RPUSH", "smoke:bq", "task-1"); v.kind != ':' || v.num != 1 {
+			t.Fatalf("RPUSH smoke:bq got %+v", v)
+		}
+		popped := <-blpopRes
+		if popped.kind != '*' || len(popped.arr) != 2 || popped.arr[0].str != "smoke:bq" || popped.arr[1].str != "task-1" {
+			t.Fatalf("BLPOP got %+v", popped)
+		}
+
+		// 2. PSUBSCRIBE / PUBSUB NUMPAT
+		psub := dialRESP(t, addr)
+		defer psub.close()
+		if v := psub.cmd("PSUBSCRIBE", "smoke:pat.*"); v.kind != '*' || len(v.arr) != 3 || v.arr[0].str != "psubscribe" {
+			t.Fatalf("PSUBSCRIBE got %+v", v)
+		}
+		if v := c2.cmd("PUBSUB", "NUMPAT"); v.kind != ':' || v.num < 1 {
+			t.Fatalf("PUBSUB NUMPAT got %+v", v)
+		}
+		if v := c2.cmd("PUBLISH", "smoke:pat.orders", "created"); v.kind != ':' || v.num != 1 {
+			t.Fatalf("PUBLISH pattern got %+v", v)
+		}
+		pm := psub.read()
+		if pm.kind != '*' || len(pm.arr) != 4 || pm.arr[0].str != "pmessage" || pm.arr[1].str != "smoke:pat.*" || pm.arr[2].str != "smoke:pat.orders" || pm.arr[3].str != "created" {
+			t.Fatalf("pmessage got %+v", pm)
+		}
+
+		// 3. WATCH optimistic locking abort + success
+		c1.cmd("SET", "smoke:watch", "v1")
+		c1.cmd("WATCH", "smoke:watch")
+		c2.cmd("SET", "smoke:watch", "v2")
+		c1.cmd("MULTI")
+		c1.cmd("SET", "smoke:watch", "v3")
+		if ex := c1.cmd("EXEC"); ex.kind != '*' || !ex.isNil {
+			t.Fatalf("WATCH EXEC expected NullArray abort, got %+v", ex)
+		}
+		if g := c1.cmd("GET", "smoke:watch"); g.str != "v2" {
+			t.Fatalf("WATCH value should remain v2, got %+v", g)
+		}
+
+		// 4. Bitmaps
+		c1.cmd("SETBIT", "smoke:bits", "1", "1")
+		c1.cmd("SETBIT", "smoke:bits", "7", "1")
+		if v := c1.cmd("BITCOUNT", "smoke:bits"); v.kind != ':' || v.num != 2 {
+			t.Fatalf("BITCOUNT got %+v", v)
+		}
+		if v := c1.cmd("BITPOS", "smoke:bits", "1"); v.kind != ':' || v.num != 1 {
+			t.Fatalf("BITPOS got %+v", v)
+		}
+		c1.cmd("SETBIT", "smoke:bits2", "1", "1")
+		if v := c1.cmd("BITOP", "AND", "smoke:bits_and", "smoke:bits", "smoke:bits2"); v.kind != ':' || v.num != 1 {
+			t.Fatalf("BITOP AND got %+v", v)
+		}
+		if v := c1.cmd("BITCOUNT", "smoke:bits_and"); v.num != 1 {
+			t.Fatalf("BITCOUNT bits_and got %+v", v)
+		}
+
+		// 5. Streams + Consumer Group
+		sid := c1.cmd("XADD", "smoke:stream", "*", "event", "order")
+		if sid.kind != '$' || !strings.Contains(sid.str, "-") {
+			t.Fatalf("XADD got %+v", sid)
+		}
+		if v := c1.cmd("XGROUP", "CREATE", "smoke:stream", "cg1", "0"); v.str != "OK" {
+			t.Fatalf("XGROUP CREATE got %+v", v)
+		}
+		rg := c1.cmd("XREADGROUP", "GROUP", "cg1", "worker1", "STREAMS", "smoke:stream", ">")
+		if rg.kind != '*' || len(rg.arr) != 1 || len(rg.arr[0].arr[1].arr) != 1 || rg.arr[0].arr[1].arr[0].arr[0].str != sid.str {
+			t.Fatalf("XREADGROUP got %+v", rg)
+		}
+		if v := c1.cmd("XACK", "smoke:stream", "cg1", sid.str); v.num != 1 {
+			t.Fatalf("XACK got %+v", v)
+		}
+
+		// 6. High-frequency ZSet / Set / String commands
+		c1.cmd("ZADD", "smoke:zop", "10", "a", "20", "b", "30", "c")
+		if v := c1.cmd("ZPOPMAX", "smoke:zop", "1"); len(v.arr) != 2 || v.arr[0].str != "c" {
+			t.Fatalf("ZPOPMAX got %+v", v)
+		}
+		if v := c1.cmd("SADD", "smoke:s1", "x", "y"); v.num != 2 {
+			t.Fatalf("SADD smoke:s1 got %+v", v)
+		}
+		if v := c1.cmd("SMISMEMBER", "smoke:s1", "x", "z"); len(v.arr) != 2 || v.arr[0].num != 1 || v.arr[1].num != 0 {
+			t.Fatalf("SMISMEMBER got %+v", v)
+		}
+		if v := c1.cmd("MSETNX", "smoke:nx1", "a", "smoke:nx2", "b"); v.num != 1 {
+			t.Fatalf("MSETNX got %+v", v)
+		}
+		if v := c1.cmd("COPY", "smoke:nx1", "smoke:nx1_cp"); v.num != 1 {
+			t.Fatalf("COPY got %+v", v)
+		}
+		if v := c1.cmd("GET", "smoke:nx1_cp"); v.str != "a" {
+			t.Fatalf("GET copied key got %+v", v)
+		}
+	})
+
 	t.Run("inspector/keys_get_exec_demo", func(t *testing.T) {
 		demo := env.inspect(t, "redis", "demo", map[string]any{"db": 0})
 		if demo["status"] != "seeded" || int(demo["total_keys"].(float64)) < 5 {

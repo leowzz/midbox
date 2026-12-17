@@ -36,10 +36,12 @@ type Service struct {
 	opsPerSec  atomic.Uint64 // float64 bits updated every second
 	startedAt  time.Time
 
-	connMu   sync.Mutex
-	active   map[net.Conn]struct{}
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
+	connMu    sync.Mutex
+	active    map[net.Conn]struct{}
+	stopCh    chan struct{}
+	svcCtx    context.Context
+	svcCancel context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 // New creates a new unstarted Redis middleware instance.
@@ -164,6 +166,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.listener = ln
 	s.startedAt = time.Now()
 	s.stopCh = make(chan struct{})
+	s.svcCtx, s.svcCancel = context.WithCancel(context.Background())
 	s.running.Store(true)
 
 	s.wg.Add(2)
@@ -180,6 +183,9 @@ func (s *Service) Stop(ctx context.Context) error {
 		return nil
 	}
 	close(s.stopCh)
+	if s.svcCancel != nil {
+		s.svcCancel()
+	}
 	ln := s.listener
 	store := s.store
 	aof := s.aof
@@ -302,13 +308,14 @@ func (s *Service) handleConn(conn net.Conn) {
 	clientName := ""
 	inTx := false
 	var txQueue [][]string
+	var watches []watchedKey
 
 	var sub *subscriber
 	var subStop chan struct{}
 
 	cleanupSub := func() {
 		if sub != nil {
-			s.store.unsubscribeAll(sub)
+			s.store.unsubscribeEverything(sub)
 			if subStop != nil {
 				close(subStop)
 				subStop = nil
@@ -328,6 +335,41 @@ func (s *Service) handleConn(conn net.Conn) {
 			return writer.Flush()
 		}
 		return nil
+	}
+
+	ensureSub := func() {
+		if sub != nil {
+			return
+		}
+		sub = s.store.newSubscriber()
+		subStop = make(chan struct{})
+		go func(localSub *subscriber, stop <-chan struct{}) {
+			for {
+				select {
+				case msg := <-localSub.ch:
+					var frame Reply
+					if msg.Pattern != "" {
+						frame = ArrayReply([]Reply{
+							BulkString("pmessage"),
+							BulkString(msg.Pattern),
+							BulkString(msg.Channel),
+							BulkString(msg.Payload),
+						})
+					} else {
+						frame = ArrayReply([]Reply{
+							BulkString("message"),
+							BulkString(msg.Channel),
+							BulkString(msg.Payload),
+						})
+					}
+					if err := writeReply(frame, true); err != nil {
+						return
+					}
+				case <-stop:
+					return
+				}
+			}
+		}(sub, subStop)
 	}
 
 	for {
@@ -450,6 +492,9 @@ func (s *Service) handleConn(conn net.Conn) {
 		// Connection-scoped commands
 		switch cmd {
 		case "SELECT":
+			if inTx {
+				break
+			}
 			if len(args) != 2 {
 				_ = writeReply(wrongArgs("select"), false)
 				continue
@@ -469,6 +514,38 @@ func (s *Service) handleConn(conn net.Conn) {
 		case "INFO":
 			_ = writeReply(BulkString(s.buildInfo()), false)
 			continue
+		case "WATCH":
+			if inTx {
+				s.errorCount.Add(1)
+				_ = writeReply(ErrorReply("ERR WATCH inside MULTI is not allowed"), false)
+				continue
+			}
+			if len(args) < 2 {
+				_ = writeReply(wrongArgs("watch"), false)
+				continue
+			}
+			snaps := s.store.watchKeys(dbIdx, args[1:])
+			for _, snap := range snaps {
+				already := false
+				for _, w := range watches {
+					if w.db == snap.db && w.key == snap.key {
+						already = true
+						break
+					}
+				}
+				if !already {
+					watches = append(watches, snap)
+				}
+			}
+			_ = writeReply(replyOK, false)
+			continue
+		case "UNWATCH":
+			if inTx {
+				break
+			}
+			watches = watches[:0]
+			_ = writeReply(replyOK, false)
+			continue
 		case "MULTI":
 			if inTx {
 				_ = writeReply(ErrorReply("ERR MULTI calls can not be nested"), false)
@@ -485,6 +562,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 			inTx = false
 			txQueue = txQueue[:0]
+			watches = watches[:0]
 			_ = writeReply(replyOK, false)
 			continue
 		case "EXEC":
@@ -493,39 +571,18 @@ func (s *Service) handleConn(conn net.Conn) {
 				continue
 			}
 			inTx = false
-			results := make([]Reply, len(txQueue))
-			for i, q := range txQueue {
-				results[i] = s.store.Execute(dbIdx, q, true)
-			}
+			var rep Reply
+			rep, dbIdx = s.store.execTransaction(dbIdx, watches, txQueue, true)
 			txQueue = txQueue[:0]
-			_ = writeReply(ArrayReply(results), false)
+			watches = watches[:0]
+			_ = writeReply(rep, false)
 			continue
 		case "SUBSCRIBE":
 			if len(args) < 2 {
 				_ = writeReply(wrongArgs("subscribe"), true)
 				continue
 			}
-			if sub == nil {
-				sub = s.store.newSubscriber()
-				subStop = make(chan struct{})
-				go func(localSub *subscriber, stop <-chan struct{}) {
-					for {
-						select {
-						case msg := <-localSub.ch:
-							frame := ArrayReply([]Reply{
-								BulkString("message"),
-								BulkString(msg.Channel),
-								BulkString(msg.Payload),
-							})
-							if err := writeReply(frame, true); err != nil {
-								return
-							}
-						case <-stop:
-							return
-						}
-					}
-				}(sub, subStop)
-			}
+			ensureSub()
 			for _, ch := range args[1:] {
 				n := s.store.subscribe(sub, ch)
 				_ = writeReply(ArrayReply([]Reply{
@@ -542,26 +599,85 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 			targets := args[1:]
 			if len(targets) == 0 {
-				targets = s.store.unsubscribeAll(sub)
-				for i, ch := range targets {
+				removed, remaining := s.store.unsubscribeAllChannels(sub)
+				if len(removed) == 0 {
+					_ = writeReply(ArrayReply([]Reply{BulkString("unsubscribe"), NullBulk(), IntReply(int64(remaining))}), true)
+				} else {
+					for i, ch := range removed {
+						_ = writeReply(ArrayReply([]Reply{
+							BulkString("unsubscribe"),
+							BulkString(ch),
+							IntReply(int64(remaining + len(removed) - 1 - i)),
+						}), true)
+					}
+				}
+				if remaining == 0 {
+					cleanupSub()
+				}
+			} else {
+				var remaining int
+				for _, ch := range targets {
+					remaining = s.store.unsubscribe(sub, ch)
 					_ = writeReply(ArrayReply([]Reply{
 						BulkString("unsubscribe"),
 						BulkString(ch),
-						IntReply(int64(len(targets) - 1 - i)),
+						IntReply(int64(remaining)),
 					}), true)
 				}
-				cleanupSub()
-			} else {
-				for _, ch := range targets {
-					n := s.store.unsubscribe(sub, ch)
-					_ = writeReply(ArrayReply([]Reply{
-						BulkString("unsubscribe"),
-						BulkString(ch),
-						IntReply(int64(n)),
-					}), true)
-					if n == 0 {
-						cleanupSub()
+				if remaining == 0 {
+					cleanupSub()
+				}
+			}
+			continue
+		case "PSUBSCRIBE":
+			if len(args) < 2 {
+				_ = writeReply(wrongArgs("psubscribe"), true)
+				continue
+			}
+			ensureSub()
+			for _, pat := range args[1:] {
+				n := s.store.psubscribe(sub, pat)
+				_ = writeReply(ArrayReply([]Reply{
+					BulkString("psubscribe"),
+					BulkString(pat),
+					IntReply(int64(n)),
+				}), true)
+			}
+			continue
+		case "PUNSUBSCRIBE":
+			if sub == nil {
+				_ = writeReply(ArrayReply([]Reply{BulkString("punsubscribe"), NullBulk(), IntReply(0)}), true)
+				continue
+			}
+			targets := args[1:]
+			if len(targets) == 0 {
+				removed, remaining := s.store.punsubscribeAll(sub)
+				if len(removed) == 0 {
+					_ = writeReply(ArrayReply([]Reply{BulkString("punsubscribe"), NullBulk(), IntReply(int64(remaining))}), true)
+				} else {
+					for i, pat := range removed {
+						_ = writeReply(ArrayReply([]Reply{
+							BulkString("punsubscribe"),
+							BulkString(pat),
+							IntReply(int64(remaining + len(removed) - 1 - i)),
+						}), true)
 					}
+				}
+				if remaining == 0 {
+					cleanupSub()
+				}
+			} else {
+				var remaining int
+				for _, pat := range targets {
+					remaining = s.store.punsubscribe(sub, pat)
+					_ = writeReply(ArrayReply([]Reply{
+						BulkString("punsubscribe"),
+						BulkString(pat),
+						IntReply(int64(remaining)),
+					}), true)
+				}
+				if remaining == 0 {
+					cleanupSub()
 				}
 			}
 			continue
@@ -575,7 +691,16 @@ func (s *Service) handleConn(conn net.Conn) {
 			continue
 		}
 
-		rep := s.store.Execute(dbIdx, args, true)
+		var rep Reply
+		if isBlockingCommand(args) {
+			var disconnected bool
+			rep, disconnected = s.execBlockingOnConn(conn, reader, dbIdx, args)
+			if disconnected {
+				return
+			}
+		} else {
+			rep = s.store.Execute(dbIdx, args, true)
+		}
 		if rep.Type == ReplyError {
 			s.errorCount.Add(1)
 		}
@@ -583,6 +708,47 @@ func (s *Service) handleConn(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// execBlockingOnConn runs a blocking command while watching for peer disconnect or service shutdown.
+// While the peek goroutine is active, the caller does not touch reader, preserving bufio.Reader safety.
+func (s *Service) execBlockingOnConn(conn net.Conn, reader *bufio.Reader, dbIdx int, args []string) (Reply, bool) {
+	baseCtx := s.svcCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	waitCtx, cancelWait := context.WithCancel(baseCtx)
+	defer cancelWait()
+
+	var peekDone chan struct{}
+	var peerClosed atomic.Bool
+	if reader.Buffered() == 0 {
+		peekDone = make(chan struct{})
+		go func() {
+			defer close(peekDone)
+			_, err := reader.Peek(1)
+			if err == nil {
+				// Client pipelined another command; keep buffered bytes intact.
+				return
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				// Expected wakeup from SetReadDeadline below when blocking command completes.
+				return
+			}
+			peerClosed.Store(true)
+			cancelWait()
+		}()
+	}
+
+	rep := s.store.ExecuteBlocking(waitCtx, dbIdx, args, true)
+
+	if peekDone != nil {
+		_ = conn.SetReadDeadline(time.Unix(1, 0))
+		<-peekDone
+		_ = conn.SetReadDeadline(time.Time{})
+	}
+	return rep, peerClosed.Load() || baseCtx.Err() != nil
 }
 
 func handleClientCmd(args []string, clientName *string) Reply {
