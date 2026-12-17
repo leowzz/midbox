@@ -27,6 +27,7 @@ type Service struct {
 	password        string
 	maxMessageRing  int
 	persistRetained bool
+	persistSessions bool
 	sysIntervalSec  int
 
 	opsPerSec atomic.Uint64 // ops/s * 100
@@ -86,6 +87,13 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Atomically persist retained messages to retained.json across restarts.",
 			},
 			{
+				Key:         "persist_sessions",
+				Label:       "Persist Sessions",
+				Type:        "bool",
+				Default:     true,
+				Description: "Atomically persist persistent client sessions, subscriptions, and offline queues to sessions.json across restarts.",
+			},
+			{
 				Key:         "sys_interval_sec",
 				Label:       "$SYS Interval (sec)",
 				Type:        "int",
@@ -114,6 +122,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		s.maxMessageRing = 50000
 	}
 	s.persistRetained = optBool(opts.Options, "persist_retained", true)
+	s.persistSessions = optBool(opts.Options, "persist_sessions", true)
 	s.sysIntervalSec = optInt(opts.Options, "sys_interval_sec", 10)
 	if s.sysIntervalSec < 0 {
 		s.sysIntervalSec = 0
@@ -125,6 +134,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		DataDir:         opts.DataDir,
 		MaxMessageRing:  s.maxMessageRing,
 		PersistRetained: s.persistRetained,
+		PersistSessions: s.persistSessions,
 	})
 	if err != nil {
 		return err
@@ -150,6 +160,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.wg.Add(2)
 	go s.acceptLoop()
 	go s.opsMeterLoop()
+	broker.startBackground(s.stopCh, &s.wg)
 
 	if s.sysIntervalSec > 0 {
 		s.wg.Add(1)
@@ -192,6 +203,10 @@ func (s *Service) Stop(ctx context.Context) error {
 	case <-done:
 	case <-ctx.Done():
 	}
+
+	if broker != nil {
+		_ = broker.FlushSessions(false)
+	}
 	return nil
 }
 
@@ -210,6 +225,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	broker := s.broker
 	startedAt := s.startedAt
 	persistRetained := s.persistRetained
+	persistSessions := s.persistSessions
 	sysInterval := s.sysIntervalSec
 	s.mu.Unlock()
 
@@ -232,7 +248,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 		TotalOps:      broker.totalOps.Load(),
 		OpsPerSec:     float64(s.opsPerSec.Load()) / 100.0,
 		ErrorCount:    broker.errorCount.Load(),
-		StorageBytes:  broker.retained.FileSize(),
+		StorageBytes:  broker.retained.FileSize() + broker.sessionStore.FileSize(),
 		ItemCount:     retainedCount,
 		UptimeSeconds: uptime,
 		Extra: map[string]any{
@@ -243,6 +259,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 			"total_sessions":    totalSessions,
 			"ring_messages":     broker.ring.Len(),
 			"persist_retained":  persistRetained,
+			"persist_sessions":  persistSessions,
 			"sys_interval_sec":  sysInterval,
 			"ws_path":           "/mqtt",
 		},
@@ -325,6 +342,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	password := s.password
 	maxRing := s.maxMessageRing
 	persistRetained := s.persistRetained
+	persistSessions := s.persistSessions
 	startedAt := s.startedAt
 	s.mu.Unlock()
 
@@ -351,6 +369,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"ws_endpoint":       fmt.Sprintf("ws://%s:%d/mqtt", opts.Host, opts.Port),
 			"auth_enabled":      username != "" || password != "",
 			"persist_retained":  persistRetained,
+			"persist_sessions":  persistSessions,
 		}, nil
 
 	case "messages":

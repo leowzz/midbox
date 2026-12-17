@@ -16,9 +16,14 @@ import (
 )
 
 const (
-	maxOfflineQueue     = 1000
-	clientOutChCapacity = 4096
-	topicAliasMax       = 64
+	maxOfflineQueue        = 1000
+	clientOutChCapacity    = 4096
+	topicAliasMax          = 64
+	defaultReceiveMaximum  = uint16(65535)
+	defaultRetryInterval   = 5 * time.Second
+	defaultReapInterval    = 1 * time.Second
+	sessionPersistDebounce = 100 * time.Millisecond
+	sessionExpiryInfinite  = uint32(0xFFFFFFFF)
 )
 
 type inflightState uint8
@@ -29,18 +34,31 @@ const (
 	inflightWaitPubComp
 )
 
+type queuedPublish struct {
+	pkt       *PublishPacket
+	expiresAt *time.Time
+}
+
 type inflightOut struct {
-	pkt    *PublishPacket
-	state  inflightState
-	sentAt time.Time
+	pkt       *PublishPacket
+	state     inflightState
+	sentAt    time.Time
+	expiresAt *time.Time
 }
 
 type willMessage struct {
-	Topic   string
-	Payload []byte
-	QoS     byte
-	Retain  bool
-	Props   *Properties
+	Topic         string
+	Payload       []byte
+	QoS           byte
+	Retain        bool
+	Props         *Properties
+	DelayInterval uint32
+}
+
+type pendingWill struct {
+	timer *time.Timer
+	gen   uint64
+	will  *willMessage
 }
 
 // Session represents an MQTT client session (clean or persistent).
@@ -57,9 +75,11 @@ type Session struct {
 	Transport             string // "tcp" | "ws"
 	ConnectedAt           time.Time
 	LastActive            time.Time
+	DisconnectedAt        int64 // unix milliseconds; 0 while connected
+	persisted             bool  // true if this session is or was persisted to disk
 
 	Subs         map[string]SubOption
-	OfflineQueue []*PublishPacket
+	OfflineQueue []*queuedPublish
 	InflightOut  map[uint16]*inflightOut
 	InflightIn   map[uint16]*PublishPacket
 	NextPacketID uint16
@@ -77,6 +97,30 @@ func newSession(clientID string, cleanStart bool) *Session {
 		NextPacketID: 1,
 		LastActive:   time.Now(),
 	}
+}
+
+func (s *Session) isPersistentLocked() bool {
+	return (s.ProtocolVersion == Proto311 && !s.CleanStart) ||
+		(s.ProtocolVersion == Proto5 && s.SessionExpiryInterval > 0)
+}
+
+func (s *Session) isExpiredLocked(now time.Time) bool {
+	if s.ActiveClient != nil {
+		return false
+	}
+	if s.ProtocolVersion == Proto311 {
+		return s.CleanStart
+	}
+	if s.SessionExpiryInterval == 0 {
+		return true
+	}
+	if s.SessionExpiryInterval == sessionExpiryInfinite {
+		return false
+	}
+	if s.DisconnectedAt == 0 {
+		return false
+	}
+	return now.UnixMilli()-s.DisconnectedAt >= int64(s.SessionExpiryInterval)*1000
 }
 
 func (s *Session) nextPacketIDLocked() uint16 {
@@ -123,6 +167,7 @@ type clientConn struct {
 	transport      string
 	protoVersion   byte
 	keepAlive      uint16
+	receiveMaximum uint16
 	session        *Session
 	will           *willMessage
 	topicAliasesIn map[uint16]string
@@ -142,6 +187,7 @@ func newClientConn(b *Broker, conn net.Conn, br *bufio.Reader, transport string)
 		br:             br,
 		bw:             bufio.NewWriterSize(conn, 32*1024),
 		transport:      transport,
+		receiveMaximum: defaultReceiveMaximum,
 		topicAliasesIn: make(map[uint16]string),
 		outCh:          make(chan Packet, clientOutChCapacity),
 		closeCh:        make(chan struct{}),
@@ -255,15 +301,27 @@ type Broker struct {
 	username        string
 	password        string
 	persistRetained bool
+	persistSessions bool
 
-	router   *TopicRouter
-	retained *RetainedStore
-	ring     *MessageRing
-	topics   *TopicTracker
+	router       *TopicRouter
+	retained     *RetainedStore
+	sessionStore *SessionStore
+	ring         *MessageRing
+	topics       *TopicTracker
 
 	sessionsMu sync.RWMutex
 	sessions   map[string]*Session
 	online     sync.Map // clientID -> *clientConn (lock-free lookup for router)
+
+	willMu       sync.Mutex // leaf lock: never acquire sessionsMu/sess.mu while holding willMu
+	willGen      uint64
+	pendingWills map[string]*pendingWill
+	closed       atomic.Bool
+
+	retryIntervalNs atomic.Int64
+	retryResetCh    chan struct{}
+	reapIntervalNs  atomic.Int64
+	reapResetCh     chan struct{}
 
 	sysMu       sync.RWMutex
 	sysRetained map[string]*RetainedMessage
@@ -282,6 +340,9 @@ type brokerConfig struct {
 	DataDir         string
 	MaxMessageRing  int
 	PersistRetained bool
+	PersistSessions bool
+	RetryInterval   time.Duration
+	ReapInterval    time.Duration
 }
 
 func newBroker(cfg brokerConfig) (*Broker, error) {
@@ -289,18 +350,75 @@ func newBroker(cfg brokerConfig) (*Broker, error) {
 	if err := ret.Load(); err != nil {
 		return nil, fmt.Errorf("load retained messages: %w", err)
 	}
-	return &Broker{
+	retryIv := cfg.RetryInterval
+	if retryIv <= 0 {
+		retryIv = defaultRetryInterval
+	}
+	reapIv := cfg.ReapInterval
+	if reapIv <= 0 {
+		reapIv = defaultReapInterval
+	}
+	b := &Broker{
 		username:        cfg.Username,
 		password:        cfg.Password,
 		persistRetained: cfg.PersistRetained,
+		persistSessions: cfg.PersistSessions,
 		router:          NewTopicRouter(),
 		retained:        ret,
+		sessionStore:    NewSessionStore(cfg.DataDir, cfg.PersistSessions),
 		ring:            NewMessageRing(cfg.MaxMessageRing),
 		topics:          NewTopicTracker(),
 		sessions:        make(map[string]*Session),
+		pendingWills:    make(map[string]*pendingWill),
+		retryResetCh:    make(chan struct{}, 1),
+		reapResetCh:     make(chan struct{}, 1),
 		sysRetained:     make(map[string]*RetainedMessage),
 		startedAt:       time.Now(),
-	}, nil
+	}
+	b.retryIntervalNs.Store(int64(retryIv))
+	b.reapIntervalNs.Store(int64(reapIv))
+	if err := b.loadPersistedSessions(); err != nil {
+		return nil, fmt.Errorf("load sessions: %w", err)
+	}
+	return b, nil
+}
+
+// SetRetryInterval updates the QoS 1/2 in-connection retransmission interval dynamically.
+func (b *Broker) SetRetryInterval(d time.Duration) {
+	if d <= 0 {
+		d = defaultRetryInterval
+	}
+	b.retryIntervalNs.Store(int64(d))
+	select {
+	case b.retryResetCh <- struct{}{}:
+	default:
+	}
+}
+
+// SetReapInterval updates the offline session expiration reaper interval dynamically.
+func (b *Broker) SetReapInterval(d time.Duration) {
+	if d <= 0 {
+		d = defaultReapInterval
+	}
+	b.reapIntervalNs.Store(int64(d))
+	select {
+	case b.reapResetCh <- struct{}{}:
+	default:
+	}
+}
+
+func (b *Broker) startBackground(stopCh <-chan struct{}, wg *sync.WaitGroup) {
+	wg.Add(2)
+	go b.reapLoop(stopCh, wg)
+	go b.retryLoop(stopCh, wg)
+	if b.sessionStore.Enabled() {
+		wg.Add(1)
+		go b.sessionPersistLoop(stopCh, wg)
+	}
+}
+
+func (b *Broker) FlushSessions(force bool) error {
+	return b.sessionStore.Flush(force, b.snapshotPersistentSessions)
 }
 
 func (b *Broker) isClientOnline(clientID string) bool {
@@ -402,6 +520,16 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		}
 	}
 
+	// MQTT 5.0 §3.1.2.11.3: Receive Maximum must not be 0.
+	if c.protoVersion == Proto5 && connectPkt.Props != nil && connectPkt.Props.ReceiveMaximum != nil {
+		if *connectPkt.Props.ReceiveMaximum == 0 {
+			_ = c.sendSync(&ConnAckPacket{ReasonCode: ReasonProtocolError})
+			b.errorCount.Add(1)
+			return
+		}
+		c.receiveMaximum = *connectPkt.Props.ReceiveMaximum
+	}
+
 	if connectPkt.WillFlag {
 		if err := ValidatePublishTopic(connectPkt.WillTopic); err != nil {
 			rc := ReasonTopicNameInvalid
@@ -412,12 +540,22 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 			b.errorCount.Add(1)
 			return
 		}
+		willProps := connectPkt.WillProps.Clone()
+		var willDelay uint32
+		if c.protoVersion == Proto5 && willProps != nil && willProps.WillDelayInterval != nil {
+			willDelay = *willProps.WillDelayInterval
+			willProps.WillDelayInterval = nil
+			if willProps.IsEmpty() {
+				willProps = nil
+			}
+		}
 		c.will = &willMessage{
-			Topic:   connectPkt.WillTopic,
-			Payload: append([]byte(nil), connectPkt.WillPayload...),
-			QoS:     connectPkt.WillQoS,
-			Retain:  connectPkt.WillRetain,
-			Props:   connectPkt.WillProps.Clone(),
+			Topic:         connectPkt.WillTopic,
+			Payload:       append([]byte(nil), connectPkt.WillPayload...),
+			QoS:           connectPkt.WillQoS,
+			Retain:        connectPkt.WillRetain,
+			Props:         willProps,
+			DelayInterval: willDelay,
 		}
 	}
 
@@ -523,8 +661,16 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 			}
 			if c.protoVersion == Proto5 && p.Props != nil && p.Props.SessionExpiryInterval != nil {
 				session.mu.Lock()
+				wasPersisted := session.persisted
 				session.SessionExpiryInterval = *p.Props.SessionExpiryInterval
+				if session.isPersistentLocked() {
+					session.persisted = true
+				}
+				shouldMark := wasPersisted || session.persisted
 				session.mu.Unlock()
+				if shouldMark {
+					b.sessionStore.MarkDirty()
+				}
 			}
 			return
 		case *ConnectPacket:
@@ -544,25 +690,34 @@ func (b *Broker) attachSession(clientID string, pkt *ConnectPacket, c *clientCon
 		// Per MQTT 5.0 §3.1.2.11.2, omitted SessionExpiryInterval defaults to 0 regardless of CleanStart.
 	} else if !pkt.CleanStart {
 		// MQTT 3.1.1 CleanSession=0 persists indefinitely until a CleanSession=1 reconnect.
-		sessionExpiry = 0xFFFFFFFF
+		sessionExpiry = sessionExpiryInfinite
 	}
 
+	now := time.Now()
 	b.sessionsMu.Lock()
+	// Cancel any pending delayed Will timer atomically before attaching the new connection.
+	b.cancelPendingWill(clientID)
+
 	existing := b.sessions[clientID]
 	var prevClient *clientConn
 	sessionPresent := false
+	markDirty := false
 
 	if existing != nil {
 		existing.mu.Lock()
 		prevClient = existing.ActiveClient
-		if pkt.CleanStart {
+		expiredOffline := prevClient == nil && existing.isExpiredLocked(now)
+		if pkt.CleanStart || expiredOffline {
 			// Wipe old subscriptions from router and start a clean session.
 			for filter := range existing.Subs {
 				b.router.Unsubscribe(clientID, filter)
 			}
+			if existing.persisted {
+				markDirty = true
+			}
 			existing.ActiveClient = nil
 			existing.mu.Unlock()
-			existing = newSession(clientID, true)
+			existing = newSession(clientID, pkt.CleanStart)
 			b.sessions[clientID] = existing
 		} else {
 			sessionPresent = true
@@ -581,13 +736,24 @@ func (b *Broker) attachSession(clientID string, pkt *ConnectPacket, c *clientCon
 	existing.Username = pkt.Username
 	existing.RemoteAddr = c.conn.RemoteAddr().String()
 	existing.Transport = c.transport
-	existing.ConnectedAt = time.Now()
-	existing.LastActive = time.Now()
+	existing.ConnectedAt = now
+	existing.LastActive = now
+	existing.DisconnectedAt = 0
 	existing.ActiveClient = c
+	if existing.isPersistentLocked() {
+		existing.persisted = true
+		markDirty = true
+	} else if existing.persisted {
+		markDirty = true
+	}
 	existing.mu.Unlock()
 
 	b.online.Store(clientID, c)
 	b.sessionsMu.Unlock()
+
+	if markDirty {
+		b.sessionStore.MarkDirty()
+	}
 
 	return existing, sessionPresent, prevClient
 }
@@ -598,84 +764,127 @@ func (b *Broker) detachClient(c *clientConn) {
 	}
 	sess := c.session
 	clientID := sess.ClientID
+	now := time.Now()
 
 	// Detach ActiveClient and expire clean session BEFORE publishing LWT so a disconnecting
 	// client subscribed to its own Will topic never receives LWT on its dying connection.
+	var publishWillNow bool
+	var markDirty bool
+
 	b.sessionsMu.Lock()
 	sess.mu.Lock()
-	if sess.ActiveClient == c {
+	isActive := sess.ActiveClient == c
+	sessionReplaced := b.sessions[clientID] != sess
+	sessionExpiry := sess.SessionExpiryInterval
+
+	if isActive {
 		sess.ActiveClient = nil
-		sess.LastActive = time.Now()
+		sess.LastActive = now
 		if cur, ok := b.online.Load(clientID); ok && cur == c {
 			b.online.Delete(clientID)
 		}
-		shouldExpire := (sess.ProtocolVersion == Proto311 && sess.CleanStart) ||
-			(sess.ProtocolVersion == Proto5 && sess.SessionExpiryInterval == 0)
+		shouldExpire := !sess.isPersistentLocked()
 		if shouldExpire {
 			for filter := range sess.Subs {
 				b.router.Unsubscribe(clientID, filter)
 			}
 			delete(b.sessions, clientID)
+			if sess.persisted {
+				markDirty = true
+			}
+		} else {
+			sess.DisconnectedAt = now.UnixMilli()
+			sess.persisted = true
+			markDirty = true
+		}
+
+		if !c.gracefulDisconnect.Load() && c.will != nil {
+			if c.protoVersion == Proto5 && c.will.DelayInterval > 0 {
+				if shouldExpire || sessionExpiry == 0 {
+					// MQTT 5.0 §3.1.3.2.2: session ends immediately -> publish Will immediately.
+					publishWillNow = true
+				} else {
+					delaySec := c.will.DelayInterval
+					if sessionExpiry < delaySec {
+						delaySec = sessionExpiry
+					}
+					b.schedulePendingWill(clientID, c.will, time.Duration(delaySec)*time.Second)
+				}
+			} else {
+				publishWillNow = true
+			}
+		}
+	} else if !c.gracefulDisconnect.Load() && c.will != nil {
+		// Connection was taken over by a newer connection with the same ClientID.
+		if c.protoVersion == Proto5 && c.will.DelayInterval > 0 {
+			// If the takeover replaced the session (CleanStart=true) or session expired immediately,
+			// the old session ended so publish Will immediately; if the new connection resumed the
+			// same session, suppress the delayed Will per MQTT 5.0 §3.1.3.2.2.
+			if sessionReplaced || sessionExpiry == 0 {
+				publishWillNow = true
+			}
+		} else {
+			publishWillNow = true
 		}
 	}
 	sess.mu.Unlock()
 	b.sessionsMu.Unlock()
 
-	// Publish Last Will and Testament if disconnected ungracefully.
-	if !c.gracefulDisconnect.Load() && c.will != nil {
-		willPkt := &PublishPacket{
-			Topic:   c.will.Topic,
-			Payload: c.will.Payload,
-			QoS:     c.will.QoS,
-			Retain:  c.will.Retain,
-			Props:   c.will.Props,
-		}
-		b.Publish(clientID, willPkt, true)
+	if markDirty {
+		b.sessionStore.MarkDirty()
+	}
+	if publishWillNow {
+		b.publishWill(clientID, c.will)
 	}
 }
 
 func (b *Broker) flushSessionQueue(sess *Session, c *clientConn) {
 	var toSend []Packet
+	now := time.Now()
+	var markDirty bool
 
 	sess.mu.Lock()
-	// Re-send any unacknowledged inflight packets.
-	for _, inf := range sess.InflightOut {
-		if inf.state == inflightWaitPubComp {
-			toSend = append(toSend, &AckPacket{Kind: PacketPubRel, PacketID: inf.pkt.PacketID})
-		} else {
-			dup := *inf.pkt
-			dup.Dup = true
-			toSend = append(toSend, &dup)
+	if sess.ActiveClient != c {
+		sess.mu.Unlock()
+		return
+	}
+	// Re-send any unacknowledged inflight packets in deterministic PacketID order.
+	if len(sess.InflightOut) > 0 {
+		pids := make([]uint16, 0, len(sess.InflightOut))
+		for pid := range sess.InflightOut {
+			pids = append(pids, pid)
+		}
+		sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+		for _, pid := range pids {
+			inf := sess.InflightOut[pid]
+			if inf.state == inflightWaitPubComp {
+				inf.sentAt = now
+				toSend = append(toSend, &AckPacket{Kind: PacketPubRel, PacketID: pid, ReasonCode: ReasonSuccess})
+				continue
+			}
+			dup, ok := preparePublishForSend(inf.pkt, inf.expiresAt, c.protoVersion, true, now)
+			if !ok {
+				delete(sess.InflightOut, pid)
+				markDirty = true
+				continue
+			}
+			inf.sentAt = now
+			toSend = append(toSend, dup)
 		}
 	}
-	// Drain offline queued QoS 1/2 messages.
-	for _, q := range sess.OfflineQueue {
-		out := *q
-		if out.QoS > 0 {
-			pid := sess.nextPacketIDLocked()
-			out.PacketID = pid
-			st := inflightWaitPubAck
-			if out.QoS == 2 {
-				st = inflightWaitPubRec
-			}
-			sess.InflightOut[pid] = &inflightOut{
-				pkt:    &out,
-				state:  st,
-				sentAt: time.Now(),
-			}
-		}
-		toSend = append(toSend, &out)
+	// Drain offline queued QoS 1/2 messages up to client's ReceiveMaximum.
+	drained := drainOfflineLocked(sess, c, now)
+	if len(drained) > 0 {
+		toSend = append(toSend, drained...)
+		markDirty = true
 	}
-	sess.OfflineQueue = sess.OfflineQueue[:0]
+	shouldMark := markDirty && sess.persisted
 	sess.mu.Unlock()
 
-	for _, pkt := range toSend {
-		if c.send(pkt) {
-			if _, ok := pkt.(*PublishPacket); ok {
-				b.messagesSent.Add(1)
-			}
-		}
+	if shouldMark {
+		b.sessionStore.MarkDirty()
 	}
+	b.sendPackets(c, toSend)
 }
 
 func (b *Broker) handleInboundPublish(c *clientConn, pkt *PublishPacket) bool {
@@ -738,24 +947,52 @@ func (b *Broker) handleInboundPublish(c *clientConn, pkt *PublishPacket) bool {
 
 func (b *Broker) handleInboundAck(c *clientConn, pkt *AckPacket) {
 	sess := c.session
+	now := time.Now()
 	switch pkt.Kind {
 	case PacketPubAck:
+		var drained []Packet
 		sess.mu.Lock()
+		_, existed := sess.InflightOut[pkt.PacketID]
 		delete(sess.InflightOut, pkt.PacketID)
+		if sess.ActiveClient == c {
+			drained = drainOfflineLocked(sess, c, now)
+		}
+		shouldMark := sess.persisted && (existed || len(drained) > 0)
 		sess.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
+		b.sendPackets(c, drained)
 	case PacketPubRec:
 		if c.protoVersion == Proto5 && pkt.ReasonCode >= 0x80 {
 			// MQTT 5.0 §4.3.3: PUBREC error reason code terminates the QoS 2 flow; do not send PUBREL.
+			var drained []Packet
 			sess.mu.Lock()
+			_, existed := sess.InflightOut[pkt.PacketID]
 			delete(sess.InflightOut, pkt.PacketID)
+			if sess.ActiveClient == c {
+				drained = drainOfflineLocked(sess, c, now)
+			}
+			shouldMark := sess.persisted && (existed || len(drained) > 0)
 			sess.mu.Unlock()
+			if shouldMark {
+				b.sessionStore.MarkDirty()
+			}
+			b.sendPackets(c, drained)
 			return
 		}
 		sess.mu.Lock()
+		updated := false
 		if inf, ok := sess.InflightOut[pkt.PacketID]; ok {
 			inf.state = inflightWaitPubComp
+			inf.sentAt = now
+			updated = true
 		}
+		shouldMark := sess.persisted && updated
 		sess.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
 		c.send(&AckPacket{Kind: PacketPubRel, PacketID: pkt.PacketID, ReasonCode: ReasonSuccess})
 	case PacketPubRel:
 		sess.mu.Lock()
@@ -763,16 +1000,27 @@ func (b *Broker) handleInboundAck(c *clientConn, pkt *AckPacket) {
 		sess.mu.Unlock()
 		c.send(&AckPacket{Kind: PacketPubComp, PacketID: pkt.PacketID, ReasonCode: ReasonSuccess})
 	case PacketPubComp:
+		var drained []Packet
 		sess.mu.Lock()
+		_, existed := sess.InflightOut[pkt.PacketID]
 		delete(sess.InflightOut, pkt.PacketID)
+		if sess.ActiveClient == c {
+			drained = drainOfflineLocked(sess, c, now)
+		}
+		shouldMark := sess.persisted && (existed || len(drained) > 0)
 		sess.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
+		b.sendPackets(c, drained)
 	}
 }
 
 func (b *Broker) handleSubscribe(c *clientConn, pkt *SubscribePacket) {
 	sess := c.session
 	codes := make([]byte, len(pkt.Subscriptions))
-	var retainedToDeliver []*PublishPacket
+	var retainedToDeliver []*queuedPublish
+	subsChanged := false
 
 	for i, sub := range pkt.Subscriptions {
 		if err := ValidateTopicFilter(sub.Filter); err != nil {
@@ -787,6 +1035,9 @@ func (b *Broker) handleSubscribe(c *clientConn, pkt *SubscribePacket) {
 		sess.mu.Lock()
 		_, alreadyExisted := sess.Subs[sub.Filter]
 		sess.Subs[sub.Filter] = sub
+		if sess.persisted {
+			subsChanged = true
+		}
 		sess.mu.Unlock()
 
 		if err := b.router.Subscribe(sess.ClientID, sub); err != nil {
@@ -833,20 +1084,35 @@ func (b *Broker) handleSubscribe(c *clientConn, pkt *SubscribePacket) {
 						continue
 					}
 					sec := uint32(rem.Seconds())
+					if sec == 0 {
+						sec = 1
+					}
 					props.MessageExpiryInterval = &sec
 				}
 				if props.IsEmpty() {
 					props = nil
 				}
 			}
-			retainedToDeliver = append(retainedToDeliver, &PublishPacket{
-				Topic:   rm.Topic,
-				Payload: append([]byte(nil), rm.Payload...),
-				QoS:     effQoS,
-				Retain:  true,
-				Props:   props,
+			var expCopy *time.Time
+			if rm.ExpiresAt != nil {
+				t := *rm.ExpiresAt
+				expCopy = &t
+			}
+			retainedToDeliver = append(retainedToDeliver, &queuedPublish{
+				pkt: &PublishPacket{
+					Topic:   rm.Topic,
+					Payload: append([]byte(nil), rm.Payload...),
+					QoS:     effQoS,
+					Retain:  true,
+					Props:   props,
+				},
+				expiresAt: expCopy,
 			})
 		}
+	}
+
+	if subsChanged {
+		b.sessionStore.MarkDirty()
 	}
 
 	c.send(&SubAckPacket{
@@ -854,18 +1120,22 @@ func (b *Broker) handleSubscribe(c *clientConn, pkt *SubscribePacket) {
 		ReasonCodes: codes,
 	})
 
-	for _, out := range retainedToDeliver {
-		b.deliverToSession(sess, out)
+	for _, item := range retainedToDeliver {
+		b.deliverToSession(sess, item.pkt, item.expiresAt)
 	}
 }
 
 func (b *Broker) handleUnsubscribe(c *clientConn, pkt *UnsubscribePacket) {
 	sess := c.session
 	codes := make([]byte, len(pkt.Filters))
+	subsChanged := false
 	for i, filter := range pkt.Filters {
 		sess.mu.Lock()
 		_, existed := sess.Subs[filter]
 		delete(sess.Subs, filter)
+		if existed && sess.persisted {
+			subsChanged = true
+		}
 		sess.mu.Unlock()
 		removed := b.router.Unsubscribe(sess.ClientID, filter)
 		if existed || removed {
@@ -873,6 +1143,9 @@ func (b *Broker) handleUnsubscribe(c *clientConn, pkt *UnsubscribePacket) {
 		} else {
 			codes[i] = ReasonNoSubscriptionExisted
 		}
+	}
+	if subsChanged {
+		b.sessionStore.MarkDirty()
 	}
 	c.send(&UnsubAckPacket{
 		PacketID:    pkt.PacketID,
@@ -1005,20 +1278,181 @@ func (b *Broker) Publish(publisherID string, pkt *PublishPacket, recordUserStrea
 			Retain:  outRetain,
 			Props:   outProps,
 		}
-		if b.deliverToSession(target, out) {
+		if b.deliverToSession(target, out, expiresAt) {
 			delivered++
 		}
 	}
 	return seq, delivered
 }
 
-func (b *Broker) deliverToSession(sess *Session, pkt *PublishPacket) bool {
+func (b *Broker) deliverToSession(sess *Session, pkt *PublishPacket, expiresAt *time.Time) bool {
+	now := time.Now()
 	sess.mu.Lock()
 	active := sess.ActiveClient
 	if active != nil {
-		out := *pkt
-		if active.protoVersion != Proto5 {
-			out.Props = nil
+		if pkt.QoS == 0 {
+			out := *pkt
+			if active.protoVersion != Proto5 {
+				out.Props = nil
+			}
+			sess.mu.Unlock()
+			if active.send(&out) {
+				b.messagesSent.Add(1)
+				return true
+			}
+			return false
+		}
+
+		receiveMax := int(active.receiveMaximum)
+		if receiveMax <= 0 {
+			receiveMax = int(defaultReceiveMaximum)
+		}
+
+		if len(sess.InflightOut) < receiveMax && len(sess.OfflineQueue) == 0 {
+			out := clonePublishPacket(pkt)
+			if active.protoVersion != Proto5 {
+				out.Props = nil
+			}
+			pid := sess.nextPacketIDLocked()
+			out.PacketID = pid
+			st := inflightWaitPubAck
+			if out.QoS == 2 {
+				st = inflightWaitPubRec
+			}
+			sess.InflightOut[pid] = &inflightOut{
+				pkt:       out,
+				state:     st,
+				sentAt:    now,
+				expiresAt: cloneTimePtr(expiresAt),
+			}
+			shouldMark := sess.persisted
+			sess.mu.Unlock()
+			if shouldMark {
+				b.sessionStore.MarkDirty()
+			}
+			if active.send(out) {
+				b.messagesSent.Add(1)
+				return true
+			}
+			return false
+		}
+
+		// ReceiveMaximum reached (or pending queue already non-empty): preserve FIFO order.
+		queued := false
+		if len(sess.OfflineQueue) < maxOfflineQueue {
+			sess.OfflineQueue = append(sess.OfflineQueue, &queuedPublish{
+				pkt:       clonePublishPacket(pkt),
+				expiresAt: cloneTimePtr(expiresAt),
+			})
+			queued = true
+		}
+		drained := drainOfflineLocked(sess, active, now)
+		shouldMark := sess.persisted && (queued || len(drained) > 0)
+		sess.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
+		b.sendPackets(active, drained)
+		return queued || len(drained) > 0
+	}
+
+	// Client is offline with a persistent session: queue QoS 1 & 2 messages.
+	if pkt.QoS > 0 && len(sess.OfflineQueue) < maxOfflineQueue {
+		sess.OfflineQueue = append(sess.OfflineQueue, &queuedPublish{
+			pkt:       clonePublishPacket(pkt),
+			expiresAt: cloneTimePtr(expiresAt),
+		})
+		shouldMark := sess.persisted
+		sess.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
+		return true
+	}
+	sess.mu.Unlock()
+	return false
+}
+
+func (b *Broker) sendPackets(c *clientConn, pkts []Packet) {
+	for _, pkt := range pkts {
+		if c.send(pkt) {
+			if _, ok := pkt.(*PublishPacket); ok {
+				b.messagesSent.Add(1)
+			}
+		}
+	}
+}
+
+func clonePublishPacket(pkt *PublishPacket) *PublishPacket {
+	cp := *pkt
+	if pkt.Payload != nil {
+		cp.Payload = append([]byte(nil), pkt.Payload...)
+	}
+	if pkt.Props != nil {
+		cp.Props = pkt.Props.Clone()
+	}
+	return &cp
+}
+
+func cloneTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+func preparePublishForSend(pkt *PublishPacket, expiresAt *time.Time, proto byte, dup bool, now time.Time) (*PublishPacket, bool) {
+	if expiresAt != nil && now.After(*expiresAt) {
+		return nil, false
+	}
+	out := *pkt
+	out.Dup = dup
+	if proto != Proto5 {
+		out.Props = nil
+		return &out, true
+	}
+	if out.Props != nil {
+		out.Props = out.Props.Clone()
+	}
+	if expiresAt != nil {
+		rem := expiresAt.Sub(now)
+		sec := uint32(rem / time.Second)
+		if sec == 0 && rem > 0 {
+			sec = 1
+		}
+		if out.Props == nil {
+			out.Props = &Properties{}
+		}
+		out.Props.MessageExpiryInterval = &sec
+	}
+	return &out, true
+}
+
+// drainOfflineLocked pops pending QoS 1/2 messages from sess.OfflineQueue while
+// len(sess.InflightOut) < c.receiveMaximum. Caller must hold sess.mu.
+func drainOfflineLocked(sess *Session, c *clientConn, now time.Time) []Packet {
+	if len(sess.OfflineQueue) == 0 || c == nil {
+		return nil
+	}
+	receiveMax := int(c.receiveMaximum)
+	if receiveMax <= 0 {
+		receiveMax = int(defaultReceiveMaximum)
+	}
+	var toSend []Packet
+	consumed := 0
+	for consumed < len(sess.OfflineQueue) {
+		if len(sess.InflightOut) >= receiveMax {
+			break
+		}
+		q := sess.OfflineQueue[consumed]
+		consumed++
+		if q == nil || q.pkt == nil {
+			continue
+		}
+		out, ok := preparePublishForSend(q.pkt, q.expiresAt, c.protoVersion, false, now)
+		if !ok {
+			continue
 		}
 		if out.QoS > 0 {
 			pid := sess.nextPacketIDLocked()
@@ -1028,29 +1462,29 @@ func (b *Broker) deliverToSession(sess *Session, pkt *PublishPacket) bool {
 				st = inflightWaitPubRec
 			}
 			sess.InflightOut[pid] = &inflightOut{
-				pkt:    &out,
-				state:  st,
-				sentAt: time.Now(),
+				pkt:       out,
+				state:     st,
+				sentAt:    now,
+				expiresAt: cloneTimePtr(q.expiresAt),
 			}
 		}
-		sess.mu.Unlock()
-		if active.send(&out) {
-			b.messagesSent.Add(1)
-			return true
+		toSend = append(toSend, out)
+	}
+	if consumed > 0 {
+		if consumed == len(sess.OfflineQueue) {
+			for i := range sess.OfflineQueue {
+				sess.OfflineQueue[i] = nil
+			}
+			sess.OfflineQueue = sess.OfflineQueue[:0]
+		} else {
+			n := copy(sess.OfflineQueue, sess.OfflineQueue[consumed:])
+			for i := n; i < len(sess.OfflineQueue); i++ {
+				sess.OfflineQueue[i] = nil
+			}
+			sess.OfflineQueue = sess.OfflineQueue[:n]
 		}
-		return false
 	}
-
-	// Client is offline with a persistent session: queue QoS 1 & 2 messages.
-	if pkt.QoS > 0 && len(sess.OfflineQueue) < maxOfflineQueue {
-		cp := *pkt
-		cp.Payload = append([]byte(nil), pkt.Payload...)
-		sess.OfflineQueue = append(sess.OfflineQueue, &cp)
-		sess.mu.Unlock()
-		return true
-	}
-	sess.mu.Unlock()
-	return false
+	return toSend
 }
 
 // ListClients returns a sorted snapshot of active and persistent sessions.
@@ -1143,8 +1577,13 @@ func (b *Broker) DisconnectClient(clientID string) bool {
 			b.router.Unsubscribe(clientID, filter)
 		}
 		delete(b.sessions, clientID)
+		b.cancelPendingWill(clientID)
+		wasPersisted := sess.persisted
 		sess.mu.Unlock()
 		b.sessionsMu.Unlock()
+		if wasPersisted {
+			b.sessionStore.MarkDirty()
+		}
 		return true
 	}
 	sess.mu.Unlock()
@@ -1152,8 +1591,10 @@ func (b *Broker) DisconnectClient(clientID string) bool {
 	return false
 }
 
-// CloseAll disconnects all live clients gracefully during broker shutdown.
+// CloseAll disconnects all live clients gracefully and cancels all pending delayed Will timers.
 func (b *Broker) CloseAll() {
+	b.closed.Store(true)
+	b.cancelAllPendingWills()
 	b.online.Range(func(_, v any) bool {
 		if c, ok := v.(*clientConn); ok {
 			c.gracefulDisconnect.Store(true)
@@ -1164,6 +1605,585 @@ func (b *Broker) CloseAll() {
 		}
 		return true
 	})
+}
+
+// ---- Delayed Will Timers (MQTT 5.0 §3.1.3.2.2) ----
+
+func (b *Broker) schedulePendingWill(clientID string, will *willMessage, delay time.Duration) {
+	b.willMu.Lock()
+	defer b.willMu.Unlock()
+	if b.closed.Load() {
+		return
+	}
+	if old := b.pendingWills[clientID]; old != nil {
+		old.timer.Stop()
+	}
+	b.willGen++
+	gen := b.willGen
+	pw := &pendingWill{
+		gen:  gen,
+		will: will,
+	}
+	pw.timer = time.AfterFunc(delay, func() {
+		b.firePendingWill(clientID, gen)
+	})
+	b.pendingWills[clientID] = pw
+}
+
+func (b *Broker) firePendingWill(clientID string, gen uint64) {
+	b.willMu.Lock()
+	if b.closed.Load() {
+		b.willMu.Unlock()
+		return
+	}
+	pw := b.pendingWills[clientID]
+	if pw == nil || pw.gen != gen {
+		b.willMu.Unlock()
+		return
+	}
+	delete(b.pendingWills, clientID)
+	will := pw.will
+	b.willMu.Unlock()
+
+	b.publishWill(clientID, will)
+}
+
+func (b *Broker) cancelPendingWill(clientID string) {
+	b.willMu.Lock()
+	if pw := b.pendingWills[clientID]; pw != nil {
+		pw.timer.Stop()
+		delete(b.pendingWills, clientID)
+	}
+	b.willMu.Unlock()
+}
+
+func (b *Broker) popPendingWill(clientID string) *willMessage {
+	b.willMu.Lock()
+	defer b.willMu.Unlock()
+	pw := b.pendingWills[clientID]
+	if pw == nil {
+		return nil
+	}
+	pw.timer.Stop()
+	delete(b.pendingWills, clientID)
+	return pw.will
+}
+
+func (b *Broker) cancelAllPendingWills() {
+	b.willMu.Lock()
+	for cid, pw := range b.pendingWills {
+		pw.timer.Stop()
+		delete(b.pendingWills, cid)
+	}
+	b.willMu.Unlock()
+}
+
+func (b *Broker) publishWill(clientID string, w *willMessage) {
+	if w == nil || b.closed.Load() {
+		return
+	}
+	willPkt := &PublishPacket{
+		Topic:   w.Topic,
+		Payload: append([]byte(nil), w.Payload...),
+		QoS:     w.QoS,
+		Retain:  w.Retain,
+		Props:   w.Props.Clone(),
+	}
+	b.Publish(clientID, willPkt, true)
+}
+
+// ---- Background Loops: Session Expiry Reaper, QoS Retry & Debounced Persistence ----
+
+func (b *Broker) reapLoop(stopCh <-chan struct{}, wg *sync.WaitGroup) {
+	defer wg.Done()
+	nextTick := func() time.Duration {
+		iv := time.Duration(b.reapIntervalNs.Load())
+		if iv < 20*time.Millisecond {
+			iv = 20 * time.Millisecond
+		}
+		return iv
+	}
+	timer := time.NewTimer(nextTick())
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			b.reapExpiredSessions(time.Now())
+			timer.Reset(nextTick())
+		case <-b.reapResetCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(nextTick())
+		case <-stopCh:
+			return
+		}
+	}
+}
+
+func (b *Broker) reapExpiredSessions(now time.Time) int {
+	type expiredWill struct {
+		clientID string
+		will     *willMessage
+	}
+	var wills []expiredWill
+	reaped := 0
+	markDirty := false
+
+	b.sessionsMu.Lock()
+	for cid, sess := range b.sessions {
+		sess.mu.Lock()
+		if sess.ActiveClient == nil && sess.isExpiredLocked(now) {
+			for filter := range sess.Subs {
+				b.router.Unsubscribe(cid, filter)
+			}
+			delete(b.sessions, cid)
+			reaped++
+			if sess.persisted {
+				markDirty = true
+			}
+			if w := b.popPendingWill(cid); w != nil {
+				wills = append(wills, expiredWill{clientID: cid, will: w})
+			}
+		}
+		sess.mu.Unlock()
+	}
+	b.sessionsMu.Unlock()
+
+	if markDirty {
+		b.sessionStore.MarkDirty()
+	}
+	for _, ew := range wills {
+		b.publishWill(ew.clientID, ew.will)
+	}
+	return reaped
+}
+
+func (b *Broker) retryLoop(stopCh <-chan struct{}, wg *sync.WaitGroup) {
+	defer wg.Done()
+	nextTick := func() time.Duration {
+		iv := time.Duration(b.retryIntervalNs.Load())
+		tick := iv / 2
+		if tick < 10*time.Millisecond {
+			tick = 10 * time.Millisecond
+		}
+		if tick > time.Second {
+			tick = time.Second
+		}
+		return tick
+	}
+	timer := time.NewTimer(nextTick())
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			b.retryInflight(time.Now())
+			timer.Reset(nextTick())
+		case <-b.retryResetCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(nextTick())
+		case <-stopCh:
+			return
+		}
+	}
+}
+
+func (b *Broker) retryInflight(now time.Time) {
+	retryIv := time.Duration(b.retryIntervalNs.Load())
+	if retryIv <= 0 {
+		retryIv = defaultRetryInterval
+	}
+
+	b.sessionsMu.RLock()
+	sessions := make([]*Session, 0, len(b.sessions))
+	for _, s := range b.sessions {
+		sessions = append(sessions, s)
+	}
+	b.sessionsMu.RUnlock()
+
+	for _, sess := range sessions {
+		var toSend []Packet
+		sess.mu.Lock()
+		active := sess.ActiveClient
+		if active == nil || len(sess.InflightOut) == 0 {
+			sess.mu.Unlock()
+			continue
+		}
+		pids := make([]uint16, 0, len(sess.InflightOut))
+		for pid, inf := range sess.InflightOut {
+			if now.Sub(inf.sentAt) >= retryIv {
+				pids = append(pids, pid)
+			}
+		}
+		expiredAny := false
+		if len(pids) > 0 {
+			sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+			for _, pid := range pids {
+				inf := sess.InflightOut[pid]
+				if inf.state == inflightWaitPubComp {
+					inf.sentAt = now
+					toSend = append(toSend, &AckPacket{Kind: PacketPubRel, PacketID: pid, ReasonCode: ReasonSuccess})
+					continue
+				}
+				dup, ok := preparePublishForSend(inf.pkt, inf.expiresAt, active.protoVersion, true, now)
+				if !ok {
+					delete(sess.InflightOut, pid)
+					expiredAny = true
+					continue
+				}
+				inf.sentAt = now
+				toSend = append(toSend, dup)
+			}
+			if expiredAny {
+				toSend = append(toSend, drainOfflineLocked(sess, active, now)...)
+			}
+		}
+		shouldMark := expiredAny && sess.persisted
+		sess.mu.Unlock()
+
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
+		if len(toSend) > 0 {
+			b.sendPackets(active, toSend)
+		}
+	}
+}
+
+func (b *Broker) sessionPersistLoop(stopCh <-chan struct{}, wg *sync.WaitGroup) {
+	defer wg.Done()
+	var debounce *time.Timer
+	var debounceC <-chan time.Time
+	defer func() {
+		if debounce != nil {
+			debounce.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-b.sessionStore.NotifyCh():
+			if debounce == nil {
+				debounce = time.NewTimer(sessionPersistDebounce)
+				debounceC = debounce.C
+			}
+		case <-debounceC:
+			debounce = nil
+			debounceC = nil
+			_ = b.FlushSessions(false)
+		case <-stopCh:
+			return
+		}
+	}
+}
+
+// ---- Persistent Session Load & Snapshot ----
+
+func (b *Broker) loadPersistedSessions() error {
+	list, err := b.sessionStore.Load()
+	if err != nil || len(list) == 0 {
+		return err
+	}
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	pruned := false
+
+	b.sessionsMu.Lock()
+	for _, ps := range list {
+		if ps.ClientID == "" {
+			pruned = true
+			continue
+		}
+		proto := ps.Proto
+		if proto != Proto311 && proto != Proto5 {
+			proto = Proto311
+		}
+		expiry := ps.SessionExpiryInterval
+		if proto == Proto311 {
+			expiry = sessionExpiryInfinite
+		}
+		if expiry == 0 {
+			pruned = true
+			continue
+		}
+		disconnAt := ps.DisconnectedAt
+		if disconnAt > 0 && expiry != sessionExpiryInfinite && nowMs-disconnAt >= int64(expiry)*1000 {
+			pruned = true
+			continue
+		}
+		if disconnAt == 0 {
+			disconnAt = nowMs
+		}
+
+		sess := newSession(ps.ClientID, false)
+		sess.ProtocolVersion = proto
+		sess.SessionExpiryInterval = expiry
+		sess.DisconnectedAt = disconnAt
+		sess.LastActive = time.UnixMilli(disconnAt)
+		sess.persisted = true
+		if ps.NextPacketID > 0 {
+			sess.NextPacketID = ps.NextPacketID
+		}
+
+		for _, sub := range ps.Subscriptions {
+			if err := b.router.Subscribe(ps.ClientID, sub); err == nil {
+				sess.Subs[sub.Filter] = sub
+			}
+		}
+		for _, pq := range ps.OfflineQueue {
+			if len(sess.OfflineQueue) >= maxOfflineQueue {
+				break
+			}
+			qp := persistedToQueued(pq, now)
+			if qp == nil {
+				pruned = true
+				continue
+			}
+			sess.OfflineQueue = append(sess.OfflineQueue, qp)
+		}
+		for _, pi := range ps.InflightOut {
+			pid, inf := persistedToInflight(pi, now)
+			if inf == nil || pid == 0 {
+				pruned = true
+				continue
+			}
+			sess.InflightOut[pid] = inf
+		}
+		b.sessions[ps.ClientID] = sess
+	}
+	b.sessionsMu.Unlock()
+
+	if pruned {
+		b.sessionStore.MarkDirty()
+	}
+	return nil
+}
+
+func (b *Broker) snapshotPersistentSessions() []PersistedSession {
+	now := time.Now()
+
+	b.sessionsMu.RLock()
+	sessions := make([]*Session, 0, len(b.sessions))
+	for _, s := range b.sessions {
+		sessions = append(sessions, s)
+	}
+	b.sessionsMu.RUnlock()
+
+	out := make([]PersistedSession, 0, len(sessions))
+	for _, s := range sessions {
+		s.mu.Lock()
+		if !s.isPersistentLocked() || (s.ActiveClient == nil && s.isExpiredLocked(now)) {
+			s.mu.Unlock()
+			continue
+		}
+		subs := make([]SubOption, 0, len(s.Subs))
+		for _, sub := range s.Subs {
+			subs = append(subs, sub)
+		}
+		sort.Slice(subs, func(i, j int) bool { return subs[i].Filter < subs[j].Filter })
+
+		var offline []PersistedPublish
+		if len(s.OfflineQueue) > 0 {
+			offline = make([]PersistedPublish, 0, len(s.OfflineQueue))
+			for _, q := range s.OfflineQueue {
+				if q == nil || q.pkt == nil {
+					continue
+				}
+				if q.expiresAt != nil && now.After(*q.expiresAt) {
+					continue
+				}
+				offline = append(offline, queuedToPersisted(q))
+			}
+		}
+
+		var inflight []PersistedInflight
+		if len(s.InflightOut) > 0 {
+			pids := make([]uint16, 0, len(s.InflightOut))
+			for pid := range s.InflightOut {
+				pids = append(pids, pid)
+			}
+			sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+			inflight = make([]PersistedInflight, 0, len(pids))
+			for _, pid := range pids {
+				inf := s.InflightOut[pid]
+				if inf == nil || inf.pkt == nil {
+					continue
+				}
+				if inf.expiresAt != nil && now.After(*inf.expiresAt) {
+					continue
+				}
+				inflight = append(inflight, inflightToPersisted(pid, inf))
+			}
+		}
+
+		ps := PersistedSession{
+			ClientID:              s.ClientID,
+			Proto:                 s.ProtocolVersion,
+			SessionExpiryInterval: s.SessionExpiryInterval,
+			DisconnectedAt:        s.DisconnectedAt,
+			Subscriptions:         subs,
+			OfflineQueue:          offline,
+			InflightOut:           inflight,
+			NextPacketID:          s.NextPacketID,
+		}
+		s.mu.Unlock()
+		out = append(out, ps)
+	}
+	return out
+}
+
+func propertiesToPersisted(p *Properties) *PersistedProperties {
+	if p == nil || p.IsEmpty() {
+		return nil
+	}
+	pp := &PersistedProperties{
+		ContentType:   p.ContentType,
+		ResponseTopic: p.ResponseTopic,
+	}
+	if p.PayloadFormatIndicator != nil {
+		v := *p.PayloadFormatIndicator
+		pp.PayloadFormatIndicator = &v
+	}
+	if p.MessageExpiryInterval != nil {
+		v := *p.MessageExpiryInterval
+		pp.MessageExpiryInterval = &v
+	}
+	if len(p.CorrelationData) > 0 {
+		pp.CorrelationData = append([]byte(nil), p.CorrelationData...)
+	}
+	if p.SubscriptionIdentifier != nil {
+		v := *p.SubscriptionIdentifier
+		pp.SubscriptionIdentifier = &v
+	}
+	if len(p.UserProperties) > 0 {
+		pp.UserProperties = append([]UserProperty(nil), p.UserProperties...)
+	}
+	if pp.PayloadFormatIndicator == nil && pp.MessageExpiryInterval == nil &&
+		pp.ContentType == "" && pp.ResponseTopic == "" &&
+		len(pp.CorrelationData) == 0 && pp.SubscriptionIdentifier == nil &&
+		len(pp.UserProperties) == 0 {
+		return nil
+	}
+	return pp
+}
+
+func persistedToProperties(pp *PersistedProperties) *Properties {
+	if pp == nil {
+		return nil
+	}
+	p := &Properties{
+		ContentType:   pp.ContentType,
+		ResponseTopic: pp.ResponseTopic,
+	}
+	if pp.PayloadFormatIndicator != nil {
+		v := *pp.PayloadFormatIndicator
+		p.PayloadFormatIndicator = &v
+	}
+	if pp.MessageExpiryInterval != nil {
+		v := *pp.MessageExpiryInterval
+		p.MessageExpiryInterval = &v
+	}
+	if len(pp.CorrelationData) > 0 {
+		p.CorrelationData = append([]byte(nil), pp.CorrelationData...)
+	}
+	if pp.SubscriptionIdentifier != nil {
+		v := *pp.SubscriptionIdentifier
+		p.SubscriptionIdentifier = &v
+	}
+	if len(pp.UserProperties) > 0 {
+		p.UserProperties = append([]UserProperty(nil), pp.UserProperties...)
+	}
+	if p.IsEmpty() {
+		return nil
+	}
+	return p
+}
+
+func queuedToPersisted(q *queuedPublish) PersistedPublish {
+	pp := PersistedPublish{
+		Topic:    q.pkt.Topic,
+		Payload:  append([]byte(nil), q.pkt.Payload...),
+		QoS:      q.pkt.QoS,
+		Retain:   q.pkt.Retain,
+		PacketID: q.pkt.PacketID,
+		Props:    propertiesToPersisted(q.pkt.Props),
+	}
+	if q.expiresAt != nil {
+		pp.ExpiresAtMs = q.expiresAt.UnixMilli()
+	}
+	return pp
+}
+
+func persistedToQueued(pp PersistedPublish, now time.Time) *queuedPublish {
+	if pp.Topic == "" {
+		return nil
+	}
+	var exp *time.Time
+	if pp.ExpiresAtMs > 0 {
+		t := time.UnixMilli(pp.ExpiresAtMs)
+		if now.After(t) {
+			return nil
+		}
+		exp = &t
+	}
+	return &queuedPublish{
+		pkt: &PublishPacket{
+			Topic:    pp.Topic,
+			Payload:  append([]byte(nil), pp.Payload...),
+			QoS:      pp.QoS,
+			Retain:   pp.Retain,
+			PacketID: pp.PacketID,
+			Props:    persistedToProperties(pp.Props),
+		},
+		expiresAt: exp,
+	}
+}
+
+func inflightToPersisted(pid uint16, inf *inflightOut) PersistedInflight {
+	pi := PersistedInflight{
+		PacketID: pid,
+		State:    uint8(inf.state),
+		Publish: queuedToPersisted(&queuedPublish{
+			pkt:       inf.pkt,
+			expiresAt: inf.expiresAt,
+		}),
+	}
+	if !inf.sentAt.IsZero() {
+		pi.SentAtMs = inf.sentAt.UnixMilli()
+	}
+	return pi
+}
+
+func persistedToInflight(pi PersistedInflight, now time.Time) (uint16, *inflightOut) {
+	qp := persistedToQueued(pi.Publish, now)
+	if qp == nil {
+		return 0, nil
+	}
+	qp.pkt.PacketID = pi.PacketID
+	st := inflightState(pi.State)
+	if st != inflightWaitPubAck && st != inflightWaitPubRec && st != inflightWaitPubComp {
+		st = inflightWaitPubAck
+		if qp.pkt.QoS == 2 {
+			st = inflightWaitPubRec
+		}
+	}
+	sentAt := now
+	if pi.SentAtMs > 0 {
+		sentAt = time.UnixMilli(pi.SentAtMs)
+	}
+	return pi.PacketID, &inflightOut{
+		pkt:       qp.pkt,
+		state:     st,
+		sentAt:    sentAt,
+		expiresAt: qp.expiresAt,
+	}
 }
 
 func (b *Broker) publishSysMetrics() {

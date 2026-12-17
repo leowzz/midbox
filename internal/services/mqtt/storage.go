@@ -265,6 +265,182 @@ func (s *RetainedStore) persistSnapshot() error {
 	return nil
 }
 
+// PersistedProperties holds MQTT 5.0 PUBLISH properties serialized to sessions.json.
+type PersistedProperties struct {
+	PayloadFormatIndicator *byte          `json:"payload_format_indicator,omitempty"`
+	MessageExpiryInterval  *uint32        `json:"message_expiry_interval,omitempty"`
+	ContentType            string         `json:"content_type,omitempty"`
+	ResponseTopic          string         `json:"response_topic,omitempty"`
+	CorrelationData        []byte         `json:"correlation_data,omitempty"`
+	SubscriptionIdentifier *uint32        `json:"subscription_identifier,omitempty"`
+	UserProperties         []UserProperty `json:"user_properties,omitempty"`
+}
+
+// PersistedPublish represents a queued QoS 1/2 PUBLISH packet in sessions.json.
+type PersistedPublish struct {
+	Topic       string               `json:"topic"`
+	Payload     []byte               `json:"payload,omitempty"`
+	QoS         byte                 `json:"qos"`
+	Retain      bool                 `json:"retain,omitempty"`
+	PacketID    uint16               `json:"packet_id,omitempty"`
+	Props       *PersistedProperties `json:"props,omitempty"`
+	ExpiresAtMs int64                `json:"expires_at_ms,omitempty"`
+}
+
+// PersistedInflight represents an unacknowledged outbound QoS 1/2 packet in sessions.json.
+type PersistedInflight struct {
+	PacketID uint16           `json:"packet_id"`
+	State    uint8            `json:"state"`
+	SentAtMs int64            `json:"sent_at_ms,omitempty"`
+	Publish  PersistedPublish `json:"publish"`
+}
+
+// PersistedSession represents a persistent MQTT session serialized to sessions.json.
+type PersistedSession struct {
+	ClientID              string              `json:"client_id"`
+	Proto                 byte                `json:"proto"`
+	SessionExpiryInterval uint32              `json:"session_expiry_interval"`
+	DisconnectedAt        int64               `json:"disconnected_at,omitempty"`
+	Subscriptions         []SubOption         `json:"subscriptions,omitempty"`
+	OfflineQueue          []PersistedPublish  `json:"offline_queue,omitempty"`
+	InflightOut           []PersistedInflight `json:"inflight_out,omitempty"`
+	NextPacketID          uint16              `json:"next_packet_id"`
+}
+
+// SessionStore manages atomic, debounced JSON persistence of persistent MQTT sessions.
+// persistMu is strictly separated from broker/session hot-path locks.
+type SessionStore struct {
+	persistMu sync.Mutex
+	path      string
+	persist   bool
+	dirty     atomic.Bool
+	notifyCh  chan struct{}
+	fileSize  atomic.Int64
+}
+
+func NewSessionStore(dataDir string, persist bool) *SessionStore {
+	var p string
+	if dataDir != "" && persist {
+		p = filepath.Join(dataDir, "sessions.json")
+	}
+	return &SessionStore{
+		path:     p,
+		persist:  persist && p != "",
+		notifyCh: make(chan struct{}, 1),
+	}
+}
+
+func (s *SessionStore) Enabled() bool {
+	return s.persist
+}
+
+func (s *SessionStore) Path() string {
+	return s.path
+}
+
+func (s *SessionStore) FileSize() int64 {
+	return s.fileSize.Load()
+}
+
+func (s *SessionStore) NotifyCh() <-chan struct{} {
+	return s.notifyCh
+}
+
+// MarkDirty records that persistent session state changed and wakes the debounced persister.
+// Lock-free and O(1) so hot Publish/Ack paths stay fast.
+func (s *SessionStore) MarkDirty() {
+	if !s.persist {
+		return
+	}
+	s.dirty.Store(true)
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *SessionStore) Load() ([]PersistedSession, error) {
+	if !s.persist {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	s.fileSize.Store(int64(len(raw)))
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var list []PersistedSession
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+// Flush atomically writes the session snapshot returned by snapshotFn when dirty (or force=true).
+func (s *SessionStore) Flush(force bool, snapshotFn func() []PersistedSession) error {
+	if !s.persist {
+		return nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	if !s.dirty.Swap(false) && !force {
+		return nil
+	}
+
+	list := snapshotFn()
+	if list == nil {
+		list = []PersistedSession{}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ClientID < list[j].ClientID })
+
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.dirty.Store(true)
+		return err
+	}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		s.dirty.Store(true)
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, "sessions-*.tmp")
+	if err != nil {
+		s.dirty.Store(true)
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		s.dirty.Store(true)
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		s.dirty.Store(true)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		s.dirty.Store(true)
+		return err
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		_ = os.Remove(tmpPath)
+		s.dirty.Store(true)
+		return err
+	}
+	s.fileSize.Store(int64(len(data)))
+	return nil
+}
+
 // StreamMessage represents a message captured in the live stream ring buffer.
 type StreamMessage struct {
 	Seq         uint64 `json:"seq"`

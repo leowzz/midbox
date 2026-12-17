@@ -54,6 +54,11 @@ func (c *mqttClient) read(timeout time.Duration) mqtt.Packet {
 	return pkt
 }
 
+func (c *mqttClient) readOptional(timeout time.Duration) (mqtt.Packet, error) {
+	_ = c.conn.SetReadDeadline(time.Now().Add(timeout))
+	return mqtt.ReadPacket(c.br, c.proto)
+}
+
 func (c *mqttClient) connect(pkt *mqtt.ConnectPacket) *mqtt.ConnAckPacket {
 	c.t.Helper()
 	if pkt.ProtocolName == "" {
@@ -428,5 +433,113 @@ func TestSmokeMQTT(t *testing.T) {
 			t.Fatalf("retained message lost across restart: %+v", msg)
 		}
 		sub.send(&mqtt.AckPacket{Kind: mqtt.PacketPubAck, PacketID: msg.PacketID})
+	})
+
+	t.Run("persistence/sessions_will_delay_and_flow_control", func(t *testing.T) {
+		// 1. Create a v5 persistent session, subscribe, disconnect, queue an offline message, then restart MQTT.
+		exp300 := uint32(300)
+		ps1 := dialMQTT(t, addr, mqtt.Proto5)
+		if ack := ps1.connect(&mqtt.ConnectPacket{
+			ClientID:   "smoke-v5-persist",
+			CleanStart: false,
+			Props:      &mqtt.Properties{SessionExpiryInterval: &exp300},
+		}); ack.SessionPresent {
+			t.Fatalf("expected SessionPresent=false on initial v5 connect")
+		}
+		ps1.subscribe(1, mqtt.SubOption{Filter: "smoke/persist/+", QoS: 1})
+		ps1.send(&mqtt.DisconnectPacket{})
+		ps1.close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			res := env.inspect(t, "mqtt", "clients", nil)
+			offline := false
+			for _, item := range res["clients"].([]any) {
+				m := item.(map[string]any)
+				if m["client_id"] == "smoke-v5-persist" && m["connected"] == false {
+					offline = true
+					break
+				}
+			}
+			if offline {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		pub := dialMQTT(t, addr, mqtt.Proto5)
+		pub.connect(&mqtt.ConnectPacket{ClientID: "smoke-persist-pub1", CleanStart: true})
+		pub.send(&mqtt.PublishPacket{Topic: "smoke/persist/before", Payload: []byte("pre-restart"), QoS: 1, PacketID: 1})
+		_ = pub.read(2 * time.Second) // PUBACK
+		pub.send(&mqtt.DisconnectPacket{})
+		pub.close()
+
+		// Restart service -> sessions.json must restore subscription & offline queue.
+		addr = env.restartService(t, "mqtt")
+
+		// Publish BEFORE client reconnects -> restored router subscription must queue it immediately.
+		pub2 := dialMQTT(t, addr, mqtt.Proto5)
+		defer pub2.close()
+		pub2.connect(&mqtt.ConnectPacket{ClientID: "smoke-persist-pub2", CleanStart: true})
+		pub2.send(&mqtt.PublishPacket{Topic: "smoke/persist/after", Payload: []byte("post-restart"), QoS: 1, PacketID: 1})
+		_ = pub2.read(2 * time.Second) // PUBACK
+
+		// Reconnect with ReceiveMaximum=1 -> verify SessionPresent=true and gated 1-by-1 delivery!
+		rm1 := uint16(1)
+		ps2 := dialMQTT(t, addr, mqtt.Proto5)
+		defer ps2.close()
+		if ack := ps2.connect(&mqtt.ConnectPacket{
+			ClientID:   "smoke-v5-persist",
+			CleanStart: false,
+			Props: &mqtt.Properties{
+				SessionExpiryInterval: &exp300,
+				ReceiveMaximum:        &rm1,
+			},
+		}); !ack.SessionPresent {
+			t.Fatalf("expected SessionPresent=true after restart")
+		}
+		first := ps2.read(2 * time.Second).(*mqtt.PublishPacket)
+		if first.Topic != "smoke/persist/before" || string(first.Payload) != "pre-restart" {
+			t.Fatalf("unexpected first restored message: %+v", first)
+		}
+		if pkt, err := ps2.readOptional(150 * time.Millisecond); err == nil {
+			t.Fatalf("ReceiveMaximum=1 violated during session replay: %+v", pkt)
+		}
+		ps2.send(&mqtt.AckPacket{Kind: mqtt.PacketPubAck, PacketID: first.PacketID})
+
+		second := ps2.read(2 * time.Second).(*mqtt.PublishPacket)
+		if second.Topic != "smoke/persist/after" || string(second.Payload) != "post-restart" {
+			t.Fatalf("unexpected second restored message: %+v", second)
+		}
+		ps2.send(&mqtt.AckPacket{Kind: mqtt.PacketPubAck, PacketID: second.PacketID})
+
+		// 2. MQTT 5.0 WillDelayInterval: fires after delay on abrupt disconnect.
+		watcher := dialMQTT(t, addr, mqtt.Proto5)
+		defer watcher.close()
+		watcher.connect(&mqtt.ConnectPacket{ClientID: "smoke-wd-watch", CleanStart: true})
+		watcher.subscribe(1, mqtt.SubOption{Filter: "smoke/wdelay/#", QoS: 1})
+
+		willDelay := uint32(1)
+		wd := dialMQTT(t, addr, mqtt.Proto5)
+		wd.connect(&mqtt.ConnectPacket{
+			ClientID:    "smoke-wd-cli",
+			CleanStart:  false,
+			Props:       &mqtt.Properties{SessionExpiryInterval: &exp300},
+			WillFlag:    true,
+			WillQoS:     1,
+			WillTopic:   "smoke/wdelay/gone",
+			WillPayload: []byte("delayed-lwt"),
+			WillProps:   &mqtt.Properties{WillDelayInterval: &willDelay},
+		})
+		wd.close()
+
+		if pkt, err := watcher.readOptional(300 * time.Millisecond); err == nil {
+			t.Fatalf("WillDelayInterval=1s fired too early: %+v", pkt)
+		}
+		lwt := watcher.read(2 * time.Second).(*mqtt.PublishPacket)
+		if lwt.Topic != "smoke/wdelay/gone" || string(lwt.Payload) != "delayed-lwt" {
+			t.Fatalf("unexpected delayed LWT: %+v", lwt)
+		}
+		watcher.send(&mqtt.AckPacket{Kind: mqtt.PacketPubAck, PacketID: lwt.PacketID})
 	})
 }

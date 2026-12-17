@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1145,6 +1147,664 @@ func TestInspectBinaryPublishAndConcurrentInspectStopRace(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	_ = svc.Stop(ctx)
 	<-done
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out after %v waiting for %s", timeout, desc)
+}
+
+func TestPersistentSessionsSurviveBrokerRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	svc1, addr1 := startTestBroker(t, dataDir, map[string]any{"persist_sessions": true})
+
+	// 1. Clean session client (must NOT be persisted across restart).
+	cleanCli := dialMQTT(t, addr1, Proto311)
+	cleanCli.connect(&ConnectPacket{ClientID: "clean-ephemeral", CleanStart: true})
+	cleanCli.subscribe(1, SubOption{Filter: "ephemeral/#", QoS: 1})
+	cleanCli.send(&DisconnectPacket{})
+	cleanCli.close()
+
+	// 2. MQTT v3.1.1 persistent client with unacknowledged inflight QoS 1 + offline queued QoS 1.
+	v3 := dialMQTT(t, addr1, Proto311)
+	if ack := v3.connect(&ConnectPacket{ClientID: "persist-v3", CleanStart: false}); ack.SessionPresent {
+		t.Fatalf("expected SessionPresent=false on first v3 connect")
+	}
+	v3.subscribe(1, SubOption{Filter: "v3/orders/+", QoS: 1})
+
+	// 3. MQTT v5.0 persistent client with full v5 SubOption (SubID, NoLocal, RetainAsPublished, RetainHandling).
+	exp300 := uint32(300)
+	subID := uint32(77)
+	v5 := dialMQTT(t, addr1, Proto5)
+	if ack := v5.connect(&ConnectPacket{
+		ClientID:   "persist-v5",
+		CleanStart: false,
+		Props:      &Properties{SessionExpiryInterval: &exp300},
+	}); ack.SessionPresent {
+		t.Fatalf("expected SessionPresent=false on first v5 connect")
+	}
+	v5.send(&SubscribePacket{
+		PacketID: 1,
+		Props:    &Properties{SubscriptionIdentifier: &subID},
+		Subscriptions: []SubOption{{
+			Filter:            "v5/events/+",
+			QoS:               2,
+			NoLocal:           true,
+			RetainAsPublished: true,
+			RetainHandling:    1,
+		}},
+	})
+	_ = v5.mustRead(2 * time.Second).(*SubAckPacket)
+
+	// Send one QoS 1 message to v3 while online and let v3 disconnect WITHOUT sending PUBACK (inflight out!).
+	pub := dialMQTT(t, addr1, Proto5)
+	pub.connect(&ConnectPacket{ClientID: "restart-pub", CleanStart: true})
+	pub.send(&PublishPacket{Topic: "v3/orders/inflight", Payload: []byte("unacked-1"), QoS: 1, PacketID: 1})
+	_ = pub.mustRead(2 * time.Second) // PUBACK
+	inflightMsg := v3.mustRead(2 * time.Second).(*PublishPacket)
+	if string(inflightMsg.Payload) != "unacked-1" || inflightMsg.Dup {
+		t.Fatalf("unexpected initial inflight msg: %+v", inflightMsg)
+	}
+	// Disconnect v3 and v5 gracefully (v3 still has unacked-1 in InflightOut).
+	v3.send(&DisconnectPacket{})
+	v3.close()
+	v5.send(&DisconnectPacket{})
+	v5.close()
+
+	waitUntil(t, 2*time.Second, "v3 and v5 offline", func() bool {
+		return !svc1.broker.isClientOnline("persist-v3") && !svc1.broker.isClientOnline("persist-v5")
+	})
+
+	// Publish offline messages while both persistent clients are away (including MQTT 5.0 properties & expiry).
+	msgExp := uint32(180)
+	pub.send(&PublishPacket{Topic: "v3/orders/offline", Payload: []byte("queued-before-restart"), QoS: 1, PacketID: 2})
+	_ = pub.mustRead(2 * time.Second)
+	pub.send(&PublishPacket{
+		Topic:    "v5/events/order",
+		Payload:  []byte(`{"id":42}`),
+		QoS:      2,
+		Retain:   true,
+		PacketID: 3,
+		Props: &Properties{
+			ContentType:           "application/json",
+			ResponseTopic:         "v5/resp",
+			CorrelationData:       []byte("corr-42"),
+			MessageExpiryInterval: &msgExp,
+			UserProperties:        []UserProperty{{Key: "trace", Value: "abc"}},
+		},
+	})
+	_ = pub.mustRead(2 * time.Second) // PUBREC
+	pub.send(&AckPacket{Kind: PacketPubRel, PacketID: 3})
+	_ = pub.mustRead(2 * time.Second) // PUBCOMP
+	pub.send(&DisconnectPacket{})
+	pub.close()
+
+	// Stop broker 1 -> flushes sessions.json cleanly.
+	if err := svc1.Stop(context.Background()); err != nil {
+		t.Fatalf("stop svc1: %v", err)
+	}
+	sessionsFile := filepath.Join(dataDir, "sessions.json")
+	if _, err := os.Stat(sessionsFile); err != nil {
+		t.Fatalf("expected sessions.json to exist after stop: %v", err)
+	}
+
+	// Start broker 2 on the same DataDir.
+	svc2, addr2 := startTestBroker(t, dataDir, map[string]any{"persist_sessions": true})
+
+	// Subscriptions must ALREADY be registered in TopicRouter BEFORE clients reconnect!
+	if got := svc2.broker.router.SubscriberCount("v3/orders/live"); got != 1 {
+		t.Fatalf("expected restored v3 subscription in router before reconnect, got %d", got)
+	}
+	if got := svc2.broker.router.SubscriberCount("v5/events/live"); got != 1 {
+		t.Fatalf("expected restored v5 subscription in router before reconnect, got %d", got)
+	}
+	if got := svc2.broker.router.SubscriberCount("ephemeral/x"); got != 0 {
+		t.Fatalf("clean session must not survive restart, got %d subscribers", got)
+	}
+
+	// Publish a message AFTER restart and BEFORE clients reconnect -> must be queued immediately!
+	pub2 := dialMQTT(t, addr2, Proto5)
+	defer pub2.close()
+	pub2.connect(&ConnectPacket{ClientID: "restart-pub-2", CleanStart: true})
+	pub2.send(&PublishPacket{Topic: "v3/orders/after", Payload: []byte("queued-after-restart"), QoS: 1, PacketID: 1})
+	_ = pub2.mustRead(2 * time.Second)
+	pub2.send(&PublishPacket{Topic: "v5/events/after", Payload: []byte("post-restart-v5"), QoS: 1, PacketID: 2})
+	_ = pub2.mustRead(2 * time.Second)
+
+	// Reconnect v3 persistent client -> receives SessionPresent=true + inflight (DUP=true) + both offline msgs.
+	v3Re := dialMQTT(t, addr2, Proto311)
+	defer v3Re.close()
+	if ack := v3Re.connect(&ConnectPacket{ClientID: "persist-v3", CleanStart: false}); !ack.SessionPresent {
+		t.Fatalf("expected v3 SessionPresent=true after broker restart")
+	}
+	m1 := v3Re.mustRead(2 * time.Second).(*PublishPacket)
+	if m1.Topic != "v3/orders/inflight" || string(m1.Payload) != "unacked-1" || !m1.Dup || m1.PacketID != inflightMsg.PacketID {
+		t.Fatalf("expected redelivered inflight msg with DUP=true and same pid=%d, got %+v", inflightMsg.PacketID, m1)
+	}
+	v3Re.send(&AckPacket{Kind: PacketPubAck, PacketID: m1.PacketID})
+
+	m2 := v3Re.mustRead(2 * time.Second).(*PublishPacket)
+	if m2.Topic != "v3/orders/offline" || string(m2.Payload) != "queued-before-restart" {
+		t.Fatalf("expected pre-restart queued msg, got %+v", m2)
+	}
+	v3Re.send(&AckPacket{Kind: PacketPubAck, PacketID: m2.PacketID})
+
+	m3 := v3Re.mustRead(2 * time.Second).(*PublishPacket)
+	if m3.Topic != "v3/orders/after" || string(m3.Payload) != "queued-after-restart" {
+		t.Fatalf("expected post-restart pre-reconnect queued msg, got %+v", m3)
+	}
+	v3Re.send(&AckPacket{Kind: PacketPubAck, PacketID: m3.PacketID})
+
+	// Reconnect v5 persistent client -> verify SessionPresent=true, v5 properties, RetainAsPublished, and restored SubID.
+	v5Re := dialMQTT(t, addr2, Proto5)
+	defer v5Re.close()
+	if ack := v5Re.connect(&ConnectPacket{
+		ClientID:   "persist-v5",
+		CleanStart: false,
+		Props:      &Properties{SessionExpiryInterval: &exp300},
+	}); !ack.SessionPresent {
+		t.Fatalf("expected v5 SessionPresent=true after broker restart")
+	}
+	v5m1 := v5Re.mustRead(2 * time.Second).(*PublishPacket)
+	if v5m1.Topic != "v5/events/order" || string(v5m1.Payload) != `{"id":42}` || v5m1.QoS != 2 || !v5m1.Retain {
+		t.Fatalf("unexpected v5 pre-restart queued msg: %+v", v5m1)
+	}
+	if v5m1.Props == nil || v5m1.Props.ContentType != "application/json" || v5m1.Props.ResponseTopic != "v5/resp" ||
+		string(v5m1.Props.CorrelationData) != "corr-42" || v5m1.Props.SubscriptionIdentifier == nil || *v5m1.Props.SubscriptionIdentifier != 77 ||
+		v5m1.Props.MessageExpiryInterval == nil || *v5m1.Props.MessageExpiryInterval == 0 ||
+		len(v5m1.Props.UserProperties) != 1 || v5m1.Props.UserProperties[0].Value != "abc" {
+		t.Fatalf("v5 properties lost across restart: %+v", v5m1.Props)
+	}
+
+	v5m2 := v5Re.mustRead(2 * time.Second).(*PublishPacket)
+	if v5m2.Topic != "v5/events/after" || string(v5m2.Payload) != "post-restart-v5" ||
+		v5m2.Props == nil || v5m2.Props.SubscriptionIdentifier == nil || *v5m2.Props.SubscriptionIdentifier != 77 {
+		t.Fatalf("unexpected v5 post-restart queued msg (SubID should survive restart): %+v", v5m2)
+	}
+
+	v5Re.send(&AckPacket{Kind: PacketPubRec, PacketID: v5m1.PacketID})
+	rel := v5Re.mustRead(2 * time.Second).(*AckPacket)
+	if rel.Kind != PacketPubRel || rel.PacketID != v5m1.PacketID {
+		t.Fatalf("expected PUBREL %d, got %+v", v5m1.PacketID, rel)
+	}
+	v5Re.send(&AckPacket{Kind: PacketPubComp, PacketID: v5m1.PacketID})
+	v5Re.send(&AckPacket{Kind: PacketPubAck, PacketID: v5m2.PacketID})
+
+	// Verify restored NoLocal option prevents self-echo on persist-v5.
+	v5Re.send(&PublishPacket{Topic: "v5/events/self", Payload: []byte("ignore-me"), QoS: 0})
+	if pkt, err := v5Re.read(120 * time.Millisecond); err == nil {
+		t.Fatalf("NoLocal should survive restart and suppress self-echo, got %+v", pkt)
+	}
+}
+
+func TestPersistSessionsDisabledOption(t *testing.T) {
+	dataDir := t.TempDir()
+	svc1, addr1 := startTestBroker(t, dataDir, map[string]any{"persist_sessions": false})
+
+	c1 := dialMQTT(t, addr1, Proto311)
+	c1.connect(&ConnectPacket{ClientID: "no-persist", CleanStart: false})
+	c1.subscribe(1, SubOption{Filter: "np/#", QoS: 1})
+	c1.send(&DisconnectPacket{})
+	c1.close()
+
+	if err := svc1.Stop(context.Background()); err != nil {
+		t.Fatalf("stop svc1: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "sessions.json")); !os.IsNotExist(err) {
+		t.Fatalf("sessions.json must not be created when persist_sessions=false, stat err=%v", err)
+	}
+
+	_, addr2 := startTestBroker(t, dataDir, map[string]any{"persist_sessions": false})
+	c2 := dialMQTT(t, addr2, Proto311)
+	defer c2.close()
+	if ack := c2.connect(&ConnectPacket{ClientID: "no-persist", CleanStart: false}); ack.SessionPresent {
+		t.Fatalf("expected SessionPresent=false when persist_sessions=false")
+	}
+}
+
+func TestV5WillDelayIntervalFireCancelAndZeroExpiry(t *testing.T) {
+	svc, addr := startTestBroker(t, "", nil)
+
+	watcher := dialMQTT(t, addr, Proto5)
+	defer watcher.close()
+	watcher.connect(&ConnectPacket{ClientID: "will-delay-watcher", CleanStart: true})
+	watcher.subscribe(1, SubOption{Filter: "wdelay/#", QoS: 1})
+
+	// 1. Delayed Will fires after WillDelayInterval=1s (not immediately).
+	t.Run("fires_after_delay", func(t *testing.T) {
+		sessExp := uint32(60)
+		willDelay := uint32(1)
+		c := dialMQTT(t, addr, Proto5)
+		c.connect(&ConnectPacket{
+			ClientID:    "wdelay-fire",
+			CleanStart:  false,
+			Props:       &Properties{SessionExpiryInterval: &sessExp},
+			WillFlag:    true,
+			WillQoS:     1,
+			WillTopic:   "wdelay/fire",
+			WillPayload: []byte("delayed-bye"),
+			WillProps:   &Properties{WillDelayInterval: &willDelay, ContentType: "text/plain"},
+		})
+		start := time.Now()
+		c.close() // abrupt disconnect
+
+		// Must NOT fire immediately.
+		if pkt, err := watcher.read(350 * time.Millisecond); err == nil {
+			t.Fatalf("delayed Will fired too early (%v): %+v", time.Since(start), pkt)
+		}
+		// Must fire around 1s.
+		lwt := watcher.mustRead(2 * time.Second).(*PublishPacket)
+		elapsed := time.Since(start)
+		if lwt.Topic != "wdelay/fire" || string(lwt.Payload) != "delayed-bye" {
+			t.Fatalf("unexpected delayed LWT: %+v", lwt)
+		}
+		if elapsed < 800*time.Millisecond {
+			t.Fatalf("delayed LWT fired too early: %v", elapsed)
+		}
+		if lwt.Props == nil || lwt.Props.ContentType != "text/plain" || lwt.Props.WillDelayInterval != nil {
+			t.Fatalf("WillDelayInterval must be stripped and ContentType preserved, got %+v", lwt.Props)
+		}
+		watcher.send(&AckPacket{Kind: PacketPubAck, PacketID: lwt.PacketID})
+	})
+
+	// 2. Delay is capped at min(WillDelayInterval, SessionExpiryInterval).
+	t.Run("capped_by_session_expiry", func(t *testing.T) {
+		sessExp := uint32(1)
+		willDelay := uint32(10)
+		c := dialMQTT(t, addr, Proto5)
+		c.connect(&ConnectPacket{
+			ClientID:    "wdelay-capped",
+			CleanStart:  false,
+			Props:       &Properties{SessionExpiryInterval: &sessExp},
+			WillFlag:    true,
+			WillQoS:     1,
+			WillTopic:   "wdelay/capped",
+			WillPayload: []byte("capped-bye"),
+			WillProps:   &Properties{WillDelayInterval: &willDelay},
+		})
+		start := time.Now()
+		c.close()
+
+		lwt := watcher.mustRead(2500 * time.Millisecond).(*PublishPacket)
+		elapsed := time.Since(start)
+		if lwt.Topic != "wdelay/capped" || string(lwt.Payload) != "capped-bye" {
+			t.Fatalf("unexpected capped LWT: %+v", lwt)
+		}
+		if elapsed > 2300*time.Millisecond {
+			t.Fatalf("LWT was not capped by SessionExpiryInterval=1s, elapsed=%v", elapsed)
+		}
+		watcher.send(&AckPacket{Kind: PacketPubAck, PacketID: lwt.PacketID})
+	})
+
+	// 3. SessionExpiryInterval == 0 publishes Will immediately per MQTT 5.0 §3.1.3.2.2.
+	t.Run("zero_session_expiry_publishes_immediately", func(t *testing.T) {
+		willDelay := uint32(10)
+		c := dialMQTT(t, addr, Proto5)
+		c.connect(&ConnectPacket{
+			ClientID:    "wdelay-zero-exp",
+			CleanStart:  true,
+			WillFlag:    true,
+			WillQoS:     1,
+			WillTopic:   "wdelay/immediate",
+			WillPayload: []byte("now"),
+			WillProps:   &Properties{WillDelayInterval: &willDelay},
+		})
+		start := time.Now()
+		c.close()
+
+		lwt := watcher.mustRead(500 * time.Millisecond).(*PublishPacket)
+		if lwt.Topic != "wdelay/immediate" || string(lwt.Payload) != "now" || time.Since(start) > 400*time.Millisecond {
+			t.Fatalf("expected immediate LWT when SessionExpiryInterval=0, got %+v in %v", lwt, time.Since(start))
+		}
+		watcher.send(&AckPacket{Kind: PacketPubAck, PacketID: lwt.PacketID})
+	})
+
+	// 4. Reconnecting before WillDelayInterval expires cancels the pending Will timer without publishing.
+	t.Run("cancelled_on_reconnect", func(t *testing.T) {
+		sessExp := uint32(60)
+		willDelay := uint32(1)
+		c1 := dialMQTT(t, addr, Proto5)
+		c1.connect(&ConnectPacket{
+			ClientID:    "wdelay-cancel",
+			CleanStart:  false,
+			Props:       &Properties{SessionExpiryInterval: &sessExp},
+			WillFlag:    true,
+			WillQoS:     1,
+			WillTopic:   "wdelay/cancel",
+			WillPayload: []byte("must-not-fire"),
+			WillProps:   &Properties{WillDelayInterval: &willDelay},
+		})
+		c1.close()
+
+		waitUntil(t, 1*time.Second, "pending will scheduled", func() bool {
+			svc.broker.willMu.Lock()
+			_, ok := svc.broker.pendingWills["wdelay-cancel"]
+			svc.broker.willMu.Unlock()
+			return ok
+		})
+
+		// Reconnect before the 1s timer fires.
+		c2 := dialMQTT(t, addr, Proto5)
+		defer c2.close()
+		if ack := c2.connect(&ConnectPacket{
+			ClientID:   "wdelay-cancel",
+			CleanStart: false,
+			Props:      &Properties{SessionExpiryInterval: &sessExp},
+		}); !ack.SessionPresent {
+			t.Fatalf("expected SessionPresent=true on reconnect")
+		}
+
+		// Wait past the original 1s WillDelayInterval and confirm LWT never fired.
+		if pkt, err := watcher.read(1250 * time.Millisecond); err == nil {
+			t.Fatalf("canceled delayed Will must not publish, got %+v", pkt)
+		}
+		c2.send(&DisconnectPacket{})
+	})
+
+	// 5. Pending Will timers are cleaned up on CloseAll() / Stop().
+	t.Run("cleanup_on_stop", func(t *testing.T) {
+		svcStop, addrStop := startTestBroker(t, "", nil)
+		sessExp := uint32(120)
+		willDelay := uint32(60)
+		c := dialMQTT(t, addrStop, Proto5)
+		c.connect(&ConnectPacket{
+			ClientID:    "wdelay-stop",
+			CleanStart:  false,
+			Props:       &Properties{SessionExpiryInterval: &sessExp},
+			WillFlag:    true,
+			WillQoS:     1,
+			WillTopic:   "wdelay/stop",
+			WillPayload: []byte("never"),
+			WillProps:   &Properties{WillDelayInterval: &willDelay},
+		})
+		c.close()
+
+		waitUntil(t, 1*time.Second, "pending will scheduled for stop test", func() bool {
+			svcStop.broker.willMu.Lock()
+			_, ok := svcStop.broker.pendingWills["wdelay-stop"]
+			svcStop.broker.willMu.Unlock()
+			return ok
+		})
+
+		if err := svcStop.Stop(context.Background()); err != nil {
+			t.Fatalf("stop broker: %v", err)
+		}
+		svcStop.broker.willMu.Lock()
+		remaining := len(svcStop.broker.pendingWills)
+		svcStop.broker.willMu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("expected all pending Will timers cleared on Stop, got %d", remaining)
+		}
+	})
+}
+
+func TestV5SessionExpiryIntervalReaper(t *testing.T) {
+	svc, addr := startTestBroker(t, "", nil)
+	svc.broker.SetReapInterval(50 * time.Millisecond)
+
+	// v5 client with 1s SessionExpiryInterval.
+	exp1 := uint32(1)
+	c5 := dialMQTT(t, addr, Proto5)
+	c5.connect(&ConnectPacket{
+		ClientID:   "reap-v5",
+		CleanStart: false,
+		Props:      &Properties{SessionExpiryInterval: &exp1},
+	})
+	c5.subscribe(1, SubOption{Filter: "reap/v5", QoS: 1})
+	c5.send(&DisconnectPacket{})
+	c5.close()
+
+	// v3.1.1 persistent client (infinite expiry) must NOT be reaped.
+	c3 := dialMQTT(t, addr, Proto311)
+	c3.connect(&ConnectPacket{ClientID: "keep-v3", CleanStart: false})
+	c3.subscribe(1, SubOption{Filter: "reap/v3", QoS: 1})
+	c3.send(&DisconnectPacket{})
+	c3.close()
+
+	waitUntil(t, 1*time.Second, "reap-v5 offline", func() bool {
+		return !svc.broker.isClientOnline("reap-v5") && !svc.broker.isClientOnline("keep-v3")
+	})
+
+	if got := svc.broker.router.SubscriberCount("reap/v5"); got != 1 {
+		t.Fatalf("expected reap-v5 subscription active before expiry, got %d", got)
+	}
+
+	// Wait for background reaper to expire reap-v5 after 1s.
+	waitUntil(t, 2500*time.Millisecond, "reap-v5 expired and removed by background reaper", func() bool {
+		svc.broker.sessionsMu.RLock()
+		_, exists := svc.broker.sessions["reap-v5"]
+		svc.broker.sessionsMu.RUnlock()
+		return !exists && svc.broker.router.SubscriberCount("reap/v5") == 0
+	})
+
+	// keep-v3 must still be present.
+	if got := svc.broker.router.SubscriberCount("reap/v3"); got != 1 {
+		t.Fatalf("infinite v3 persistent session must not be reaped, got %d", got)
+	}
+
+	// Reconnecting reap-v5 after expiry must report SessionPresent=false.
+	c5Re := dialMQTT(t, addr, Proto5)
+	defer c5Re.close()
+	if ack := c5Re.connect(&ConnectPacket{
+		ClientID:   "reap-v5",
+		CleanStart: false,
+		Props:      &Properties{SessionExpiryInterval: &exp1},
+	}); ack.SessionPresent {
+		t.Fatalf("expected SessionPresent=false after session expiry")
+	}
+}
+
+func TestInConnectionQoS1AndQoS2Retry(t *testing.T) {
+	svc, addr := startTestBroker(t, "", nil)
+	svc.broker.SetRetryInterval(80 * time.Millisecond)
+
+	sub := dialMQTT(t, addr, Proto5)
+	defer sub.close()
+	sub.connect(&ConnectPacket{ClientID: "retry-sub", CleanStart: true})
+	sub.subscribe(1, SubOption{Filter: "retry/#", QoS: 2})
+
+	pub := dialMQTT(t, addr, Proto5)
+	defer pub.close()
+	pub.connect(&ConnectPacket{ClientID: "retry-pub", CleanStart: true})
+
+	// 1. QoS 1 retry with DUP=true until PUBACK arrives.
+	pub.send(&PublishPacket{Topic: "retry/qos1", Payload: []byte("r1"), QoS: 1, PacketID: 1})
+	_ = pub.mustRead(2 * time.Second) // PUBACK
+
+	first1 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if first1.QoS != 1 || first1.Dup || string(first1.Payload) != "r1" {
+		t.Fatalf("unexpected initial QoS 1 publish: %+v", first1)
+	}
+	// Do NOT ack -> expect retry with DUP=true and same PacketID.
+	dup1 := sub.mustRead(500 * time.Millisecond).(*PublishPacket)
+	if !dup1.Dup || dup1.PacketID != first1.PacketID || string(dup1.Payload) != "r1" {
+		t.Fatalf("expected QoS 1 retry with DUP=true and pid=%d, got %+v", first1.PacketID, dup1)
+	}
+	sub.send(&AckPacket{Kind: PacketPubAck, PacketID: first1.PacketID})
+	// Drain any in-flight retry that crossed on the wire before PUBACK was processed, then verify silence.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		pkt, err := sub.read(160 * time.Millisecond)
+		if err != nil {
+			break
+		}
+		if p, ok := pkt.(*PublishPacket); !ok || p.PacketID != first1.PacketID {
+			t.Fatalf("unexpected packet after QoS 1 PUBACK: %+v", pkt)
+		}
+	}
+	if pkt, err := sub.read(180 * time.Millisecond); err == nil {
+		t.Fatalf("retries continued after PUBACK: %+v", pkt)
+	}
+
+	// 2. QoS 2 retry: PUBLISH(DUP=true) before PUBREC, then PUBREL before PUBCOMP.
+	pub.send(&PublishPacket{Topic: "retry/qos2", Payload: []byte("r2"), QoS: 2, PacketID: 2})
+	_ = pub.mustRead(2 * time.Second) // PUBREC
+	pub.send(&AckPacket{Kind: PacketPubRel, PacketID: 2})
+	_ = pub.mustRead(2 * time.Second) // PUBCOMP
+
+	first2 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if first2.QoS != 2 || first2.Dup || string(first2.Payload) != "r2" {
+		t.Fatalf("unexpected initial QoS 2 publish: %+v", first2)
+	}
+	dup2 := sub.mustRead(500 * time.Millisecond).(*PublishPacket)
+	if !dup2.Dup || dup2.PacketID != first2.PacketID {
+		t.Fatalf("expected QoS 2 PUBLISH retry with DUP=true pid=%d, got %+v", first2.PacketID, dup2)
+	}
+
+	// Send PUBREC -> receive PUBREL, withhold PUBCOMP -> expect retried PUBREL.
+	sub.send(&AckPacket{Kind: PacketPubRec, PacketID: first2.PacketID})
+	var rel1 *AckPacket
+	for {
+		pkt := sub.mustRead(500 * time.Millisecond)
+		if ack, ok := pkt.(*AckPacket); ok && ack.Kind == PacketPubRel {
+			rel1 = ack
+			break
+		}
+	}
+	if rel1.PacketID != first2.PacketID {
+		t.Fatalf("expected PUBREL pid=%d, got %+v", first2.PacketID, rel1)
+	}
+	relDup := sub.mustRead(500 * time.Millisecond).(*AckPacket)
+	if relDup.Kind != PacketPubRel || relDup.PacketID != first2.PacketID {
+		t.Fatalf("expected retried PUBREL pid=%d, got %+v", first2.PacketID, relDup)
+	}
+	sub.send(&AckPacket{Kind: PacketPubComp, PacketID: first2.PacketID})
+
+	waitUntil(t, 1*time.Second, "retry-sub InflightOut cleared", func() bool {
+		svc.broker.sessionsMu.RLock()
+		sess := svc.broker.sessions["retry-sub"]
+		svc.broker.sessionsMu.RUnlock()
+		sess.mu.Lock()
+		n := len(sess.InflightOut)
+		sess.mu.Unlock()
+		return n == 0
+	})
+}
+
+func TestV5ReceiveMaximumFlowControl(t *testing.T) {
+	svc, addr := startTestBroker(t, "", nil)
+
+	// 1. ReceiveMaximum == 0 is a Protocol Error per MQTT 5.0 §3.1.2.11.3.
+	zeroRM := uint16(0)
+	bad := dialMQTT(t, addr, Proto5)
+	ackBad := bad.connect(&ConnectPacket{
+		ClientID:   "rm-zero",
+		CleanStart: true,
+		Props:      &Properties{ReceiveMaximum: &zeroRM},
+	})
+	bad.close()
+	if ackBad.ReasonCode != ReasonProtocolError {
+		t.Fatalf("expected ReasonProtocolError (0x82) for ReceiveMaximum=0, got 0x%02x", ackBad.ReasonCode)
+	}
+
+	// 2. ReceiveMaximum = 2 caps concurrent in-flight QoS 1/2 deliveries and drains FIFO on PUBACK/PUBCOMP.
+	rm2 := uint16(2)
+	sub := dialMQTT(t, addr, Proto5)
+	defer sub.close()
+	ack := sub.connect(&ConnectPacket{
+		ClientID:   "rm-sub",
+		CleanStart: true,
+		Props:      &Properties{ReceiveMaximum: &rm2},
+	})
+	if ack.ReasonCode != ReasonSuccess {
+		t.Fatalf("connect failed: 0x%02x", ack.ReasonCode)
+	}
+	sub.subscribe(1, SubOption{Filter: "flow/#", QoS: 2})
+
+	pub := dialMQTT(t, addr, Proto5)
+	defer pub.close()
+	pub.connect(&ConnectPacket{ClientID: "rm-pub", CleanStart: true})
+
+	// Publish 4 QoS 1 messages + 1 QoS 2 message = 5 total.
+	for i := 0; i < 4; i++ {
+		pub.send(&PublishPacket{
+			Topic:    "flow/item",
+			Payload:  []byte(fmt.Sprintf("m-%d", i)),
+			QoS:      1,
+			PacketID: uint16(i + 1),
+		})
+		_ = pub.mustRead(2 * time.Second) // PUBACK
+	}
+	pub.send(&PublishPacket{Topic: "flow/item", Payload: []byte("m-4"), QoS: 2, PacketID: 5})
+	_ = pub.mustRead(2 * time.Second) // PUBREC
+	pub.send(&AckPacket{Kind: PacketPubRel, PacketID: 5})
+	_ = pub.mustRead(2 * time.Second) // PUBCOMP
+
+	// Only first 2 messages must arrive immediately.
+	m0 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	m1 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if string(m0.Payload) != "m-0" || string(m1.Payload) != "m-1" {
+		t.Fatalf("expected m-0 and m-1 first, got %q and %q", m0.Payload, m1.Payload)
+	}
+	// 3rd message MUST be held back while 2 are inflight.
+	if pkt, err := sub.read(150 * time.Millisecond); err == nil {
+		t.Fatalf("ReceiveMaximum=2 violated; received 3rd packet while 2 unacked: %+v", pkt)
+	}
+
+	// QoS 0 messages MUST bypass ReceiveMaximum and deliver immediately even while window is full.
+	pub.send(&PublishPacket{Topic: "flow/qos0", Payload: []byte("bypass"), QoS: 0})
+	q0 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if q0.QoS != 0 || string(q0.Payload) != "bypass" {
+		t.Fatalf("expected QoS 0 bypass message, got %+v", q0)
+	}
+
+	// Verify broker session has 2 inflight and 3 queued.
+	svc.broker.sessionsMu.RLock()
+	sess := svc.broker.sessions["rm-sub"]
+	svc.broker.sessionsMu.RUnlock()
+	sess.mu.Lock()
+	inflightLen, queuedLen := len(sess.InflightOut), len(sess.OfflineQueue)
+	sess.mu.Unlock()
+	if inflightLen != 2 || queuedLen != 3 {
+		t.Fatalf("expected inflight=2 queued=3, got inflight=%d queued=%d", inflightLen, queuedLen)
+	}
+
+	// Ack m-0 -> m-2 drains immediately.
+	sub.send(&AckPacket{Kind: PacketPubAck, PacketID: m0.PacketID})
+	m2 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if string(m2.Payload) != "m-2" {
+		t.Fatalf("expected m-2 after acking m-0, got %q", m2.Payload)
+	}
+	if pkt, err := sub.read(100 * time.Millisecond); err == nil {
+		t.Fatalf("ReceiveMaximum=2 violated after 1 ack: %+v", pkt)
+	}
+
+	// Ack m-1 -> m-3 drains immediately.
+	sub.send(&AckPacket{Kind: PacketPubAck, PacketID: m1.PacketID})
+	m3 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if string(m3.Payload) != "m-3" {
+		t.Fatalf("expected m-3 after acking m-1, got %q", m3.Payload)
+	}
+
+	// Ack m-2 -> QoS 2 m-4 drains immediately.
+	sub.send(&AckPacket{Kind: PacketPubAck, PacketID: m2.PacketID})
+	m4 := sub.mustRead(2 * time.Second).(*PublishPacket)
+	if string(m4.Payload) != "m-4" || m4.QoS != 2 {
+		t.Fatalf("expected QoS 2 m-4 after acking m-2, got %+v", m4)
+	}
+
+	// Complete remaining acks (m-3 PUBACK, m-4 PUBREC/PUBREL/PUBCOMP).
+	sub.send(&AckPacket{Kind: PacketPubAck, PacketID: m3.PacketID})
+	sub.send(&AckPacket{Kind: PacketPubRec, PacketID: m4.PacketID})
+	rel := sub.mustRead(2 * time.Second).(*AckPacket)
+	if rel.Kind != PacketPubRel || rel.PacketID != m4.PacketID {
+		t.Fatalf("expected PUBREL for m-4, got %+v", rel)
+	}
+	sub.send(&AckPacket{Kind: PacketPubComp, PacketID: m4.PacketID})
+
+	waitUntil(t, 1*time.Second, "rm-sub inflight and queue drained", func() bool {
+		sess.mu.Lock()
+		done := len(sess.InflightOut) == 0 && len(sess.OfflineQueue) == 0
+		sess.mu.Unlock()
+		return done
+	})
 }
 
 // ---- 4. Benchmarks ----
