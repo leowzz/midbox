@@ -122,16 +122,19 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 
+	srv := newSMTPServer(store, s.username, s.password, s.maxSizeMB)
+	stopCh := make(chan struct{})
+
 	s.store = store
-	s.server = newSMTPServer(store, s.username, s.password, s.maxSizeMB)
+	s.server = srv
 	s.listener = ln
 	s.startedAt = time.Now()
-	s.stopCh = make(chan struct{})
+	s.stopCh = stopCh
 	s.running.Store(true)
 
 	s.wg.Add(2)
-	go s.acceptLoop()
-	go s.opsMeterLoop()
+	go s.acceptLoop(ln, srv)
+	go s.opsMeterLoop(srv, stopCh)
 
 	return nil
 }
@@ -223,10 +226,10 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	}
 }
 
-func (s *Service) acceptLoop() {
+func (s *Service) acceptLoop(ln net.Listener, srv *smtpServer) {
 	defer s.wg.Done()
 	for {
-		conn, err := s.listener.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			if !s.running.Load() || errors.Is(err, net.ErrClosed) {
 				return
@@ -237,10 +240,15 @@ func (s *Service) acceptLoop() {
 			_ = tc.SetNoDelay(true)
 		}
 		s.connMu.Lock()
+		if !s.running.Load() {
+			s.connMu.Unlock()
+			_ = conn.Close()
+			return
+		}
 		s.active[conn] = struct{}{}
+		s.wg.Add(1)
 		s.connMu.Unlock()
 
-		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
 			defer func() {
@@ -249,27 +257,27 @@ func (s *Service) acceptLoop() {
 				s.connMu.Unlock()
 				_ = c.Close()
 			}()
-			s.server.handleConn(c)
+			srv.handleConn(c)
 		}(conn)
 	}
 }
 
-func (s *Service) opsMeterLoop() {
+func (s *Service) opsMeterLoop(srv *smtpServer, stopCh <-chan struct{}) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	prev := s.server.totalOps.Load()
+	prev := srv.totalOps.Load()
 	for {
 		select {
 		case <-ticker.C:
-			cur := s.server.totalOps.Load()
+			cur := srv.totalOps.Load()
 			diff := cur - prev
 			prev = cur
 			if diff < 0 {
 				diff = 0
 			}
 			s.opsPerSec.Store(uint64(diff * 100))
-		case <-s.stopCh:
+		case <-stopCh:
 			return
 		}
 	}

@@ -369,6 +369,112 @@ func TestProtocolMaxSize552(t *testing.T) {
 	}
 }
 
+func TestProtocolDataNoNewlineFloodAndUnterminatedEOF(t *testing.T) {
+	svc, addr := startTestService(t, map[string]any{
+		"max_size_mb": 1,
+	})
+
+	// 1. Mid-DATA EOF right after a bare "." without CRLF must abort, NOT store a truncated message.
+	c1 := dialRaw(t, addr)
+	c1.readResp()
+	c1.cmd("EHLO eof.local")
+	if code, _ := c1.cmd("MAIL FROM:<eof@midbox.local>"); code != 250 {
+		t.Fatalf("MAIL FROM failed: %d", code)
+	}
+	if code, _ := c1.cmd("RCPT TO:<dst@midbox.local>"); code != 250 {
+		t.Fatalf("RCPT TO failed: %d", code)
+	}
+	if code, _ := c1.cmd("DATA"); code != 354 {
+		t.Fatalf("DATA failed: %d", code)
+	}
+	if _, err := io.WriteString(c1.conn, "Subject: Truncated\r\n\r\nPartial body\r\n."); err != nil {
+		t.Fatalf("write partial DATA: %v", err)
+	}
+	c1.close()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if svc.Metrics().Connections == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	res, err := svc.Inspect(context.Background(), "messages", nil)
+	if err != nil {
+		t.Fatalf("inspect messages: %v", err)
+	}
+	if len(res.(map[string]any)["messages"].([]MessageSummary)) != 0 {
+		t.Fatalf("unterminated DATA ending with bare '.' on EOF must not be stored: %+v", res)
+	}
+
+	// 2. Single huge line with NO newline exceeding maxDrain (1MB + 8MB) must trigger 552 and close.
+	c2 := dialRaw(t, addr)
+	defer c2.close()
+	c2.readResp()
+	c2.cmd("EHLO flood.local")
+	if code, _ := c2.cmd("MAIL FROM:<flood@midbox.local>"); code != 250 {
+		t.Fatalf("MAIL FROM failed: %d", code)
+	}
+	if code, _ := c2.cmd("RCPT TO:<dst@midbox.local>"); code != 250 {
+		t.Fatalf("RCPT TO failed: %d", code)
+	}
+	if code, _ := c2.cmd("DATA"); code != 354 {
+		t.Fatalf("DATA failed: %d", code)
+	}
+	block := bytes.Repeat([]byte("X"), 64*1024)
+	for i := 0; i < 160; i++ {
+		_ = c2.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if _, werr := c2.conn.Write(block); werr != nil {
+			break
+		}
+	}
+	if code, _ := c2.readResp(); code != 552 {
+		t.Fatalf("expected 552 for oversized single line without newline, got %d", code)
+	}
+
+	res, _ = svc.Inspect(context.Background(), "messages", nil)
+	if len(res.(map[string]any)["messages"].([]MessageSummary)) != 0 {
+		t.Fatalf("flooded DATA must not be stored: %+v", res)
+	}
+}
+
+func TestStopWhileConnectionsActive(t *testing.T) {
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), core.StartOptions{
+		Project: "stop-race",
+		Host:    "127.0.0.1",
+		Port:    0,
+		DataDir: t.TempDir(),
+	}); err != nil {
+		t.Fatalf("start smtp: %v", err)
+	}
+	addr := svc.Addr()
+
+	conns := make([]net.Conn, 0, 8)
+	for i := 0; i < 8; i++ {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial %d: %v", i, err)
+		}
+		conns = append(conns, c)
+	}
+	defer func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}()
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := svc.Stop(stopCtx); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("Stop took too long with active connections: %v", time.Since(start))
+	}
+}
+
 func TestMIMEParsingAndOTPExtraction(t *testing.T) {
 	attContent := []byte("col1,col2\nfoo,bar\n")
 	raw := BuildEML(ComposeOptions{

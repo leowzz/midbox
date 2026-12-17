@@ -23,6 +23,8 @@ const (
 	connWriteTimeout = 30 * time.Second
 )
 
+var errDrainExceeded = errors.New("smtp data drain limit exceeded")
+
 type smtpServer struct {
 	store        *messageStore
 	username     string
@@ -453,47 +455,76 @@ func (s *smtpSession) handleData(arg string) bool {
 	var buf bytes.Buffer
 	var totalBytes int64
 	exceeded := false
-	// Cap how much oversized data we drain to protect memory if a client sends gigabytes.
+	// Cap how much oversized data we drain to protect memory if a client floods bytes.
 	maxDrain := s.srv.maxSizeBytes + 8*1024*1024
 
 	for {
 		_ = s.conn.SetReadDeadline(time.Now().Add(connReadTimeout))
-		line, err := readDataLine(s.br)
+		remainDrain := maxDrain - totalBytes
+		if remainDrain < 0 {
+			remainDrain = 0
+		}
+		var retainCap int64
+		if !exceeded {
+			// Allow +3 bytes slack for leading dot-stuffing and CRLF on the final allowed bytes.
+			retainCap = (s.srv.maxSizeBytes - totalBytes) + 3
+		}
+
+		line, rawLen, truncated, err := readDataLine(s.br, retainCap, remainDrain)
 		if err != nil {
+			s.resetTx()
+			if errors.Is(err, errDrainExceeded) {
+				s.srv.errorCount.Add(1)
+				_ = s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size")
+			}
 			return false
 		}
 
 		// Strip line ending to inspect dot-termination & RFC 5321 dot-unstuffing.
-		content := line
-		if bytes.HasSuffix(content, []byte("\r\n")) {
-			content = content[:len(content)-2]
-		} else if bytes.HasSuffix(content, []byte("\n")) {
-			content = content[:len(content)-1]
-		}
+		if !truncated {
+			content := line
+			if bytes.HasSuffix(content, []byte("\r\n")) {
+				content = content[:len(content)-2]
+			} else if bytes.HasSuffix(content, []byte("\n")) {
+				content = content[:len(content)-1]
+			}
 
-		if len(content) == 1 && content[0] == '.' {
-			break
-		}
+			if len(content) == 1 && content[0] == '.' {
+				break
+			}
 
-		// RFC 5321 Section 4.5.2 transparency: strip leading '.' from lines starting with '..'
-		if len(content) >= 2 && content[0] == '.' && content[1] == '.' {
-			content = content[1:]
-		}
+			// RFC 5321 Section 4.5.2 transparency: strip leading '.' from lines starting with '..'
+			if len(content) >= 2 && content[0] == '.' && content[1] == '.' {
+				content = content[1:]
+			}
 
-		lineSize := int64(len(content) + 2)
-		totalBytes += lineSize
-		if totalBytes > s.srv.maxSizeBytes {
-			exceeded = true
+			lineSize := int64(len(content) + 2)
+			totalBytes += lineSize
 			if totalBytes > maxDrain {
+				s.resetTx()
 				s.srv.errorCount.Add(1)
 				_ = s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size")
 				return false
 			}
-			continue
-		}
+			if exceeded || totalBytes > s.srv.maxSizeBytes {
+				exceeded = true
+				buf.Reset()
+				continue
+			}
 
-		buf.Write(content)
-		buf.WriteString("\r\n")
+			buf.Write(content)
+			buf.WriteString("\r\n")
+		} else {
+			exceeded = true
+			buf.Reset()
+			totalBytes += rawLen
+			if totalBytes > maxDrain {
+				s.resetTx()
+				s.srv.errorCount.Add(1)
+				_ = s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size")
+				return false
+			}
+		}
 	}
 
 	mailFrom := s.mailFrom
@@ -605,20 +636,45 @@ func readLine(br *bufio.Reader, maxLen int) ([]byte, bool, error) {
 	}
 }
 
-func readDataLine(br *bufio.Reader) ([]byte, error) {
-	var out []byte
+// readDataLine reads a single '\n'-terminated line during DATA while bounding memory.
+// - If total bytes read for this line exceed drainCap, it aborts with errDrainExceeded immediately.
+// - Once bytes exceed retainCap (minimum 4 bytes so ".\r\n" can always be detected), it stops
+//   retaining the line in memory and returns truncated=true.
+// - If EOF is reached before '\n', it returns io.ErrUnexpectedEOF so an unterminated DATA
+//   stream (e.g. abrupt disconnect right after a bare ".") is never treated as a valid terminator.
+func readDataLine(br *bufio.Reader, retainCap, drainCap int64) (line []byte, rawLen int64, truncated bool, err error) {
+	// Always retain at least 4 bytes so we can detect the ".\r\n" terminator even while draining.
+	const minRetain int64 = 4
+	if retainCap < minRetain {
+		retainCap = minRetain
+	}
+	if drainCap < 0 {
+		drainCap = 0
+	}
+
 	for {
-		frag, err := br.ReadSlice('\n')
-		out = append(out, frag...)
-		if err == nil {
-			return out, nil
+		frag, rerr := br.ReadSlice('\n')
+		rawLen += int64(len(frag))
+		if rawLen > drainCap {
+			return nil, rawLen, true, errDrainExceeded
 		}
-		if errors.Is(err, bufio.ErrBufferFull) {
+		if !truncated {
+			if int64(len(line))+int64(len(frag)) > retainCap {
+				truncated = true
+				line = nil
+			} else {
+				line = append(line, frag...)
+			}
+		}
+		if rerr == nil {
+			return line, rawLen, truncated, nil
+		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
 			continue
 		}
-		if errors.Is(err, io.EOF) && len(out) > 0 {
-			return out, nil
+		if errors.Is(rerr, io.EOF) {
+			return nil, rawLen, truncated, io.ErrUnexpectedEOF
 		}
-		return nil, err
+		return nil, rawLen, truncated, rerr
 	}
 }
