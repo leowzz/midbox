@@ -5,6 +5,20 @@ const state = {
   projects: [],
   selectedKey: null,
   redisDB: 0,
+  dataDir: "",
+  cliHistory: [],
+  cliHistIdx: -1,
+  paletteItems: [],
+  paletteIdx: 0,
+};
+
+const ICONS = {
+  db: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="8" cy="4" rx="5.5" ry="2.2"/><path d="M2.5 4v8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V4"/><path d="M2.5 8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2"/></svg>`,
+  copy: `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>`,
+  sliders: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.6" fill="currentColor"/><circle cx="10.5" cy="11.5" r="1.6" fill="currentColor"/></svg>`,
+  restart: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.8h-2.8"/></svg>`,
+  sun: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>`,
+  moon: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z"/></svg>`,
 };
 
 async function api(path, opts = {}) {
@@ -25,7 +39,16 @@ function toast(msg, isError = false) {
   el.classList.toggle("error", isError);
   el.classList.remove("hidden");
   clearTimeout(toast._timer);
-  toast._timer = setTimeout(() => el.classList.add("hidden"), 2800);
+  toast._timer = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label || `Copied ${text}`);
+  } catch {
+    toast(text);
+  }
 }
 
 function formatBytes(b) {
@@ -48,9 +71,27 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+// --- Theme (Porcelain Light default, optional Dark toggle) ---
+
+function applyTheme(theme) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  try { localStorage.setItem("midbox-theme", next); } catch {}
+  const ico = next === "dark" ? ICONS.sun : ICONS.moon;
+  document.getElementById("themeToggleBtn").innerHTML = ico;
+  document.getElementById("mobileThemeBtn").innerHTML = ico;
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") || "light";
+  applyTheme(cur === "light" ? "dark" : "light");
+}
+
+// --- View Switching ---
+
 function switchView(view) {
   state.view = view;
-  document.querySelectorAll(".nav-item").forEach((b) => {
+  document.querySelectorAll(".nav-item, .mobile-nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
   document.getElementById("viewOverview").classList.toggle("active", view === "overview");
@@ -61,6 +102,8 @@ function switchView(view) {
   if (view === "catalog") loadCatalog();
 }
 
+// --- Data Refresh ---
+
 async function refreshAll() {
   try {
     const [overview, projRes] = await Promise.all([
@@ -70,17 +113,18 @@ async function refreshAll() {
 
     state.project = projRes.active;
     state.projects = projRes.projects || [];
+    state.dataDir = overview.data_dir || "";
 
     document.getElementById("verLabel").textContent = `v${overview.version}`;
-    document.getElementById("dataDirText").textContent = overview.data_dir;
-    document.getElementById("dataDirText").title = overview.data_dir;
+    document.getElementById("dataDirText").textContent = state.dataDir;
+    document.getElementById("dataDirBtn").title = `Copy: ${state.dataDir}`;
     document.getElementById("kpiRunning").textContent = `${overview.running_count} / ${overview.total_services}`;
     document.getElementById("kpiOps").textContent = Math.round(overview.ops_per_sec).toLocaleString();
     document.getElementById("kpiConns").textContent = String(overview.connections);
     document.getElementById("kpiMem").textContent = `${overview.memory_mb.toFixed(1)} MB`;
     document.getElementById("activeProjectPill").textContent = state.project;
 
-    renderProjectSelect();
+    renderProjectSelects();
 
     const svcRes = await api(`/api/services?project=${encodeURIComponent(state.project)}`);
     state.services = svcRes.services || [];
@@ -92,20 +136,27 @@ async function refreshAll() {
   }
 }
 
-function renderProjectSelect() {
-  const sel = document.getElementById("projectSelect");
-  sel.innerHTML = state.projects
+function renderProjectSelects() {
+  const html = state.projects
     .map((p) => `<option value="${escapeHtml(p.name)}" ${p.name === state.project ? "selected" : ""}>${escapeHtml(p.name)} (${p.running_count})</option>`)
     .join("");
+  ["projectSelect", "mobileProjectSelect"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel || document.activeElement === sel) return;
+    if (sel.innerHTML !== html) sel.innerHTML = html;
+  });
 }
 
 function renderSidebarServices() {
   const wrap = document.getElementById("navServices");
   wrap.innerHTML = state.services
     .map((s) => `
-      <button class="nav-item ${state.view === s.meta.type ? "active" : ""}" data-view="${escapeHtml(s.meta.type)}">
-        <span class="nav-dot ${s.state === "running" ? "running" : ""}"></span>
-        <span>${escapeHtml(s.meta.display_name)}</span>
+      <button class="nav-item ${state.view === s.meta.type ? "active" : ""}" type="button" data-view="${escapeHtml(s.meta.type)}">
+        <span class="nav-left">
+          <span class="dot ${escapeHtml(s.state)}"></span>
+          <span>${escapeHtml(s.meta.display_name)}</span>
+        </span>
+        <span class="nav-port mono">:${s.port}</span>
       </button>
     `)
     .join("");
@@ -123,33 +174,46 @@ function renderServiceCards() {
       return `
         <div class="card">
           <div class="card-head">
-            <div>
-              <div class="card-title">
-                <span>${escapeHtml(s.meta.display_name)}</span>
-                <span class="status-pill ${escapeHtml(s.state)}">${escapeHtml(s.state)}</span>
+            <div class="card-id">
+              <div class="svc-icon" aria-hidden="true">${ICONS.db}</div>
+              <div>
+                <div class="card-title">${escapeHtml(s.meta.display_name)}</div>
+                <div class="card-sub">${escapeHtml(s.meta.protocol)} · ${escapeHtml(s.meta.engine)}</div>
               </div>
-              <div class="card-sub">${escapeHtml(s.meta.protocol)} · <code>${escapeHtml(addr)}</code></div>
             </div>
-            <span class="engine-tag">${escapeHtml(s.meta.engine)}</span>
+            <span class="status-pill ${escapeHtml(s.state)}">${escapeHtml(s.state)}</span>
           </div>
 
-          <div class="card-stats">
-            <div><div class="stat-k">Items</div><div class="stat-v">${s.metrics.item_count}</div></div>
-            <div><div class="stat-k">Ops/s</div><div class="stat-v">${Math.round(s.metrics.ops_per_sec)}</div></div>
-            <div><div class="stat-k">Storage</div><div class="stat-v">${formatBytes(s.metrics.storage_bytes)}</div></div>
+          <div class="card-stats tnum">
+            <div><div class="stat-k">Items</div><div class="stat-v mono">${running ? s.metrics.item_count.toLocaleString() : "—"}</div></div>
+            <div><div class="stat-k">Ops/s</div><div class="stat-v mono">${running ? Math.round(s.metrics.ops_per_sec).toLocaleString() : "—"}</div></div>
+            <div><div class="stat-k">Storage</div><div class="stat-v mono">${formatBytes(s.metrics.storage_bytes)}</div></div>
           </div>
 
           ${s.last_error ? `<div class="card-error">${escapeHtml(s.last_error)}</div>` : ""}
 
-          <div class="card-actions">
-            ${running
-              ? `<button class="btn danger small" data-action="stop" data-type="${escapeHtml(s.meta.type)}">Stop</button>
-                 <button class="btn ghost small" data-action="restart" data-type="${escapeHtml(s.meta.type)}">Restart</button>`
-              : `<button class="btn primary small" data-action="start" data-type="${escapeHtml(s.meta.type)}">Start</button>`
-            }
-            <button class="btn ghost small" data-action="config" data-type="${escapeHtml(s.meta.type)}">Config</button>
-            ${running && s.inspectable ? `<button class="btn ghost small" data-action="open" data-type="${escapeHtml(s.meta.type)}">Workbench</button>` : ""}
-            <button class="btn ghost small" data-action="copy" data-addr="${escapeHtml(addr)}">Copy Addr</button>
+          <div class="card-foot">
+            <button class="addr-chip" type="button" data-action="copy" data-addr="${escapeHtml(addr)}" title="Copy address">
+              <span class="mono">${escapeHtml(addr)}</span>
+              ${ICONS.copy}
+            </button>
+            <div class="card-actions">
+              <button class="icon-btn subtle" type="button" data-action="config" data-type="${escapeHtml(s.meta.type)}" title="Configure" aria-label="Configure">
+                ${ICONS.sliders}
+              </button>
+              ${running
+                ? `<button class="icon-btn subtle" type="button" data-action="restart" data-type="${escapeHtml(s.meta.type)}" title="Restart" aria-label="Restart">${ICONS.restart}</button>`
+                : ""
+              }
+              ${running && s.inspectable
+                ? `<button class="btn ghost small" type="button" data-action="open" data-type="${escapeHtml(s.meta.type)}">Open</button>`
+                : ""
+              }
+              ${running
+                ? `<button class="btn danger small" type="button" data-action="stop" data-type="${escapeHtml(s.meta.type)}">Stop</button>`
+                : `<button class="btn primary small" type="button" data-action="start" data-type="${escapeHtml(s.meta.type)}">Start</button>`
+              }
+            </div>
           </div>
         </div>
       `;
@@ -161,8 +225,7 @@ function renderServiceCards() {
       const act = btn.dataset.action;
       const svcType = btn.dataset.type;
       if (act === "copy") {
-        await navigator.clipboard?.writeText(btn.dataset.addr);
-        toast(`Copied ${btn.dataset.addr}`);
+        await copyText(btn.dataset.addr);
         return;
       }
       if (act === "open") {
@@ -173,15 +236,19 @@ function renderServiceCards() {
         openConfigModal(svcType);
         return;
       }
-      try {
-        await api(`/api/services/${encodeURIComponent(svcType)}/${act}?project=${encodeURIComponent(state.project)}`, { method: "POST" });
-        toast(`${svcType}: ${act} ok`);
-        await refreshAll();
-      } catch (err) {
-        toast(err.message, true);
-      }
+      await runServiceAction(svcType, act);
     });
   });
+}
+
+async function runServiceAction(svcType, act) {
+  try {
+    await api(`/api/services/${encodeURIComponent(svcType)}/${act}?project=${encodeURIComponent(state.project)}`, { method: "POST" });
+    toast(`${svcType}: ${act} ok`);
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 function openConfigModal(svcType) {
@@ -234,7 +301,9 @@ function syncRedisHeader() {
   const pill = document.getElementById("redisStatusPill");
   pill.textContent = svc.state;
   pill.className = `status-pill ${svc.state}`;
-  document.getElementById("redisAddrChip").textContent = `${svc.host}:${svc.port}`;
+  const addr = `${svc.host}:${svc.port}`;
+  document.getElementById("redisAddrText").textContent = addr;
+  document.getElementById("redisAddrChip").dataset.addr = addr;
 
   const running = svc.state === "running";
   document.getElementById("redisOfflineBanner").classList.toggle("hidden", running);
@@ -256,11 +325,11 @@ async function loadRedisKeys() {
     const pattern = document.getElementById("redisSearchInput").value.trim() || "*";
     const data = await redisInspect("keys", { pattern, limit: 200 });
     const keys = data.keys || [];
-    document.getElementById("redisKeyCount").textContent = `${data.total} keys (DB ${state.redisDB})`;
+    document.getElementById("redisKeyCount").textContent = `${data.total} keys · DB ${state.redisDB}`;
 
     const list = document.getElementById("redisKeyList");
     if (keys.length === 0) {
-      list.innerHTML = `<div class="placeholder" style="padding:16px">No keys matched. Click "Seed Demo" or run SET below.</div>`;
+      list.innerHTML = `<div class="placeholder" style="padding:18px 14px">No keys matched. Click "Seed Demo" or run SET below.</div>`;
       return;
     }
     list.innerHTML = keys
@@ -329,28 +398,34 @@ async function selectRedisKey(key) {
   }
 }
 
+// --- Catalog ---
+
 async function loadCatalog() {
   try {
     const data = await api("/api/catalog");
+    const regList = data.registered || [];
+    const planList = data.planned || [];
+    document.getElementById("catalogSummaryPill").textContent = `${regList.length} built-in · ${planList.length} planned`;
+
     const grid = document.getElementById("catalogGrid");
-    const registered = (data.registered || []).map((m) => `
+    const registered = regList.map((m) => `
       <div class="card">
         <div class="card-head">
           <div>
             <div class="card-title">${escapeHtml(m.display_name)} <span class="status-pill running">built-in</span></div>
-            <div class="card-sub">${escapeHtml(m.protocol)} · Default :${m.default_port}</div>
+            <div class="card-sub mono">${escapeHtml(m.protocol)} · :${m.default_port}</div>
           </div>
           <span class="engine-tag">${escapeHtml(m.engine)}</span>
         </div>
-        <div class="card-sub">${escapeHtml(m.description)}</div>
+        ${m.description ? `<div class="card-sub">${escapeHtml(m.description)}</div>` : ""}
       </div>
     `);
-    const planned = (data.planned || []).map((m) => `
+    const planned = planList.map((m) => `
       <div class="card">
         <div class="card-head">
           <div>
-            <div class="card-title">${escapeHtml(m.display_name)} <span class="pill">roadmap</span></div>
-            <div class="card-sub">${escapeHtml(m.protocol)} · Default :${m.default_port}</div>
+            <div class="card-title">${escapeHtml(m.display_name)} <span class="status-pill">roadmap</span></div>
+            <div class="card-sub mono">${escapeHtml(m.protocol)} · :${m.default_port}</div>
           </div>
           <span class="engine-tag">${escapeHtml(m.engine)}</span>
         </div>
@@ -362,9 +437,119 @@ async function loadCatalog() {
   }
 }
 
+// --- Command Palette (⌘K) ---
+
+function buildPaletteItems() {
+  const items = [
+    { label: "Go to Overview", hint: "View", run: () => switchView("overview") },
+    { label: "Go to Engine Catalog", hint: "View", run: () => switchView("catalog") },
+    { label: "Refresh Metrics", hint: "Action", run: () => refreshAll() },
+    { label: "New Workspace", hint: "Action", run: () => openProjectModal() },
+    { label: "Toggle Light / Dark Theme", hint: "Theme", run: () => toggleTheme() },
+  ];
+
+  state.services.forEach((s) => {
+    const running = s.state === "running";
+    if (s.inspectable) {
+      items.push({ label: `Open ${s.meta.display_name} Workbench`, hint: "Service", run: () => switchView(s.meta.type) });
+    }
+    items.push({
+      label: `${running ? "Stop" : "Start"} ${s.meta.display_name}`,
+      hint: `:${s.port}`,
+      run: () => runServiceAction(s.meta.type, running ? "stop" : "start"),
+    });
+    items.push({
+      label: `Configure ${s.meta.display_name}`,
+      hint: "Config",
+      run: () => openConfigModal(s.meta.type),
+    });
+  });
+
+  state.projects.forEach((p) => {
+    if (p.name !== state.project) {
+      items.push({
+        label: `Switch workspace → ${p.name}`,
+        hint: "Workspace",
+        run: () => activateWorkspace(p.name),
+      });
+    }
+  });
+  return items;
+}
+
+function openPalette() {
+  state.paletteItems = buildPaletteItems();
+  state.paletteIdx = 0;
+  const input = document.getElementById("paletteInput");
+  input.value = "";
+  renderPalette("");
+  document.getElementById("paletteModal").classList.remove("hidden");
+  setTimeout(() => input.focus(), 10);
+}
+
+function renderPalette(query) {
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? state.paletteItems.filter((it) => it.label.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q))
+    : state.paletteItems;
+
+  state._filteredPalette = filtered;
+  if (state.paletteIdx >= filtered.length) state.paletteIdx = 0;
+
+  const list = document.getElementById("paletteList");
+  if (!filtered.length) {
+    list.innerHTML = `<div class="placeholder" style="padding:14px 10px">No matching commands.</div>`;
+    return;
+  }
+  list.innerHTML = filtered
+    .map((it, i) => `
+      <button type="button" class="palette-item ${i === state.paletteIdx ? "selected" : ""}" data-pidx="${i}">
+        <span>${escapeHtml(it.label)}</span>
+        <small class="mono">${escapeHtml(it.hint)}</small>
+      </button>
+    `)
+    .join("");
+
+  list.querySelectorAll(".palette-item").forEach((btn) => {
+    btn.addEventListener("click", () => executePalette(Number(btn.dataset.pidx)));
+  });
+}
+
+function executePalette(idx) {
+  const item = (state._filteredPalette || [])[idx];
+  document.getElementById("paletteModal").classList.add("hidden");
+  if (item) item.run();
+}
+
+function openProjectModal() {
+  document.getElementById("projectForm").reset();
+  document.getElementById("projectModal").classList.remove("hidden");
+  setTimeout(() => document.getElementById("projName").focus(), 10);
+}
+
+async function activateWorkspace(name) {
+  try {
+    await api(`/api/projects/${encodeURIComponent(name)}/activate`, { method: "POST" });
+    state.selectedKey = null;
+    await refreshAll();
+    if (state.view === "redis") await loadRedisKeys();
+    toast(`Workspace: ${name}`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function closeAllModals() {
+  document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+}
+
 // --- Event Bindings ---
 
 function init() {
+  let savedTheme = "light";
+  try { savedTheme = localStorage.getItem("midbox-theme") || "light"; } catch {}
+  applyTheme(savedTheme);
+
   const dbSel = document.getElementById("redisDbSelect");
   dbSel.innerHTML = Array.from({ length: 16 }, (_, i) => `<option value="${i}">DB ${i}</option>`).join("");
   dbSel.addEventListener("change", () => {
@@ -373,27 +558,29 @@ function init() {
     loadRedisKeys();
   });
 
-  document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
+  document.querySelectorAll(".nav-item[data-view], .mobile-nav-item[data-view]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
   document.getElementById("refreshBtn").addEventListener("click", refreshAll);
+  document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
+  document.getElementById("mobileThemeBtn").addEventListener("click", toggleTheme);
+  document.getElementById("cmdPaletteBtn").addEventListener("click", openPalette);
 
-  document.getElementById("projectSelect").addEventListener("change", async (e) => {
-    try {
-      await api(`/api/projects/${encodeURIComponent(e.target.value)}/activate`, { method: "POST" });
-      state.selectedKey = null;
-      await refreshAll();
-      if (state.view === "redis") await loadRedisKeys();
-    } catch (err) {
-      toast(err.message, true);
-    }
+  document.getElementById("dataDirBtn").addEventListener("click", () => {
+    if (state.dataDir) copyText(state.dataDir, "Copied data directory");
   });
 
-  document.getElementById("newProjectBtn").addEventListener("click", () => {
-    document.getElementById("projectForm").reset();
-    document.getElementById("projectModal").classList.remove("hidden");
+  document.getElementById("redisAddrChip").addEventListener("click", (e) => {
+    const addr = e.currentTarget.dataset.addr || document.getElementById("redisAddrText").textContent;
+    copyText(addr);
   });
+
+  ["projectSelect", "mobileProjectSelect"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", (e) => activateWorkspace(e.target.value));
+  });
+
+  document.getElementById("newProjectBtn").addEventListener("click", openProjectModal);
 
   document.getElementById("projectForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -441,13 +628,8 @@ function init() {
   });
 
   document.getElementById("redisQuickStartBtn").addEventListener("click", async () => {
-    try {
-      await api(`/api/services/redis/start?project=${encodeURIComponent(state.project)}`, { method: "POST" });
-      await refreshAll();
-      await loadRedisKeys();
-    } catch (err) {
-      toast(err.message, true);
-    }
+    await runServiceAction("redis", "start");
+    await loadRedisKeys();
   });
 
   document.getElementById("redisSearchBtn").addEventListener("click", loadRedisKeys);
@@ -479,6 +661,7 @@ function init() {
   document.getElementById("redisNewKeyBtn").addEventListener("click", () => {
     document.getElementById("newKeyForm").reset();
     document.getElementById("newKeyModal").classList.remove("hidden");
+    setTimeout(() => document.getElementById("nkKey").focus(), 10);
   });
 
   document.getElementById("newKeyForm").addEventListener("submit", async (e) => {
@@ -515,12 +698,31 @@ function init() {
     }
   });
 
+  const cliInput = document.getElementById("cliInput");
+  cliInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" && state.cliHistory.length) {
+      e.preventDefault();
+      state.cliHistIdx = Math.max(0, state.cliHistIdx === -1 ? state.cliHistory.length - 1 : state.cliHistIdx - 1);
+      cliInput.value = state.cliHistory[state.cliHistIdx];
+    } else if (e.key === "ArrowDown" && state.cliHistory.length) {
+      e.preventDefault();
+      if (state.cliHistIdx === -1 || state.cliHistIdx >= state.cliHistory.length - 1) {
+        state.cliHistIdx = -1;
+        cliInput.value = "";
+      } else {
+        state.cliHistIdx++;
+        cliInput.value = state.cliHistory[state.cliHistIdx];
+      }
+    }
+  });
+
   document.getElementById("cliForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const input = document.getElementById("cliInput");
-    const cmd = input.value.trim();
+    const cmd = cliInput.value.trim();
     if (!cmd) return;
-    input.value = "";
+    state.cliHistory.push(cmd);
+    state.cliHistIdx = -1;
+    cliInput.value = "";
     try {
       const res = await redisInspect("exec", { command: cmd });
       const out = document.getElementById("cliOutput");
@@ -529,7 +731,7 @@ function init() {
       const entry = document.createElement("div");
       entry.className = "cli-entry";
       entry.innerHTML = `
-        <div class="cli-cmd">&gt; ${escapeHtml(cmd)}<span class="cli-time">${res.elapsed_us} us</span></div>
+        <div class="cli-cmd">&gt; ${escapeHtml(cmd)}<span class="cli-time">${res.elapsed_us} µs</span></div>
         <div class="cli-res ${isErr ? "err" : ""}">${escapeHtml(formatted)}</div>
       `;
       out.appendChild(entry);
@@ -541,10 +743,50 @@ function init() {
     }
   });
 
+  // Modal close buttons & backdrop click
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.getElementById(btn.dataset.close).classList.add("hidden");
     });
+  });
+  document.querySelectorAll(".modal-backdrop").forEach((bg) => {
+    bg.addEventListener("click", (e) => {
+      if (e.target === bg) bg.classList.add("hidden");
+    });
+  });
+
+  // Palette input & keyboard navigation
+  const palInput = document.getElementById("paletteInput");
+  palInput.addEventListener("input", () => {
+    state.paletteIdx = 0;
+    renderPalette(palInput.value);
+  });
+  palInput.addEventListener("keydown", (e) => {
+    const len = (state._filteredPalette || []).length;
+    if (e.key === "ArrowDown" && len) {
+      e.preventDefault();
+      state.paletteIdx = (state.paletteIdx + 1) % len;
+      renderPalette(palInput.value);
+    } else if (e.key === "ArrowUp" && len) {
+      e.preventDefault();
+      state.paletteIdx = (state.paletteIdx - 1 + len) % len;
+      renderPalette(palInput.value);
+    } else if (e.key === "Enter" && len) {
+      e.preventDefault();
+      executePalette(state.paletteIdx);
+    }
+  });
+
+  // Global keyboard shortcuts (⌘K / Ctrl+K, Escape)
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      const modal = document.getElementById("paletteModal");
+      if (modal.classList.contains("hidden")) openPalette();
+      else modal.classList.add("hidden");
+    } else if (e.key === "Escape") {
+      closeAllModals();
+    }
   });
 
   refreshAll();

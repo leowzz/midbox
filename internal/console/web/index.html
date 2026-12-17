@@ -1,109 +1,154 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MidBox · Unified Middleware Control Plane</title>
+  <title>MidBox · Middleware Control Plane</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <div class="shell">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-mark">M</div>
-        <div>
-          <div class="brand-name">midbox</div>
-          <div class="brand-ver" id="verLabel">v0.1.0</div>
+        <div class="brand-left">
+          <div class="brand-mark" aria-hidden="true">M</div>
+          <span class="brand-name">midbox</span>
+        </div>
+        <span class="brand-ver mono" id="verLabel">v0.1.0</span>
+      </div>
+
+      <div class="workspace-box">
+        <div class="workspace-row">
+          <select id="projectSelect" class="ws-select" aria-label="Workspace"></select>
+          <button class="icon-btn" id="newProjectBtn" type="button" title="New workspace" aria-label="New workspace">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+          </button>
         </div>
       </div>
 
-      <div class="project-picker">
-        <label class="micro-label" for="projectSelect">Workspace</label>
-        <div class="project-row">
-          <select id="projectSelect" aria-label="Workspace"></select>
-          <button class="icon-btn" id="newProjectBtn" title="New workspace">+</button>
-        </div>
-      </div>
-
-      <nav class="nav" id="navMenu">
-        <button class="nav-item active" data-view="overview">
-          <span class="nav-dot accent"></span>
-          <span>Overview</span>
+      <nav class="nav" id="navMenu" aria-label="Main navigation">
+        <button class="nav-item active" type="button" data-view="overview">
+          <span class="nav-left">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>
+            <span>Overview</span>
+          </span>
         </button>
-        <div class="nav-section">Middlewares</div>
-        <div id="navServices"></div>
+
+        <div class="nav-section">Services</div>
+        <div class="nav-group" id="navServices"></div>
+
         <div class="nav-section">Platform</div>
-        <button class="nav-item" data-view="catalog">
-          <span class="nav-dot"></span>
-          <span>Engine Catalog</span>
+        <button class="nav-item" type="button" data-view="catalog">
+          <span class="nav-left">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 2 14 5.2v5.6L8 14 2 10.8V5.2L8 2Z"/><path d="M2 5.2 8 8.4l6-3.2M8 8.4V14"/></svg>
+            <span>Engine Catalog</span>
+          </span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="foot-row"><span>Data</span><code id="dataDirText">-</code></div>
+        <button class="data-dir-btn" id="dataDirBtn" type="button" title="Click to copy data directory">
+          <span class="foot-label">Data Dir</span>
+          <code class="mono" id="dataDirText">-</code>
+        </button>
+        <div class="foot-tools">
+          <button class="foot-chip" id="cmdPaletteBtn" type="button" title="Quick actions (⌘K)">
+            <span class="mono">⌘K</span>
+            <span>Quick jump</span>
+          </button>
+          <button class="icon-btn subtle" id="themeToggleBtn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme"></button>
+        </div>
       </div>
     </aside>
 
-    <main class="main">
-      <header class="topbar">
-        <div class="kpi-strip">
-          <div class="kpi">
-            <span class="kpi-label">Running</span>
-            <strong class="kpi-val" id="kpiRunning">0 / 0</strong>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">Ops / sec</span>
-            <strong class="kpi-val mono" id="kpiOps">0</strong>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">Connections</span>
-            <strong class="kpi-val mono" id="kpiConns">0</strong>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">Memory</span>
-            <strong class="kpi-val mono" id="kpiMem">0 MB</strong>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <button class="btn ghost" id="refreshBtn">Refresh</button>
-        </div>
-      </header>
+    <div class="mobile-bar">
+      <div class="brand-left">
+        <div class="brand-mark sm" aria-hidden="true">M</div>
+        <span class="brand-name">midbox</span>
+      </div>
+      <div class="mobile-bar-actions">
+        <select id="mobileProjectSelect" class="ws-select compact" aria-label="Workspace"></select>
+        <button class="icon-btn subtle" id="mobileThemeBtn" type="button" aria-label="Toggle theme"></button>
+      </div>
+    </div>
 
+    <main class="main">
+      <!-- Overview -->
       <section id="viewOverview" class="view active">
-        <div class="view-head">
-          <h1>Control Plane</h1>
-          <span class="pill" id="activeProjectPill">default</span>
+        <div class="view-container">
+          <div class="view-head">
+            <div class="head-left">
+              <h1>Control Plane</h1>
+              <span class="workspace-pill mono" id="activeProjectPill">default</span>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="refreshBtn" type="button">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.8h-2.8"/></svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="kpi-grid tnum">
+            <div class="kpi-tile">
+              <span class="kpi-label">Running</span>
+              <strong class="kpi-val mono" id="kpiRunning">0 / 0</strong>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Throughput</span>
+              <strong class="kpi-val mono"><span id="kpiOps">0</span><span class="kpi-unit">ops/s</span></strong>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Connections</span>
+              <strong class="kpi-val mono" id="kpiConns">0</strong>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Process Memory</span>
+              <strong class="kpi-val mono" id="kpiMem">0 MB</strong>
+            </div>
+          </div>
+
+          <div class="service-grid" id="serviceGrid"></div>
         </div>
-        <div class="service-grid" id="serviceGrid"></div>
       </section>
 
-      <section id="viewRedis" class="view">
+      <!-- Redis Workbench -->
+      <section id="viewRedis" class="view view-fill">
         <div class="view-head">
           <div class="head-left">
-            <h1>Redis Workbench</h1>
+            <h1>Redis</h1>
             <span class="status-pill" id="redisStatusPill">stopped</span>
-            <code class="addr-chip" id="redisAddrChip">127.0.0.1:6379</code>
+            <button class="addr-chip" id="redisAddrChip" type="button" title="Copy address">
+              <span class="mono" id="redisAddrText">127.0.0.1:6379</span>
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+            </button>
           </div>
           <div class="head-actions">
-            <select id="redisDbSelect" class="compact-select" aria-label="Redis DB"></select>
-            <button class="btn ghost" id="redisDemoBtn">Seed Demo</button>
-            <button class="btn ghost" id="redisRewriteBtn">Compact AOF</button>
-            <button class="btn primary" id="redisNewKeyBtn">+ New Key</button>
+            <select id="redisDbSelect" class="compact-select mono" aria-label="Redis DB"></select>
+            <button class="btn ghost" id="redisDemoBtn" type="button">Seed Demo</button>
+            <button class="btn ghost" id="redisRewriteBtn" type="button">Compact AOF</button>
+            <button class="btn primary" id="redisNewKeyBtn" type="button">+ New Key</button>
           </div>
         </div>
 
         <div id="redisOfflineBanner" class="empty-card hidden">
-          <p>Redis service is currently stopped in this workspace.</p>
-          <button class="btn primary" id="redisQuickStartBtn">Start Redis</button>
+          <div>
+            <strong>Redis is stopped</strong>
+            <p>Start the embedded Redis service in this workspace to inspect keys and run commands.</p>
+          </div>
+          <button class="btn primary" id="redisQuickStartBtn" type="button">Start Redis</button>
         </div>
 
         <div id="redisWorkbench" class="workbench">
           <div class="panel keys-panel">
             <div class="panel-bar">
-              <input id="redisSearchInput" type="text" placeholder="Filter pattern (e.g. user:*, *)" value="*" />
-              <button class="btn ghost small" id="redisSearchBtn">Filter</button>
+              <div class="search-wrap">
+                <svg class="search-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7.2" cy="7.2" r="4.8"/><path d="m11 11 3 3" stroke-linecap="round"/></svg>
+                <input id="redisSearchInput" class="mono" type="text" placeholder="Filter (user:*, *)" value="*" />
+              </div>
+              <button class="btn ghost small" id="redisSearchBtn" type="button">Filter</button>
             </div>
-            <div class="panel-meta">
+            <div class="panel-meta mono">
               <span id="redisKeyCount">0 keys</span>
             </div>
             <div class="key-list" id="redisKeyList"></div>
@@ -114,19 +159,20 @@
               <div class="detail-title">
                 <strong id="detailKeyName">Select a key</strong>
                 <span class="badge hidden" id="detailKeyType"></span>
-                <span class="ttl-chip hidden" id="detailKeyTTL"></span>
+                <span class="ttl-chip mono hidden" id="detailKeyTTL"></span>
               </div>
-              <button class="btn danger small hidden" id="detailDeleteBtn">Delete</button>
+              <button class="btn danger small hidden" id="detailDeleteBtn" type="button">Delete</button>
             </div>
+
             <div class="detail-body" id="detailBody">
-              <div class="placeholder">Select any key on the left or run a command below.</div>
+              <div class="placeholder">Select any key on the left or run a Redis command below.</div>
             </div>
 
             <div class="cli-box">
-              <div class="cli-output" id="cliOutput"></div>
+              <div class="cli-output mono" id="cliOutput"></div>
               <form class="cli-form" id="cliForm">
-                <span class="cli-prompt">redis&gt;</span>
-                <input id="cliInput" type="text" autocomplete="off" placeholder="SET hello midbox | ZRANGE leaderboard:latency 0 -1 WITHSCORES" />
+                <span class="cli-prompt mono">redis&gt;</span>
+                <input id="cliInput" class="mono" type="text" autocomplete="off" placeholder="SET hello midbox | ZRANGE leaderboard:latency 0 -1 WITHSCORES" />
                 <button class="btn primary small" type="submit">Run</button>
               </form>
             </div>
@@ -134,58 +180,70 @@
         </div>
       </section>
 
+      <!-- Catalog -->
       <section id="viewCatalog" class="view">
-        <div class="view-head">
-          <h1>Polyglot Engine Catalog</h1>
+        <div class="view-container">
+          <div class="view-head">
+            <div class="head-left">
+              <h1>Engine Catalog</h1>
+              <span class="workspace-pill mono" id="catalogSummaryPill">-</span>
+            </div>
+          </div>
+          <div class="catalog-grid" id="catalogGrid"></div>
         </div>
-        <div class="catalog-grid" id="catalogGrid"></div>
       </section>
     </main>
+
+    <nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation">
+      <button class="mobile-nav-item active" type="button" data-view="overview">Overview</button>
+      <button class="mobile-nav-item" type="button" data-view="redis">Redis</button>
+      <button class="mobile-nav-item" type="button" data-view="catalog">Catalog</button>
+    </nav>
   </div>
 
   <!-- Modal: Configure Service -->
   <div class="modal-backdrop hidden" id="configModal">
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="configModalTitle">
       <div class="modal-head">
         <h2 id="configModalTitle">Configure Service</h2>
-        <button class="icon-btn" data-close="configModal">&times;</button>
+        <button class="icon-btn subtle" type="button" data-close="configModal" aria-label="Close">&times;</button>
       </div>
       <form id="configForm" class="modal-body">
         <input type="hidden" id="cfgServiceType" />
         <div class="field-row">
           <div class="field">
             <label for="cfgHost">Bind Host</label>
-            <input id="cfgHost" type="text" required />
+            <input id="cfgHost" class="mono" type="text" required />
           </div>
           <div class="field">
             <label for="cfgPort">Port</label>
-            <input id="cfgPort" type="number" min="1" max="65535" required />
+            <input id="cfgPort" class="mono" type="number" min="1" max="65535" required />
           </div>
         </div>
         <div id="cfgDynamicOptions" class="dynamic-options"></div>
         <div class="modal-actions">
           <button type="button" class="btn ghost" data-close="configModal">Cancel</button>
-          <button type="submit" class="btn primary">Save & Apply</button>
+          <button type="submit" class="btn primary">Save &amp; Apply</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- Modal: New Project -->
+  <!-- Modal: New Workspace -->
   <div class="modal-backdrop hidden" id="projectModal">
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="projectModalTitle">
       <div class="modal-head">
-        <h2>New Workspace</h2>
-        <button class="icon-btn" data-close="projectModal">&times;</button>
+        <h2 id="projectModalTitle">New Workspace</h2>
+        <button class="icon-btn subtle" type="button" data-close="projectModal" aria-label="Close">&times;</button>
       </div>
       <form id="projectForm" class="modal-body">
         <div class="field">
           <label for="projName">Name</label>
-          <input id="projName" type="text" placeholder="e.g. staging, demo-ai" required />
+          <input id="projName" class="mono" type="text" placeholder="e.g. staging, demo-ai" required />
         </div>
         <div class="field">
           <label for="projDesc">Description</label>
-          <input id="projDesc" type="text" placeholder="Isolated ports & data directory" />
+          <input id="projDesc" type="text" placeholder="Isolated ports &amp; data directory" />
         </div>
         <div class="modal-actions">
           <button type="button" class="btn ghost" data-close="projectModal">Cancel</button>
@@ -197,23 +255,23 @@
 
   <!-- Modal: New Redis Key -->
   <div class="modal-backdrop hidden" id="newKeyModal">
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="newKeyModalTitle">
       <div class="modal-head">
-        <h2>Set String Key</h2>
-        <button class="icon-btn" data-close="newKeyModal">&times;</button>
+        <h2 id="newKeyModalTitle">Set String Key</h2>
+        <button class="icon-btn subtle" type="button" data-close="newKeyModal" aria-label="Close">&times;</button>
       </div>
       <form id="newKeyForm" class="modal-body">
         <div class="field">
           <label for="nkKey">Key</label>
-          <input id="nkKey" type="text" placeholder="app:feature:flag" required />
+          <input id="nkKey" class="mono" type="text" placeholder="app:feature:flag" required />
         </div>
         <div class="field">
           <label for="nkVal">Value</label>
-          <textarea id="nkVal" rows="4" placeholder="Value or JSON payload"></textarea>
+          <textarea id="nkVal" class="mono" rows="4" placeholder="String or JSON payload"></textarea>
         </div>
         <div class="field">
           <label for="nkTTL">TTL (seconds, 0 = persistent)</label>
-          <input id="nkTTL" type="number" min="0" value="0" />
+          <input id="nkTTL" class="mono" type="number" min="0" value="0" />
         </div>
         <div class="modal-actions">
           <button type="button" class="btn ghost" data-close="newKeyModal">Cancel</button>
@@ -223,7 +281,19 @@
     </div>
   </div>
 
-  <div class="toast hidden" id="toast"></div>
+  <!-- Modal: Quick Command Palette (⌘K) -->
+  <div class="modal-backdrop hidden" id="paletteModal">
+    <div class="modal palette" role="dialog" aria-modal="true" aria-label="Quick command palette">
+      <div class="palette-head">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7.2" cy="7.2" r="4.8"/><path d="m11 11 3 3" stroke-linecap="round"/></svg>
+        <input id="paletteInput" type="text" placeholder="Jump to view, workspace, or action..." autocomplete="off" />
+        <span class="kbd-hint mono">ESC</span>
+      </div>
+      <div class="palette-list" id="paletteList"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
   <script src="/app.js"></script>
 </body>
 </html>
