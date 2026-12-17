@@ -27,8 +27,16 @@ dev-ui:
 dev:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
 	@echo "Starting MidBox API (http://$(DEV_ADDR)) + Vite HMR (http://127.0.0.1:$(DEV_UI_PORT))..."
-	@sh -c 'trap "kill 0" INT TERM EXIT; \
+	@sh -c 'trap "kill 0 2>/dev/null || true" INT TERM EXIT; \
 		go run -race ./cmd/midbox serve --debug --addr "$(DEV_ADDR)" $(DEV_ARGS) & \
+		API_PID=$$!; \
+		ready=0; \
+		for _ in $$(seq 1 100); do \
+			if curl -sf "http://$(DEV_ADDR)/api/health" >/dev/null 2>&1; then ready=1; break; fi; \
+			if ! kill -0 "$$API_PID" 2>/dev/null; then echo "MidBox API exited before becoming ready." >&2; exit 1; fi; \
+			sleep 0.2; \
+		done; \
+		if [ "$$ready" -ne 1 ]; then echo "Timed out waiting for MidBox API at http://$(DEV_ADDR)/api/health" >&2; exit 1; fi; \
 		MIDBOX_API_URL="http://$(DEV_ADDR)" pnpm --dir web dev --port "$(DEV_UI_PORT)" & \
 		wait'
 
