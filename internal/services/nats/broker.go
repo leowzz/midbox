@@ -261,18 +261,9 @@ func (b *Broker) publish(pubClient *clientConn, clientName, subject, replyTo str
 	b.inBytes.Add(int64(len(payload)))
 	b.totalOps.Add(1)
 
-	subs := b.router.Match(subject, excludeClientID)
-	delivered := 0
-	for _, sub := range subs {
-		allow, autoUnsub := sub.TryClaimDelivery()
-		if !allow {
-			if autoUnsub {
-				b.removeSubscription(sub)
-			}
-			continue
-		}
-		delivered++
-
+	claimed, autoUnsubs := b.router.MatchAndClaim(subject, excludeClientID)
+	delivered := len(claimed)
+	for _, sub := range claimed {
 		if sub.onDeliver != nil {
 			sub.onDeliver(subject, replyTo, rawHeaders, payload)
 		} else if sub.client != nil {
@@ -289,10 +280,9 @@ func (b *Broker) publish(pubClient *clientConn, clientName, subject, replyTo str
 				b.outBytes.Add(int64(len(payload)))
 			}
 		}
-
-		if autoUnsub {
-			b.removeSubscription(sub)
-		}
+	}
+	for _, sub := range autoUnsubs {
+		b.removeSubscription(sub)
 	}
 
 	if delivered == 0 && replyTo != "" && pubClient != nil && pubClient.getHeaders() && pubClient.getNoResponders() {

@@ -162,16 +162,17 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		return err
 	}
 
+	stopCh := make(chan struct{})
 	s.broker = broker
 	s.listener = ln
 	s.startedAt = time.Now()
-	s.stopCh = make(chan struct{})
+	s.stopCh = stopCh
 	s.running.Store(true)
 
 	s.wg.Add(2)
-	go s.acceptLoop()
-	go s.opsMeterLoop()
-	broker.startBackground(s.stopCh, &s.wg)
+	go s.acceptLoop(ln, broker, stopCh)
+	go s.opsMeterLoop(broker, stopCh)
+	broker.startBackground(stopCh, &s.wg)
 
 	return nil
 }
@@ -269,13 +270,18 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	}
 }
 
-func (s *Service) acceptLoop() {
+func (s *Service) acceptLoop(ln net.Listener, broker *Broker, stopCh <-chan struct{}) {
 	defer s.wg.Done()
 	for {
-		conn, err := s.listener.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			if !s.running.Load() || errors.Is(err, net.ErrClosed) {
 				return
+			}
+			select {
+			case <-stopCh:
+				return
+			default:
 			}
 			continue
 		}
@@ -283,10 +289,15 @@ func (s *Service) acceptLoop() {
 			_ = tc.SetNoDelay(true)
 		}
 		s.connMu.Lock()
+		if !s.running.Load() {
+			s.connMu.Unlock()
+			_ = conn.Close()
+			return
+		}
 		s.active[conn] = struct{}{}
+		s.wg.Add(1)
 		s.connMu.Unlock()
 
-		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
 			defer func() {
@@ -295,27 +306,27 @@ func (s *Service) acceptLoop() {
 				s.connMu.Unlock()
 				_ = c.Close()
 			}()
-			s.broker.handleConn(c)
+			broker.handleConn(c)
 		}(conn)
 	}
 }
 
-func (s *Service) opsMeterLoop() {
+func (s *Service) opsMeterLoop(broker *Broker, stopCh <-chan struct{}) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	prev := s.broker.totalOps.Load()
+	prev := broker.totalOps.Load()
 	for {
 		select {
 		case <-ticker.C:
-			cur := s.broker.totalOps.Load()
+			cur := broker.totalOps.Load()
 			diff := cur - prev
 			prev = cur
 			if diff < 0 {
 				diff = 0
 			}
 			s.opsPerSec.Store(uint64(diff * 100))
-		case <-s.stopCh:
+		case <-stopCh:
 			return
 		}
 	}

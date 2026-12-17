@@ -443,6 +443,108 @@ func TestUsernamePasswordAuth(t *testing.T) {
 	}
 }
 
+func TestMalformedHPUBHeaderRejected(t *testing.T) {
+	svc := startTestService(t, map[string]any{
+		"persist_history": false,
+	}, t.TempDir())
+
+	c := dialTestClient(t, svc.Addr())
+	defer c.close()
+	c.writeRaw("CONNECT {\"verbose\":false,\"headers\":true}\r\n")
+
+	// Missing blank-line \r\n\r\n terminator -> must return -ERR 'Invalid Header'
+	badHdr := "NATS/1.0\r\nX-Foo: bar\r\n"
+	body := "hi"
+	c.writeRaw(fmt.Sprintf("HPUB bad.hdr %d %d\r\n%s%s\r\n", len(badHdr), len(badHdr)+len(body), badHdr, body))
+	if got := c.readLine(2 * time.Second); !strings.Contains(got, "Invalid Header") {
+		t.Fatalf("expected Invalid Header error, got %q", got)
+	}
+
+	// Bad version line without space/CRLF -> must return -ERR 'Invalid Header'
+	badVer := "NATS/1.0junk\r\n\r\n"
+	c.writeRaw(fmt.Sprintf("HPUB bad.ver %d %d\r\n%s%s\r\n", len(badVer), len(badVer)+len(body), badVer, body))
+	if got := c.readLine(2 * time.Second); !strings.Contains(got, "Invalid Header") {
+		t.Fatalf("expected Invalid Header error for bad version line, got %q", got)
+	}
+}
+
+func TestConcurrentQueueGroupAutoUnsubNoDrops(t *testing.T) {
+	b, err := newBroker(brokerConfig{
+		Host:            "127.0.0.1",
+		Port:            4222,
+		MaxPayloadBytes: defaultMaxPayloadBytes,
+		MaxMessageRing:  500,
+		PersistHistory:  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var limitedGot, unlimitedGot int64
+	var mu sync.Mutex
+	subLimited := &Subscription{
+		ClientID:   1,
+		SID:        "1",
+		Subject:    "jobs.work",
+		QueueGroup: "pool",
+		maxMsgs:    25,
+		onDeliver: func(_, _ string, _, _ []byte) {
+			mu.Lock()
+			limitedGot++
+			mu.Unlock()
+		},
+	}
+	subUnlimited := &Subscription{
+		ClientID:   2,
+		SID:        "1",
+		Subject:    "jobs.work",
+		QueueGroup: "pool",
+		onDeliver: func(_, _ string, _, _ []byte) {
+			mu.Lock()
+			unlimitedGot++
+			mu.Unlock()
+		},
+	}
+	if err := b.router.Subscribe(subLimited); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.router.Subscribe(subUnlimited); err != nil {
+		t.Fatal(err)
+	}
+
+	const publishers = 8
+	const perPub = 50
+	const total = publishers * perPub
+
+	var wg sync.WaitGroup
+	var dropped int64
+	for p := 0; p < publishers; p++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perPub; i++ {
+				_, matched := b.Publish("pub", "jobs.work", "", nil, []byte("x"))
+				if matched != 1 {
+					mu.Lock()
+					dropped++
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if dropped != 0 {
+		t.Fatalf("expected 0 dropped messages during concurrent UNSUB max_msgs, got %d", dropped)
+	}
+	if limitedGot != 25 {
+		t.Fatalf("expected limited worker to receive exactly 25 messages, got %d", limitedGot)
+	}
+	if limitedGot+unlimitedGot != total {
+		t.Fatalf("expected total %d deliveries, got limited=%d unlimited=%d", total, limitedGot, unlimitedGot)
+	}
+}
+
 func TestHistoryPersistenceAndInspector(t *testing.T) {
 	dir := t.TempDir()
 	svc1 := New().(*Service)

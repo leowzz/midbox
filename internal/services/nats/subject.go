@@ -155,13 +155,19 @@ type Subscription struct {
 	Subject    string
 	QueueGroup string
 
-	mu        sync.Mutex
-	maxMsgs   int64 // 0 = unlimited
-	delivered int64
-	removed   bool
+	mu          sync.Mutex
+	maxMsgs     int64 // 0 = unlimited
+	delivered   int64
+	removed     bool
+	removedFlag atomic.Bool
 
 	client    *clientConn
 	onDeliver func(subject, replyTo string, rawHeaders, payload []byte)
+}
+
+// IsRemoved reports whether the subscription has been removed or exhausted its max_msgs.
+func (s *Subscription) IsRemoved() bool {
+	return s.removedFlag.Load()
 }
 
 // TryClaimDelivery atomically checks auto-unsubscribe limits and increments the delivered count.
@@ -175,11 +181,13 @@ func (s *Subscription) TryClaimDelivery() (allow bool, autoUnsub bool) {
 	}
 	if s.maxMsgs > 0 && s.delivered >= s.maxMsgs {
 		s.removed = true
+		s.removedFlag.Store(true)
 		return false, true
 	}
 	s.delivered++
 	if s.maxMsgs > 0 && s.delivered >= s.maxMsgs {
 		s.removed = true
+		s.removedFlag.Store(true)
 		return true, true
 	}
 	return true, false
@@ -194,6 +202,7 @@ func (s *Subscription) SetMaxMsgs(max int64) bool {
 	}
 	if max <= 0 || s.delivered >= max {
 		s.removed = true
+		s.removedFlag.Store(true)
 		return true
 	}
 	s.maxMsgs = max
@@ -204,6 +213,7 @@ func (s *Subscription) SetMaxMsgs(max int64) bool {
 func (s *Subscription) MarkRemoved() {
 	s.mu.Lock()
 	s.removed = true
+	s.removedFlag.Store(true)
 	s.mu.Unlock()
 }
 
@@ -390,42 +400,48 @@ func (r *SubjectRouter) Unsubscribe(sub *Subscription) bool {
 	return true
 }
 
-// Match returns all matching subscriptions for a published subject.
-// Non-queue subscribers all receive the message; for each matched queue group, exactly one
-// eligible subscriber is selected via round-robin.
-// If excludeClientID != 0, subscriptions owned by that client are excluded (echo: false).
-func (r *SubjectRouter) Match(subject string, excludeClientID uint64) []*Subscription {
+type queueCandidates struct {
+	rr      *atomic.Uint64
+	members []*Subscription
+}
+
+func (r *SubjectRouter) collectCandidates(subject string, excludeClientID uint64) ([]*Subscription, map[string]*queueCandidates) {
 	if subject == "" {
-		return nil
+		return nil, nil
 	}
 	var stackBuf [16]string
 	tokens := splitSubjectTokens(subject, stackBuf[:])
 	if len(tokens) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	var out []*Subscription
-	var qGroups map[string][]*Subscription
+	var nonQueue []*Subscription
+	var qGroups map[string]*queueCandidates
 
 	collect := func(n *trieNode) {
 		for _, sub := range n.subs {
-			if excludeClientID != 0 && sub.ClientID == excludeClientID {
+			if sub.IsRemoved() || (excludeClientID != 0 && sub.ClientID == excludeClientID) {
 				continue
 			}
-			out = append(out, sub)
+			nonQueue = append(nonQueue, sub)
 		}
 		for qName, members := range n.queues {
 			for _, sub := range members {
-				if excludeClientID != 0 && sub.ClientID == excludeClientID {
+				if sub.IsRemoved() || (excludeClientID != 0 && sub.ClientID == excludeClientID) {
 					continue
 				}
 				if qGroups == nil {
-					qGroups = make(map[string][]*Subscription, 2)
+					qGroups = make(map[string]*queueCandidates, 2)
 				}
-				qGroups[qName] = append(qGroups[qName], sub)
+				qc := qGroups[qName]
+				if qc == nil {
+					qc = &queueCandidates{rr: r.queueRR[qName]}
+					qGroups[qName] = qc
+				}
+				qc.members = append(qc.members, sub)
 			}
 		}
 	}
@@ -453,24 +469,71 @@ func (r *SubjectRouter) Match(subject string, excludeClientID uint64) []*Subscri
 	}
 
 	walk(r.root, 0)
+	return nonQueue, qGroups
+}
 
-	for qName, members := range qGroups {
-		if len(members) == 0 {
+// Match returns all matching subscriptions for a published subject.
+// Non-queue subscribers all receive the message; for each matched queue group, exactly one
+// eligible subscriber is selected via round-robin.
+// If excludeClientID != 0, subscriptions owned by that client are excluded (echo: false).
+func (r *SubjectRouter) Match(subject string, excludeClientID uint64) []*Subscription {
+	out, qGroups := r.collectCandidates(subject, excludeClientID)
+	for _, qc := range qGroups {
+		if len(qc.members) == 0 {
 			continue
 		}
-		if len(members) == 1 {
-			out = append(out, members[0])
+		if len(qc.members) == 1 {
+			out = append(out, qc.members[0])
 			continue
 		}
-		rr := r.queueRR[qName]
 		var idx int
-		if rr != nil {
-			idx = int((rr.Add(1) - 1) % uint64(len(members)))
+		if qc.rr != nil {
+			idx = int((qc.rr.Add(1) - 1) % uint64(len(qc.members)))
 		}
-		out = append(out, members[idx])
+		out = append(out, qc.members[idx])
+	}
+	return out
+}
+
+// MatchAndClaim finds matching subscriptions and atomically claims delivery slots.
+// For queue groups, if the round-robin candidate concurrently hit max_msgs, it falls back
+// to the next eligible live worker in the same group so messages are never silently dropped.
+func (r *SubjectRouter) MatchAndClaim(subject string, excludeClientID uint64) (claimed []*Subscription, autoUnsubs []*Subscription) {
+	nonQueue, qGroups := r.collectCandidates(subject, excludeClientID)
+
+	for _, sub := range nonQueue {
+		allow, autoUnsub := sub.TryClaimDelivery()
+		if allow {
+			claimed = append(claimed, sub)
+		}
+		if autoUnsub {
+			autoUnsubs = append(autoUnsubs, sub)
+		}
 	}
 
-	return out
+	for _, qc := range qGroups {
+		n := len(qc.members)
+		if n == 0 {
+			continue
+		}
+		start := 0
+		if n > 1 && qc.rr != nil {
+			start = int((qc.rr.Add(1) - 1) % uint64(n))
+		}
+		for offset := 0; offset < n; offset++ {
+			cand := qc.members[(start+offset)%n]
+			allow, autoUnsub := cand.TryClaimDelivery()
+			if autoUnsub {
+				autoUnsubs = append(autoUnsubs, cand)
+			}
+			if allow {
+				claimed = append(claimed, cand)
+				break
+			}
+		}
+	}
+
+	return claimed, autoUnsubs
 }
 
 // Count returns total active subscriptions (excluding internal inspector subs).

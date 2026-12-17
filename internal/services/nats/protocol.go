@@ -172,8 +172,14 @@ func ParseHeaderBlock(raw []byte) (status string, headers map[string]string, err
 	if len(raw) == 0 {
 		return "", nil, nil
 	}
-	if !bytes.HasPrefix(raw, []byte(hdrLinePrefix)) {
-		return "", nil, fmt.Errorf("nats: invalid header prefix")
+	if !bytes.HasPrefix(raw, []byte(hdrLinePrefix)) || !bytes.HasSuffix(raw, []byte("\r\n\r\n")) {
+		return "", nil, fmt.Errorf("nats: invalid header block")
+	}
+	if len(raw) > len(hdrLinePrefix) {
+		next := raw[len(hdrLinePrefix)]
+		if next != '\r' && next != ' ' {
+			return "", nil, fmt.Errorf("nats: invalid header version line")
+		}
 	}
 	lines := strings.Split(string(raw), "\r\n")
 	if len(lines) == 0 {
