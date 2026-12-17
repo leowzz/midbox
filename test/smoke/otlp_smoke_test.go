@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/leo/midbox/internal/services/otlp"
 )
 
 func smokePBVarint(b []byte, v uint64) []byte {
@@ -152,7 +150,6 @@ func otlpPost(t *testing.T, client *http.Client, url, contentType string, body [
 
 func TestSmokeOTLP(t *testing.T) {
 	env := startEnv(t)
-	_ = env.sup.Registry().Register(otlp.New)
 
 	addr := env.startService(t, "otlp", map[string]any{
 		"self_monitor":        true,

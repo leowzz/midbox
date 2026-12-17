@@ -636,6 +636,9 @@ func WrapLoggerWithTelemetry(base *slog.Logger, sup *Supervisor) *slog.Logger {
 	if sup == nil {
 		return base
 	}
+	if existing, ok := base.Handler().(*telemetrySlogHandler); ok && existing.sup == sup {
+		return base
+	}
 	return slog.New(&telemetrySlogHandler{
 		next: base.Handler(),
 		sup:  sup,

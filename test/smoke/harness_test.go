@@ -21,8 +21,12 @@ import (
 	"github.com/leo/midbox/internal/services/kafka"
 	"github.com/leo/midbox/internal/services/mongo"
 	"github.com/leo/midbox/internal/services/mqtt"
+	"github.com/leo/midbox/internal/services/nats"
+	"github.com/leo/midbox/internal/services/otlp"
+	"github.com/leo/midbox/internal/services/rabbitmq"
 	"github.com/leo/midbox/internal/services/redis"
 	"github.com/leo/midbox/internal/services/s3"
+	"github.com/leo/midbox/internal/services/smtp"
 )
 
 // smokeEnv hosts an isolated, real MidBox control plane (Supervisor + Console HTTP Server)
@@ -57,10 +61,14 @@ func buildSmokeRegistry() *core.Registry {
 	reg.MustRegister(mqtt.New)
 	reg.MustRegister(es.New)
 	reg.MustRegister(mongo.New)
+	reg.MustRegister(smtp.New)
+	reg.MustRegister(rabbitmq.New)
+	reg.MustRegister(nats.New)
+	reg.MustRegister(otlp.New)
 	return reg
 }
 
-// startEnv boots a clean Supervisor (all 6 middlewares registered) + Console HTTP server
+// startEnv boots a clean Supervisor (all 10 middlewares registered) + Console HTTP server
 // on ephemeral ports using an isolated t.TempDir().
 func startEnv(t *testing.T) *smokeEnv {
 	t.Helper()

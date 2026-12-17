@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/leo/midbox/internal/services/smtp"
 )
 
 type smtpRawClient struct {
@@ -65,7 +63,6 @@ func (c *smtpRawClient) cmd(line string) (int, []string) {
 
 func TestSmokeSMTP(t *testing.T) {
 	env := startEnv(t)
-	_ = env.sup.Registry().Register(smtp.New)
 
 	addr := env.startService(t, "smtp", map[string]any{
 		"username":     "",

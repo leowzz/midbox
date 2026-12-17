@@ -1,12 +1,16 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  Activity,
   Box,
   Cpu,
   Database,
   FileJson2,
   HardDrive,
+  Layers,
+  Mail,
   Radio,
   Search,
+  Send,
   Waves,
   Zap,
 } from "lucide-react";
@@ -66,6 +70,30 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
     colorVar: "var(--engine-s3)",
     icon: HardDrive,
     primitiveLabel: "SplitBrowser",
+  },
+  smtp: {
+    shortCode: "SM",
+    colorVar: "var(--engine-smtp)",
+    icon: Mail,
+    primitiveLabel: "SplitBrowser + MailViewer",
+  },
+  rabbitmq: {
+    shortCode: "RM",
+    colorVar: "var(--engine-rabbitmq)",
+    icon: Layers,
+    primitiveLabel: "ResourceTable + LiveStreamDeck",
+  },
+  nats: {
+    shortCode: "NT",
+    colorVar: "var(--engine-nats)",
+    icon: Send,
+    primitiveLabel: "LiveStreamDeck + ResourceTable",
+  },
+  otlp: {
+    shortCode: "OT",
+    colorVar: "var(--engine-otlp)",
+    icon: Activity,
+    primitiveLabel: "Waterfall + SplitBrowser",
   },
   vector: {
     shortCode: "VC",

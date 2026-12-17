@@ -89,6 +89,7 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 		instances: make(map[instanceKey]*managedInstance),
 	}
 	s.telemetry = NewTelemetryHub(s.collectSelfMonitorMetrics)
+	s.logger = WrapLoggerWithTelemetry(logger, s)
 	return s
 }
 

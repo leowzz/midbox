@@ -18,6 +18,10 @@ go test -race -v ./test/smoke -run TestSmokeES
 go test -race -v ./test/smoke -run TestSmokeMongo
 go test -race -v ./test/smoke -run TestSmokeS3
 go test -race -v ./test/smoke -run TestSmokeMQTT
+go test -race -v ./test/smoke -run TestSmokeSMTP
+go test -race -v ./test/smoke -run TestSmokeRabbitMQ
+go test -race -v ./test/smoke -run TestSmokeNATS
+go test -race -v ./test/smoke -run TestSmokeOTLP
 
 # 连续运行两次排查偶发抖动（flakiness）
 go test -race -count=2 ./test/smoke/...
@@ -45,6 +49,10 @@ go test -race -count=2 ./test/smoke/...
 | `mongo_smoke_test.go`<br>`TestSmokeMongo` | 真实 MongoDB TCP：`OP_QUERY` `isMaster`/`hello` 握手、`OP_COMPRESSED`（`snappy`/`zlib`/`zstd` 往返）、`OP_MSG` `ping`/`buildInfo`、`insert`（Section Kind 1 批量）、`find`（`$gt`/`$in`/`$regex`/`$expr`/`$mod`/排序/投影/分页、`batchSize: 0` + `getMore` + `killCursors`）、`update`（`$set`/`$inc`/`$push`/定位符 `$`/`$[]`/`$[id]`+`arrayFilters`/`$pullAll`/upsert/pipeline）、`delete`、`createIndexes` 唯一冲突 `E11000` 与 TTL 后台过期、`renameCollection`、`explain`（`IXSCAN`/`COLLSCAN`）、`aggregate`（`$match`/`$group`/`$sort`/`$facet`/`$bucket`/`$lookup` 子管道/`$unionWith`/`$replaceRoot`/`$sample`/`$out`/`$merge`） | `databases`、`collections`、`find`、`seed_demo` | `restartService` 后校验 `mongo.wal` / `mongo.snap` 文档与索引恢复 |
 | `s3_smoke_test.go`<br>`TestSmokeS3` | 真实 S3 HTTP XML：Bucket `PUT`/`HEAD`/`GET`/`DELETE`、Object `Put`/`Get`/`Head`/`Delete`、附加校验和（`CRC32`/`SHA256` 正常与 `400 BadDigest`）、Object Tagging（`?tagging` 与 `x-amz-tagging-count`）、单段与多段 `Range`（`206`/`multipart/byteranges`）、条件请求（`If-None-Match` / `If-Modified-Since` `304`）、`CopyObject`、`ListObjectsV2`（prefix + delimiter）、批量 `DeleteObjects`、Multipart 完整流程与复合 ETag、AWS SigV4 Header 验签、预签名 GET URL、浏览器预签名 `POST` 表单上传、Object Versioning（`?versioning`/多版本/`DeleteMarker`/`?versions`） | `buckets`、`list_objects`、`put_object`、`presign`、`seed_demo` | `restartService` 后校验对象实体文件与元数据日志恢复 |
 | `mqtt_smoke_test.go`<br>`TestSmokeMQTT` | 真实 MQTT TCP 与 WebSocket：v3.1.1 & v5.0 `CONNECT`/`CONNACK`、`SUBSCRIBE`（`+`/`#` 通配符与 `$share/` 共享订阅）、`PUBLISH` QoS 0/1/2 完整握手、Retained 消息、异常断连 LWT 与 v5 `WillDelayInterval` 延迟遗嘱、持久会话离线入队与 v5 `ReceiveMaximum` 窗口流控、RFC 6455 `/mqtt` WebSocket 升级与收发 | `publish`、`messages`、`retained`、`clients`、`seed_demo` | `restartService` 后校验 `retained.json` 保留消息及 `sessions.json` 持久会话/订阅/离线队列恢复 |
+| `smtp_smoke_test.go`<br>`TestSmokeSMTP` | 真实 SMTP/ESMTP TCP：`net/smtp.SendMail` 与原始 TCP 多段 MIME（HTML + 纯文本 + RFC 2047 UTF-8 主题 + 附件）、`503` 命令顺序校验、`AUTH PLAIN`/`LOGIN` 鉴权强制（`530`/`535`）与 OTP 验证码提取 | `messages`、`get`、`attachment`、`send_test`、`mark_read`、`delete`、`seed_demo`、`stats` | `restartService` 后校验 `<DataDir>/messages/*.eml` 与 `index.jsonl` 邮件及附件恢复 |
+| `rabbitmq_smoke_test.go`<br>`TestSmokeRabbitMQ` | 真实 AMQP 0-9-1 TCP：`Connection.Start`/`Tune`/`Open` 与 `403 ACCESS_REFUSED` 鉴权拒绝、`direct`/`fanout`/`topic` 路由、`Basic.Consume` + `Basic.Qos` 预取、`Ack`/`Nack`（`requeue` 与死信队列 DLX）、`Confirm.Select` 发布确认 | `exchanges`、`declare_exchange`、`queues`、`declare_queue`、`bindings`、`bind_queue`、`publish`、`peek`、`seed_demo` | `restartService` 后校验 `topology.json` 与 `messages.wal`/`messages.snap` 队列拓扑和持久化消息恢复 |
+| `nats_smoke_test.go`<br>`TestSmokeNATS` | 真实 Core NATS TCP：`INFO`/`CONNECT` 与 `auth_token`/`user`/`pass` 认证、`*`/`>` 通配符、Queue Group 负载均衡、`echo:false`、`UNSUB max_msgs`、`HPUB`/`HMSG` 头传递与非 Header 订阅者降级、Request-Reply 与 `503 No Responders` | `overview`、`messages`、`subjects`、`publish`、`request`、`subscriptions`、`clients`、`seed_demo` | `restartService` 后校验 `history.jsonl` 历史消息恢复 |
+| `otlp_smoke_test.go`<br>`TestSmokeOTLP` | 真实 OTLP/HTTP：`/health` 与 `/`、JSON + gzip 与手写 Protobuf v1 摄入 `/v1/traces`/`/v1/metrics`/`/v1/logs`、MidBox 自监控（`midbox.*` 宿主与服务指标、控制台 HTTP 与生命周期 Trace/Log，且验证重复查 OTLP 与 `/api/health` 无反馈死循环） | `summary`、`traces`、`trace`（Waterfall 深度）、`metrics`、`logs`、`seed_demo` | `restartService` 后校验 `traces.jsonl`/`metrics.jsonl`/`logs.jsonl` 遥测数据恢复 |
 
 ## 扩展新中间件的准入清单
 

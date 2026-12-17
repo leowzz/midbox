@@ -20,15 +20,15 @@ func TestSmokeConsole(t *testing.T) {
 			t.Fatalf("GET /api/catalog status=%d", status)
 		}
 		regList, ok := cat["registered"].([]any)
-		if !ok || len(regList) != 6 {
-			t.Fatalf("expected 6 registered middlewares, got %+v", cat["registered"])
+		if !ok || len(regList) != 10 {
+			t.Fatalf("expected 10 registered middlewares, got %+v", cat["registered"])
 		}
 		seen := map[string]bool{}
 		for _, item := range regList {
 			m := item.(map[string]any)
 			seen[m["type"].(string)] = true
 		}
-		for _, want := range []string{"redis", "kafka", "es", "mongo", "s3", "mqtt"} {
+		for _, want := range []string{"es", "kafka", "mongo", "mqtt", "nats", "otlp", "rabbitmq", "redis", "s3", "smtp"} {
 			if !seen[want] {
 				t.Fatalf("missing middleware %q in catalog: %+v", want, seen)
 			}
@@ -43,8 +43,8 @@ func TestSmokeConsole(t *testing.T) {
 		if ov["active_project"] != "default" {
 			t.Fatalf("expected active_project=default, got %v", ov["active_project"])
 		}
-		if int(ov["total_services"].(float64)) != 6 {
-			t.Fatalf("expected total_services=6, got %v", ov["total_services"])
+		if int(ov["total_services"].(float64)) != 10 {
+			t.Fatalf("expected total_services=10, got %v", ov["total_services"])
 		}
 		if !strings.HasPrefix(ov["data_dir"].(string), env.tempDir) {
 			t.Fatalf("expected isolated data_dir under %s, got %v", env.tempDir, ov["data_dir"])
@@ -163,7 +163,8 @@ func TestSmokeConsole(t *testing.T) {
 	})
 
 	t.Run("services/start_all_and_stop_all", func(t *testing.T) {
-		for _, svc := range []string{"redis", "kafka", "es", "mongo", "s3", "mqtt"} {
+		allServices := []string{"es", "kafka", "mongo", "mqtt", "nats", "otlp", "rabbitmq", "redis", "s3", "smtp"}
+		for _, svc := range allServices {
 			p := allocFreePort(t)
 			env.ports[svc] = p
 			status, _ := env.apiPut(t, "/api/services/"+svc+"/config", map[string]any{
@@ -182,20 +183,20 @@ func TestSmokeConsole(t *testing.T) {
 		if errs, _ := startAll["errors"].(map[string]any); len(errs) > 0 {
 			t.Fatalf("start-all had errors: %+v", errs)
 		}
-		if started, _ := startAll["started"].([]any); len(started) != 6 {
-			t.Fatalf("expected 6 started services, got %+v", startAll["started"])
+		if started, _ := startAll["started"].([]any); len(started) != len(allServices) {
+			t.Fatalf("expected %d started services, got %+v", len(allServices), startAll["started"])
 		}
 		_, ovRunning := env.apiGet(t, "/api/overview")
-		if int(ovRunning["running_count"].(float64)) != 6 {
-			t.Fatalf("expected running_count=6 after start-all, got %v", ovRunning["running_count"])
+		if int(ovRunning["running_count"].(float64)) != len(allServices) {
+			t.Fatalf("expected running_count=%d after start-all, got %v", len(allServices), ovRunning["running_count"])
 		}
 
 		status, stopAll := env.apiPost(t, "/api/services/stop-all", nil)
 		if status != http.StatusOK {
 			t.Fatalf("stop-all status=%d body=%+v", status, stopAll)
 		}
-		if stopped, _ := stopAll["stopped"].([]any); len(stopped) != 6 {
-			t.Fatalf("expected 6 stopped services, got %+v", stopAll["stopped"])
+		if stopped, _ := stopAll["stopped"].([]any); len(stopped) != len(allServices) {
+			t.Fatalf("expected %d stopped services, got %+v", len(allServices), stopAll["stopped"])
 		}
 		_, ovStopped := env.apiGet(t, "/api/overview")
 		if int(ovStopped["running_count"].(float64)) != 0 {

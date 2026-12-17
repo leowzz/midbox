@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/leo/midbox/internal/services/nats"
 )
 
 // --- Real TCP NATS Wire Client for Smoke Tests ---
@@ -181,7 +179,6 @@ func (c *natsClient) expectSilence(d time.Duration) {
 
 func TestSmokeNATS(t *testing.T) {
 	env := startEnv(t)
-	_ = env.sup.Registry().Register(nats.New)
 
 	addr := env.startService(t, "nats", map[string]any{
 		"auth_token":       "smoke-token-123",

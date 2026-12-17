@@ -1,6 +1,6 @@
 # MidBox 中间件能力矩阵（与官方横向对比）
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **6 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本地开发、CI 集成测试与轻量单机场景下快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **10 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本地开发、CI 集成测试与轻量单机场景下快速评估兼容性。
 
 ## 状态图例
 
@@ -22,14 +22,18 @@
 | **MongoDB**（`mongo`） | MongoDB 7.0（wire 21） | `:27017` | `OP_MSG` / `OP_QUERY` / `OP_COMPRESSED` + BSON | 内存 BSON + `_id`/二级哈希/TTL 索引 + WAL | `mongosh`、`mongo-go-driver`、`pymongo`、`mongodb` | 支持 33 命令、17 种 BSON、21 聚合阶段（含 `$facet`/`$lookup` 子管道/`$out`/`$merge`）、定位数组更新、`$expr`、TTL 索引、`explain`、`OP_COMPRESSED`；无 SCRAM、多文档事务、范围/地理/全文索引 |
 | **S3 Storage**（`s3`） | AWS S3 / MinIO | `:9000` | S3 HTTP XML + SigV4 | 流式本地文件实体 + 元数据日志 | `aws s3`/`s3api`、`aws-sdk-go-v2`、`boto3`、`@aws-sdk/client-s3`、`minio-go` | 支持 Path/Virtual-Host、SigV4/预签名 GET 与浏览器 POST、Multipart、多段 Range、附加校验和、Object Tagging 与 Versioning；无 ACL/Policy、Lifecycle、SSE |
 | **MQTT Broker**（`mqtt`） | Mosquitto / EMQX（v3.1.1 & v5.0） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS） | Topic Trie + 持久化会话/离线队列 + Retained 落盘 | `mosquitto_pub/sub`、`MQTTX`、`paho`、`mqtt.js` | 支持 QoS 0/1/2（含重传与 `ReceiveMaximum` 流控）、`+`/`#`/`$share/`、延迟遗嘱、`SessionExpiryInterval` 回收、`sessions.json` 持久化、同端口 WS `/mqtt`；无 TLS/WSS、v5 `AUTH` |
+| **SMTP Mail Catcher**（`smtp`） | Mailpit / MailHog（RFC 5321/5322） | `:1025` | SMTP / ESMTP（纯 TCP） | 原子 `.eml` 文件 + `index.jsonl` | `swaks`、`net/smtp`、`smtplib`、`nodemailer` | 支持 `EHLO`/`SIZE`/`8BITMIME`/`PIPELINING`/`AUTH PLAIN & LOGIN`、多收件人、点号反转义、递归 MIME/RFC 2047、中英文 OTP 提取、沙箱 HTML 预览与 `.eml` 落盘；无 STARTTLS、外发中继、IMAP/POP3 |
+| **RabbitMQ (AMQP)**（`rabbitmq`） | RabbitMQ 3.x（AMQP 0-9-1） | `:5672` | AMQP 0-9-1（二进制帧 + 多路复用 Channel） | `topology.json` + WAL/Snapshot | `amqp091-go`、`pika`、`amqplib`、Spring AMQP | 支持 `direct`/`fanout`/`topic`/`headers` 路由、持久化队列、QoS 预取、`Ack`/`Nack`/`Reject`/多跳 DLX、消息/队列 TTL、`Confirm.Select` 与 `mandatory` 退回；无 AMQP 1.0、Management HTTP `:15672`、Streams/Quorum/事务 |
+| **NATS Core**（`nats`） | NATS Server 2.x（Core NATS） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` 环形日志 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups 轮询、`PUB`/`HPUB` + `NATS/1.0` Headers、`UNSUB max_msgs`、`echo:false`、Request-Reply 与 `503 No Responders`；无 JetStream、NKey/JWT、集群/Leaf Nodes |
+| **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector（OTLP/HTTP v1） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL | OTel SDK（Go/Python/Node/Java）、`curl` | 支持 `/v1/traces`、`/v1/metrics`（Gauge/Sum/Histogram）、`/v1/logs`（JSON/手写 Protobuf/gzip/CORS）及 MidBox 零开销自监控（进程/服务指标、控制台 Trace 与 slog 镜像）；无 OTLP/gRPC `:4317`、PromQL/TraceQL |
 
-### 全局通用边界（全部 6 款引擎适用）
+### 全局通用边界（全部 10 款引擎适用）
 
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | 分布式集群 / 主从复制 / HA | 支持分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
 | TLS / mTLS 传输加密 | 原生支持 TLS 端口与双向证书 | **❌ 不支持** | 全部监听明文 TCP/HTTP/WS（默认绑定 `127.0.0.1`），对外暴露请前置反代终结 TLS |
-| 多用户 RBAC / 细粒度 ACL | 完整多角色权限体系 | **❌ 不支持** | 仅提供轻量单组静态凭据（Redis `password`、S3 `access_key`/`secret_key`、MQTT `username`/`password`） |
+| 多用户 RBAC / 细粒度 ACL | 完整多角色权限体系 | **❌ 不支持** | 仅提供轻量单组静态凭据（Redis `password`、S3 `access_key`/`secret_key`、MQTT/SMTP/RabbitMQ `username`/`password`、NATS `auth_token` 或 `username`/`password`） |
 | 数据目录隔离与备份 | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷走目录即可完整备份 |
 
 ---
@@ -166,7 +170,79 @@
 
 ---
 
+## 7. SMTP Mail Catcher（`smtp`）— 对标 Mailpit / MailHog（RFC 5321/5322）
+
+- **默认地址**：`127.0.0.1:1025`（纯 TCP SMTP/ESMTP）
+- **配置参数（`Options`）**：`username`（默认 `""`）、`password`（默认 `""`）、`max_messages`（int `10-50000`，默认 `500`）、`max_size_mb`（int `1-100`，默认 `10`）、`persist`（bool，默认 `true`）
+- **控制台工作台（`mail`）**：Inbox（SplitBrowser 列表 + 沙箱 `<iframe sandbox="">` HTML 预览 / 纯文本 / Headers / Raw `.eml` / 附件下载 / 一键复制 OTP 验证码）、Send Test Email 抽屉与 Quick Start（`seed_demo` 及 Go/Python/Node/`swaks` 示例）。
+
+### 与官方 SMTP / 邮件捕获工具横向对比
+
+| 能力模块 | 官方 SMTP / Mailpit 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **ESMTP 命令与状态机** | `HELO`/`EHLO`、`MAIL FROM`、`RCPT TO`、`DATA`、`RSET`、`NOOP`、`VRFY`、`HELP`、`QUIT` | **✅ 已支持** | ✅ 完整支持以上全部命令；`EHLO` 声明 `SIZE`、`8BITMIME`、`PIPELINING`、`AUTH PLAIN LOGIN`；支持 `MAIL FROM` 的 `SIZE=`/`BODY=` 与空发件人 `<>`、多 `RCPT TO`、RFC 5321 点号反转义（dot-unstuffing）、有界行内存防护与严格 EOF 校验（未以 `\r\n.\r\n` 结束时不落盘截断邮件） |
+| **认证与大小限制** | `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`、`SIZE` 限制 | **🟡 部分支持** | ✅ 支持一步与两步 `AUTH PLAIN` 及 `AUTH LOGIN`（`username`/`password` 均为空时允许匿名，否则强制认证）；严格执行 `max_size_mb`（超限返回 `552`）<br>❌ 不支持 `CRAM-MD5`/`XOAUTH2`、不支持 `STARTTLS`/SMTPS（`:465`） |
+| **MIME 解析与 OTP 提取** | 多层 Multipart、编码解码、附件下载、验证码识别 | **✅ 已支持** | ✅ 纯标准库解析 RFC 2047 UTF-8/Latin-1 邮件头、递归 Multipart（提取 `text/plain`、`text/html` 与附件）、`base64`/`quoted-printable` 解码、安全附件下载（防路径穿越）及中英文 4-8 位 OTP 验证码自动提取 |
+| **存储、外发与收件协议** | 邮件持久化、SMTP 外发中继、IMAP/POP3 | **🟡 部分支持** | ✅ 开启 `persist` 时原子落盘 `<DataDir>/messages/<id>.eml` + `index.jsonl` 索引，支持启动恢复、按 `max_messages` 自动淘汰与索引压缩<br>❌ 仅本地捕获不执行真实 MX/SMTP 外发中继，不支持 DKIM/SPF/DMARC 校验与 IMAP/POP3 |
+| **未支持报错行为** | RFC 5321 标准响应码 | **✅ 对齐** | 未知命令返回 `500`、参数错误 `501`、命令顺序错 `503`、未认证 `530`、认证失败 `535`、超大小上限 `552` |
+
+---
+
+## 8. RabbitMQ (`rabbitmq`) — 对标 RabbitMQ 3.x（AMQP 0-9-1）
+
+- **默认地址**：`127.0.0.1:5672`（纯 TCP AMQP 0-9-1，连接串 `amqp://guest:guest@127.0.0.1:5672/`）
+- **配置参数（`Options`）**：`username`（默认 `guest`）、`password`（默认 `guest`）、`vhost`（默认 `/`）、`max_queue_messages`（int `100-5000000`，默认 `100000`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）
+- **控制台工作台（`amqp`）**：Queues（无损 Peek / 绑定 / 清空 / 删除 / 新建队列）、Exchanges（绑定管理 / 新建交换机）、Publish & Live Activity、Quick Start（`seed_demo`、活跃连接与 `amqp091-go`/`pika`/`amqplib`/Spring AMQP 示例）及底部 `⌘J` Quick Publish 面板。
+
+### 与官方 RabbitMQ 3.x（AMQP 0-9-1）横向对比
+
+| 能力模块 | 官方 RabbitMQ 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **线协议、帧与多路复用** | AMQP 0-9-1 帧编解码、Field Table、Channel 多路复用、Heartbeat、认证 | **✅ 已支持** | ✅ 完整 `AMQP\x00\x00\x09\x01` 握手、`Method`/`Header`/`Body`/`Heartbeat` 帧与 `0xCE` 帧尾校验、16 种 Field Table/Array 类型（嵌套深度上限 32）、全套 14 项 `BasicProperties`、多路复用 `Channel.Open`/`Flow`/`Close`、`Connection.Tune` 心跳与 `PLAIN`/`AMQPLAIN` 鉴权（失败返回 `403 ACCESS_REFUSED`） |
+| **Exchange 与路由** | `direct`/`fanout`/`topic`/`headers`、内置交换机、E2E 绑定 | **✅ 已支持** | ✅ 内置 `""`、`amq.direct`、`amq.fanout`、`amq.topic`、`amq.headers`；完整支持 `direct`、`fanout`、`topic`（`*`/`#` 通配符）与 `headers`（`x-match: all/any` 与跨类型数值比较）；支持 `Exchange.Declare`/`Delete`（`passive`/`durable`/`auto-delete`/`internal`）<br>❌ 不支持 Exchange-to-Exchange（`Exchange.Bind`）与 Alternate Exchange |
+| **Queue、消费与 QoS** | 队列属性、`Basic.Publish`/`Get`/`Consume`/`Cancel`、`Basic.Qos`、`Basic.Ack`/`Nack`/`Reject`/`Recover` | **✅ 已支持** | ✅ 支持自动命名 `amq.gen-*`、`durable`/`exclusive`/`auto-delete`、`Queue.Bind`/`Unbind`/`Purge`/`Delete`；支持多帧 `Basic.Publish` 与 `mandatory` 未路由 `Basic.Return`、消费者轮询派发、单连接 FIFO 投递保序（严格单调 `deliveryTag` 及 `Consume-Ok`/`Recover-Ok` 顺序保证）、单消费者与 Channel 级 `Basic.Qos` 预取、`Ack`/`Nack`/`Reject`（`multiple`/`requeue`）与 `Basic.Recover` |
+| **Publisher Confirms、TTL 与 DLX** | `Confirm.Select`、消息/队列 TTL、死信交换机（`x-dead-letter-*`） | **✅ 已支持** | ✅ 支持 `Confirm.Select` 同步发布确认、`x-message-ttl` 与单条消息 `expiration` 过期清理，以及 `x-dead-letter-exchange`/`x-dead-letter-routing-key` 死信转发（写入 `x-death` 并在多跳 DLX 中保留 `x-first-death-*`，最大跳数 8） |
+| **高阶特性与管理面** | AMQP 1.0、Quorum/Stream/Priority 队列、事务 `Tx.*`、Management HTTP `:15672` | **❌ 不支持** | 未实现 AMQP 1.0、AMQPS（`:5671`）、Quorum/Stream/Priority 队列、`Tx.Select/Commit/Rollback`、RabbitMQ Management HTTP API（`:15672`，由 MidBox 统一控制台取代）、Federation/Shovel 与集群 |
+| **持久化与未支持行为** | 拓扑与消息持久化、标准 AMQP 错误码 | **✅ 对齐** | ✅ 原子 `topology.json` + JSONL WAL（`messages.wal`）与原子快照压缩（`messages.snap`，支持最大 64 MiB 单条消息重放）；标准 AMQP 通道/连接错误码：`403 ACCESS_REFUSED`、`404 NOT_FOUND`、`405 RESOURCE_LOCKED`、`406 PRECONDITION_FAILED`、`501 FRAME_ERROR`、`504 CHANNEL_ERROR`、`505 UNEXPECTED_FRAME` |
+
+---
+
+## 9. NATS Core（`nats`）— 对标 NATS Server 2.x（Core NATS）
+
+- **默认地址**：`127.0.0.1:4222`（纯 TCP Core NATS 协议）
+- **配置参数（`Options`）**：`auth_token`（默认 `""`）、`username`（默认 `""`）、`password`（默认 `""`）、`max_payload_kb`（int `64-65536`，默认 `1024`）、`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_history`（bool，默认 `true`）
+- **控制台工作台（`nats`）**：Live Stream（Subject 通配符过滤、Headers/Payload/Reply-To 抽屉、在线 Publish 与 Request-Reply 测试器）、Subscriptions、Clients（支持 Kick）、Quick Start（`seed_demo` 及 `nats` CLI / `nats.go` / `nats.py` / `nats.js` 示例）及底部 `⌘J` Quick Publish 面板。
+
+### 与官方 NATS Server 2.x 横向对比
+
+| 能力模块 | 官方 NATS Server 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 部分支持** | ✅ 完整 `INFO`/`CONNECT` 握手、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项，以及静态 `auth_token` 或 `user`/`pass` 认证<br>❌ 不支持 NKey、JWT/Account 多租户、WebSocket 与 TLS |
+| **Subject 路由与 Queue Group** | 零分配 `*`/`>` 通配符、Queue Group 负载均衡、`UNSUB <sid> <max_msgs>` | **✅ 已支持** | ✅ Subject Trie 支持 `*`（单段）与 `>`（尾段）通配符、Queue Group 轮询分发（含并发 `max_msgs` 耗尽自动回退其他在线成员不丢消息）、`echo:false` 自发屏蔽与 `UNSUB <sid> [max_msgs]` 自动退订 |
+| **Headers 与 Request-Reply** | `PUB`/`HPUB`、`MSG`/`HMSG`、`NATS/1.0` Headers、`503 No Responders` | **✅ 已支持** | ✅ 完整 `PUB`/`HPUB` 与 `MSG`/`HMSG` 编解码、严格校验 `NATS/1.0` 头块与 `max_payload_kb` 上限、向未声明 `headers:true` 的订阅者自动降级为 `MSG`、支持 Reply-To 请求-响应及无订阅者时即时返回 `503 No Responders` `HMSG` |
+| **JetStream 与拓扑扩展** | JetStream（Streams/Consumers/KV/Object Store）、Leaf Nodes、Gateways、集群 | **❌ 不支持** | 聚焦 Core NATS 内存发布订阅与请求响应；不实现 JetStream 持久化流与 KV/Object Store（轻量消息历史经 `history.jsonl` 持久化供控制台回溯） |
+| **未支持报错行为** | 标准 `-ERR` 响应 | **✅ 对齐** | 未知指令返回 `-ERR 'Unknown Protocol Operation'`，非法 Subject/Header 返回 `-ERR 'Invalid Subject'`/`-ERR 'Invalid Header'`，超载荷返回 `-ERR 'Maximum Payload Violation'`，鉴权失败返回 `-ERR 'Authorization Violation'` |
+
+---
+
+## 10. OTLP Telemetry（`otlp`）— 对标 OpenTelemetry Collector（OTLP/HTTP v1）
+
+- **默认地址**：`127.0.0.1:4318`（OTLP/HTTP JSON & Protobuf，内置 `/v1/traces`、`/v1/metrics`、`/v1/logs`、`/health`）
+- **配置参数（`Options`）**：`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-100000`，默认 `5000`）、`max_metrics`（int `100-100000`，默认 `5000`）、`max_logs`（int `100-100000`，默认 `5000`）、`persist`（bool，默认 `true`）
+- **控制台工作台（`observability`）**：Traces（过滤列表 + 父子 Trace Waterfall 瀑布图 + Span Attributes/Events 抽屉）、Metrics（高亮 `midbox.*` 序列 + 响应式 SVG Sparkline + 采样点表）、Logs（严重级/服务/Trace 过滤 + 点击 `trace_id` 跳转 Waterfall）与 Quick Start（自监控说明、`seed_demo` 及 `curl`/Go/Python/Node OTel SDK 示例）。
+
+### 与官方 OpenTelemetry Collector 横向对比
+
+| 能力模块 | 官方 OTel Collector 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **OTLP/HTTP 摄入与编码** | `/v1/traces`、`/v1/metrics`、`/v1/logs`（JSON & Protobuf、gzip、CORS） | **✅ 已支持** | ✅ 完整支持 `POST /v1/traces`、`/v1/metrics`、`/v1/logs` 与 `GET /health`；同时支持 OTLP JSON（`application/json`）与零外部依赖手写 OTLP Protobuf v1 解码（`application/x-protobuf`）、`Content-Encoding: gzip` 解压及浏览器 CORS 预检；Metrics 支持 `Gauge`、`Sum` 与 `Histogram`（含 packed/unpacked 桶边界）<br>❌ 不支持 `Summary`、`ExponentialHistogram` 与 OTLP/gRPC（`:4317`） |
+| **MidBox 零开销自监控** | Collector 自监控指标、内部 Trace 与日志 | **✅ 已支持** | ✅ 通过 `core.TelemetryHub`（关闭时 `atomic.Bool` 零开销快路径）自动采集宿主进程指标（`midbox.process.*`）、各运行中间件指标（`midbox.service.*`）、控制台 `/api/*` HTTP Trace、Supervisor 生命周期 Span/Log 与 `slog` 日志镜像；显式排除 `/api/health` 与 `/services/otlp/inspect` 彻底避免自监控反馈死循环 |
+| **持久化与查询能力** | 后端存储（Jaeger/Tempo/Prometheus/Loki）、PromQL/TraceQL/LogQL、导出管线 | **🟡 部分支持** | ✅ 有界环形内存存储 + 原子 JSONL WAL 落盘与自动压缩（`traces.jsonl`/`metrics.jsonl`/`logs.jsonl`），支持按服务/Trace/时间/严重级/关键词过滤检索<br>❌ 不支持 PromQL/TraceQL/LogQL、尾部采样、告警规则与外部导出管线 |
+| **未支持报错行为** | 标准 HTTP / OTLP 状态码 | **✅ 对齐** | 非 `POST` 返回 `405`，畸形 JSON/Protobuf/gzip 返回 `400`，未知路径返回 `404`，超请求体上限返回 `413` |
+
+---
+
 ## 快速选型建议
 
 - **放心直接使用 MidBox**：本地开发与多服务联调、CI/CD 集成测试（免 Docker、百毫秒冷启动）、原型演示、离线/边缘单机工具、中小型可控单机负载。
-- **建议切回官方组件**：需要跨节点高可用/主从复制/自动故障转移、需要原生存取控制（IAM/SCRAM/多租户 ACL/mTLS）、或强依赖某引擎特定高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎）。
+- **建议切回官方组件**：需要跨节点高可用/主从复制/自动故障转移、需要原生存取控制（IAM/SCRAM/多租户 ACL/mTLS）、或强依赖某引擎特定高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继/STARTTLS、RabbitMQ AMQP 1.0/Quorum/Streams、NATS JetStream、OTLP/gRPC/PromQL）。

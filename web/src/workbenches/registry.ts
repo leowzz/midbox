@@ -26,6 +26,10 @@ const WORKBENCH_REGISTRY: Record<string, LazyWorkbench> = {
   document: lazy(() => import("./document/MongoWorkbench")),
   storage: lazy(() => import("./storage/S3Workbench")),
   pubsub: lazy(() => import("./pubsub/MqttWorkbench")),
+  mail: lazy(() => import("./mail/MailWorkbench")),
+  amqp: lazy(() => import("./amqp/RabbitMQWorkbench")),
+  nats: lazy(() => import("./nats/NatsWorkbench")),
+  observability: lazy(() => import("./observability/OtlpWorkbench")),
 };
 
 export function resolveWorkbench(service: ServiceSnapshot): LazyWorkbench {

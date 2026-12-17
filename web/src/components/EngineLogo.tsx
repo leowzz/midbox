@@ -137,6 +137,84 @@ export function EngineLogo({ type, size = 20, className = "" }: EngineLogoProps)
         </svg>
       );
 
+    case "smtp":
+    case "mail":
+      // Crisp SMTP mail catcher envelope mark with cyan-teal accent fold
+      return (
+        <svg {...baseProps}>
+          <rect x="2.8" y="5" width="18.4" height="14" rx="2.6" fill="#0891B2" />
+          <path
+            d="M4.2 6.8L12 12.6L19.8 6.8"
+            stroke="#FFFFFF"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M4.6 17.2L9.2 12.8M19.4 17.2L14.8 12.8"
+            stroke="#CCFBF1"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            opacity="0.75"
+          />
+        </svg>
+      );
+
+    case "rabbitmq":
+    case "amqp":
+      // Official-style RabbitMQ iconic twin-ear orange block mark
+      return (
+        <svg {...baseProps}>
+          <path
+            d="M5.5 3.5H8.5C9.05 3.5 9.5 3.95 9.5 4.5V10H12V4.5C12 3.95 12.45 3.5 13 3.5H16C16.55 3.5 17 3.95 17 4.5V10H18.5C19.6 10 20.5 10.9 20.5 12V18.5C20.5 19.6 19.6 20.5 18.5 20.5H5.5C4.4 20.5 3.5 19.6 3.5 18.5V4.5C3.5 3.95 3.95 3.5 4.5 3.5H5.5Z"
+            fill="#FF6600"
+          />
+          <rect x="13.8" y="13.5" width="3.4" height="3.4" rx="0.9" fill="#FFFFFF" />
+        </svg>
+      );
+
+    case "nats":
+      // Official-style NATS split geometric blue/green messaging bubble mark
+      return (
+        <svg {...baseProps}>
+          <path
+            d="M3.5 4.8C3.5 4.08 4.08 3.5 4.8 3.5H19.2C19.92 3.5 20.5 4.08 20.5 4.8V16.2C20.5 16.92 19.92 17.5 19.2 17.5H15.4L12.4 20.8V17.5H4.8C4.08 17.5 3.5 16.92 3.5 16.2V4.8Z"
+            fill="#27AAE1"
+          />
+          <path
+            d="M12 3.5H19.2C19.92 3.5 20.5 4.08 20.5 4.8V16.2C20.5 16.92 19.92 17.5 19.2 17.5H15.4L12.4 20.8V17.5H12V3.5Z"
+            fill="#34A574"
+          />
+          <path
+            d="M7.6 14V7.2H9.6L14.4 11.7V7.2H16.4V14H14.5L9.6 9.4V14H7.6Z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case "otlp":
+    case "observability":
+      // OpenTelemetry-inspired dual-tone telescope / telemetry signal mark
+      return (
+        <svg {...baseProps}>
+          <path
+            d="M12.6 4.2L19.4 11L17.4 13L10.6 6.2L12.6 4.2Z"
+            fill="#4F46E5"
+          />
+          <path
+            d="M8.8 8.4L15.2 14.8L11.6 17.2L6.4 12L8.8 8.4Z"
+            fill="#F5A800"
+          />
+          <circle cx="7.4" cy="16.8" r="2.6" stroke="#4F46E5" strokeWidth="1.9" fill="#FFFFFF" />
+          <path
+            d="M14.2 16.8H19.5"
+            stroke="#4F46E5"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+
     case "postgres":
     case "postgresql":
       // PostgreSQL elephant mark

@@ -33,7 +33,11 @@
 | **Elasticsearch**（`es`） | `:9200` | ES 8.14 兼容 HTTP JSON | 内存倒排索引 + BM25 + 中英文分词 + WAL/Snapshot | Dev Console / Indices |
 | **MongoDB**（`mongo`） | `:27017` | `OP_MSG` / `OP_QUERY` + BSON | 内存文档 + 二级哈希索引 + 二进制 BSON WAL/Snapshot | Collections / Query & Pipeline |
 | **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML + SigV4 / 预签名 | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
-| **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS `/mqtt`） | Topic Trie 路由 + `retained.json` 持久化 | Live Stream / Retained / Clients |
+| **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS `/mqtt`） | Topic Trie 路由 + `retained.json` & `sessions.json` 持久化 | Live Stream / Retained / Clients |
+| **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（`AUTH PLAIN`/`LOGIN`） | 原子 `.eml` 文件 + `index.jsonl` 索引与淘汰 | Inbox（HTML/文本/附件/OTP）/ Send Test |
+| **RabbitMQ (AMQP)**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish & Activity |
+| **NATS Core**（`nats`） | `:4222` | Core NATS Wire（`*`/`>`、Queue Group、`HPUB`/`HMSG`） | Subject Trie 路由 + 历史环形日志 `history.jsonl` | Live Stream / Subscriptions / Clients |
+| **OTLP Telemetry**（`otlp`） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL + 自监控 | Traces Waterfall / Metrics / Logs |
 
 - **详细能力与边界**：各引擎支持的命令/API/查询聚合操作符、配置参数以及明确不支持的特性，详见 [**中间件功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)。
 - **规划扩展**：MySQL / PostgreSQL（SQLite WAL + Group Commit）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
@@ -48,7 +52,7 @@ make build
 ./dist/midbox serve
 
 # 指定启动多个中间件
-./dist/midbox serve --enable redis,s3,kafka,es,mongo,mqtt
+./dist/midbox serve --enable redis,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp
 
 # 仅启动控制面，按需在控制台手动开启中间件
 ./dist/midbox serve --no-autostart
@@ -57,29 +61,33 @@ make build
 ./dist/midbox list
 ```
 
-任何官方 SDK / CLI（`redis-cli`、`aws s3` / `minio-go`、`kcat` / `franz-go`、`mosquitto` / `paho`、`curl` / ES SDK、`mongosh` / Mongo Driver）直接连对应端口即可使用。
+任何官方 SDK / CLI（`redis-cli`、`aws s3` / `minio-go`、`kcat` / `franz-go`、`mosquitto` / `paho`、`curl` / ES SDK、`mongosh` / Mongo Driver、`swaks` / `net/smtp`、`amqp091-go` / `pika`、`nats` CLI / `nats.go`、OpenTelemetry OTLP/HTTP SDK）直接连对应端口即可使用。
 
 ## 架构目录
 
 ```text
 cmd/midbox/                 CLI 入口与插件注册
 internal/config/            多项目配置模型与原子持久化 (midbox.json)
-internal/core/              控制面接口 (Service / Inspector / Registry / Supervisor)
+internal/core/              控制面接口 (Service / Inspector / Registry / Supervisor / TelemetryHub)
 internal/console/           控制面 REST API + embed.FS 统一 Web 控制台
-internal/services/redis/    嵌入式 Redis (RESP2 / SkipList ZSet / Store / AOF)
-internal/services/s3/       嵌入式 S3 对象存储 (HTTP XML / SigV4 / Local FS Blobs)
+internal/services/redis/    嵌入式 Redis (RESP2 / SkipList ZSet / Store / AOF / Lua 5.1)
+internal/services/s3/       嵌入式 S3 对象存储 (HTTP XML / SigV4 / Local FS Blobs / Versioning)
 internal/services/kafka/    嵌入式 Kafka (Kafka Wire / Segmented Log / Consumer Groups)
-internal/services/mqtt/     嵌入式 MQTT Broker (MQTT v3.1.1 & v5 / Topic Trie / WS)
+internal/services/mqtt/     嵌入式 MQTT Broker (MQTT v3.1.1 & v5 / Topic Trie / Sessions / WS)
 internal/services/es/       嵌入式 Elasticsearch (ES HTTP JSON / Inverted Index / BM25)
-internal/services/mongo/    嵌入式 MongoDB (OP_MSG / BSON / Secondary Index / Aggregation)
+internal/services/mongo/    嵌入式 MongoDB (OP_MSG / OP_COMPRESSED / BSON / Secondary & TTL Index)
+internal/services/smtp/     嵌入式 SMTP 邮件捕获 (SMTP/ESMTP / MIME / OTP 提取 / .eml 存储)
+internal/services/rabbitmq/ 嵌入式 RabbitMQ (AMQP 0-9-1 / Exchange & Queue / QoS / DLX / WAL)
+internal/services/nats/     嵌入式 Core NATS (Subject Trie / Queue Group / Headers / Request-Reply)
+internal/services/otlp/     嵌入式 OTLP/HTTP 遥测接收器 (JSON & Protobuf / MidBox 自监控)
 web/src/workbenches/        按引擎懒加载的统一 Web 控制台工作台 (React 19 + Vite)
-test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 6 款中间件)
+test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 10 款中间件)
 docs/                       功能与兼容边界清单、冒烟测试规范、性能与资源占用基准
 ```
 
 ## 文档
 
-- [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：6 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
+- [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：10 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
 - [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：9.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 6 款引擎微基准及真实协议压测数据（6 引擎全开静默仅 12.2 MB RSS、约 8 ms 启动）。
 - [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
 

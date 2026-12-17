@@ -21,8 +21,12 @@ import (
 	"github.com/leo/midbox/internal/services/kafka"
 	"github.com/leo/midbox/internal/services/mongo"
 	"github.com/leo/midbox/internal/services/mqtt"
+	"github.com/leo/midbox/internal/services/nats"
+	"github.com/leo/midbox/internal/services/otlp"
+	"github.com/leo/midbox/internal/services/rabbitmq"
 	"github.com/leo/midbox/internal/services/redis"
 	"github.com/leo/midbox/internal/services/s3"
+	"github.com/leo/midbox/internal/services/smtp"
 )
 
 var version = "0.1.0"
@@ -49,7 +53,7 @@ func main() {
 	namespaceFlag := fs.String("ns", "", "Activate a specific namespace (creates it if missing) on startup")
 	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:8080)")
 	dataDir := fs.String("data", "", "Override root data directory")
-	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,s3,kafka,es,mongo,mqtt)")
+	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp)")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
 	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
 	debug := fs.Bool("debug", false, "Enable debug level logging")
@@ -86,6 +90,7 @@ func main() {
 
 	registry := buildRegistry()
 	supervisor := core.NewSupervisor(cfgMgr, registry, logger, version)
+	logger = core.WrapLoggerWithTelemetry(logger, supervisor)
 
 	if ns := strings.TrimSpace(*namespaceFlag); ns != "" {
 		if _, exists := cfg.Projects[ns]; !exists {
@@ -176,6 +181,10 @@ func buildRegistry() *core.Registry {
 	reg.MustRegister(mqtt.New)
 	reg.MustRegister(es.New)
 	reg.MustRegister(mongo.New)
+	reg.MustRegister(smtp.New)
+	reg.MustRegister(rabbitmq.New)
+	reg.MustRegister(nats.New)
+	reg.MustRegister(otlp.New)
 	return reg
 }
 

@@ -346,7 +346,6 @@ func (c *amqpWireClient) basicNack(ch uint16, dtag uint64, multiple, requeue boo
 
 func TestSmokeRabbitMQ(t *testing.T) {
 	env := startEnv(t)
-	_ = env.sup.Registry().Register(rabbitmq.New)
 
 	addr := env.startService(t, "rabbitmq", map[string]any{
 		"username":           "guest",

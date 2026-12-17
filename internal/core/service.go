@@ -29,7 +29,7 @@ type OptionSpec struct {
 type ServiceMeta struct {
 	Type        string       `json:"type"`
 	DisplayName string       `json:"display_name"`
-	Category    string       `json:"category"` // cache | database | storage | queue | search | registry | graph | vector
+	Category    string       `json:"category"` // cache | database | storage | queue | search | mail | observability | registry | graph | vector
 	Engine      string       `json:"engine"`   // e.g. "Memory + AOF", "Pebble + FS", "SQLite WAL"
 	Protocol    string       `json:"protocol"` // e.g. "RESP2", "S3 HTTP", "PG Wire"
 	DefaultHost string       `json:"default_host"`
