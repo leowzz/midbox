@@ -11,6 +11,7 @@
 
 # Runtime state
 /data/
+/namespaces/
 /midbox.json
 /midbox.json.tmp
 *.aof

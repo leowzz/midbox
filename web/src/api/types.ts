@@ -52,6 +52,9 @@ export interface OverviewResponse {
   version: string;
   active_project: string;
   data_dir: string;
+  config_path?: string;
+  namespaces_dir?: string;
+  namespace_config_path?: string;
   running_count: number;
   total_services: number;
   ops_per_sec: number;
@@ -62,7 +65,12 @@ export interface OverviewResponse {
 export interface ProjectSummary {
   name: string;
   description?: string;
+  active?: boolean;
   running_count: number;
+  enabled_count?: number;
+  enabled_services?: string[];
+  total_count?: number;
+  config_path?: string;
 }
 
 export interface ProjectsResponse {

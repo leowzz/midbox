@@ -209,21 +209,24 @@ export default function MqttWorkbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
-    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "stream",
-  );
+  const resolveTab = (t?: string): WorkbenchTab => {
+    if (t === "retained") return "retained";
+    if (t === "clients") return "clients";
+    if (t === "runtime" || t === "quickstart") return "runtime";
+    return "stream";
+  };
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(() => resolveTab(initialTab));
   const running = service.state === "running";
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("runtime");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
 
   // Live Stream state
@@ -811,7 +814,11 @@ client.loop_forever()`;
           { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as WorkbenchTab)}
+        onTabChange={(id) => {
+          const next = id as WorkbenchTab;
+          setActiveTab(next);
+          onTabNavigate?.(next);
+        }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           activeTab === "stream" ? (

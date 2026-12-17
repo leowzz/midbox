@@ -24,11 +24,31 @@ export const api = {
 
   listProjects: () => request<ProjectsResponse>("/api/projects"),
 
-  createProject: (body: { name: string; description: string; activate: boolean }) =>
+  createProject: (body: {
+    name: string;
+    description: string;
+    activate: boolean;
+    enabled_services?: string[];
+  }) =>
     request<{ status: string; name: string }>("/api/projects", {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  updateProject: (
+    name: string,
+    body: { description?: string; enabled_services?: string[]; sync_running?: boolean },
+  ) =>
+    request<{ status: string; name: string }>(`/api/projects/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  deleteProject: (name: string, purge = false) =>
+    request<{ deleted: string }>(
+      `/api/projects/${encodeURIComponent(name)}?purge=${purge ? "true" : "false"}`,
+      { method: "DELETE" },
+    ),
 
   activateProject: (name: string) =>
     request<{ active: string }>(`/api/projects/${encodeURIComponent(name)}/activate`, {

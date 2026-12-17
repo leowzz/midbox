@@ -74,9 +74,22 @@ func TestSmokeConsole(t *testing.T) {
 			t.Fatalf("activate project failed: status=%d body=%+v", status, act)
 		}
 
+		// Update namespace description & remembered services via PUT /api/projects/{name}.
+		status, updated := env.apiPut(t, "/api/projects/smoke-staging", map[string]any{
+			"description":      "Updated staging namespace",
+			"enabled_services": []string{"redis", "kafka"},
+			"sync_running":     false,
+		})
+		if status != http.StatusOK || updated["status"] != "updated" {
+			t.Fatalf("update project failed: status=%d body=%+v", status, updated)
+		}
+
 		_, ov := env.apiGet(t, "/api/overview")
 		if ov["active_project"] != "smoke-staging" {
 			t.Fatalf("overview active_project=%v want smoke-staging", ov["active_project"])
+		}
+		if nsCfg, ok := ov["namespace_config_path"].(string); !ok || !strings.HasSuffix(nsCfg, "smoke-staging.json") {
+			t.Fatalf("expected namespace_config_path ending with smoke-staging.json, got %v", ov["namespace_config_path"])
 		}
 
 		// Default project cannot be deleted.

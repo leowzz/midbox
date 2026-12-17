@@ -41,21 +41,20 @@ export default function RedisWorkbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<"keys" | "runtime">(
-    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "keys",
-  );
+  const resolveTab = (t?: string): "keys" | "runtime" =>
+    t === "runtime" || t === "quickstart" ? "runtime" : "keys";
+  const [activeTab, setActiveTab] = useState<"keys" | "runtime">(() => resolveTab(initialTab));
   const [snippetLang, setSnippetLang] = useState<RedisSnippetLang>("cli");
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("runtime");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
   const [db, setDb] = useState(0);
   const [pattern, setPattern] = useState("*");
@@ -470,7 +469,11 @@ console.log(await redis.get("greeting"));`,
           { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as "keys" | "runtime")}
+        onTabChange={(id) => {
+          const next = id as "keys" | "runtime";
+          setActiveTab(next);
+          onTabNavigate?.(next);
+        }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <select

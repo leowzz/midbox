@@ -5,9 +5,42 @@ import { Toast } from "@/components/ui";
 import { resolveWorkbench } from "@/workbenches/registry";
 import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
-import { NewWorkspaceModal, ServiceConfigDrawer } from "./Modals";
+import { NamespaceManagerDrawer, NewWorkspaceModal, ServiceConfigDrawer } from "./Modals";
 import { OverviewPage } from "./OverviewPage";
 import { MobileBar, MobileNav, Sidebar } from "./Sidebar";
+
+interface RouteState {
+  view: string;
+  tab?: string;
+}
+
+function parseRouteFromLocation(): RouteState {
+  const rawPath = window.location.pathname.replace(/\/+$/, "") || "/";
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get("tab") || undefined;
+
+  if (rawPath === "/" || rawPath === "/overview") {
+    return { view: "overview" };
+  }
+  if (rawPath === "/catalog") {
+    return { view: "catalog" };
+  }
+  const svcMatch = rawPath.match(/^\/services\/([^/]+)$/);
+  if (svcMatch) {
+    return { view: decodeURIComponent(svcMatch[1]), tab };
+  }
+  return { view: "overview" };
+}
+
+function formatRouteUrl(route: RouteState): string {
+  if (route.view === "overview") return "/";
+  if (route.view === "catalog") return "/catalog";
+  const base = `/services/${encodeURIComponent(route.view)}`;
+  if (route.tab) {
+    return `${base}?tab=${encodeURIComponent(route.tab)}`;
+  }
+  return base;
+}
 
 function readInitialTheme(): "light" | "dark" {
   try {
@@ -19,13 +52,43 @@ function readInitialTheme(): "light" | "dark" {
 
 export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
-  const [view, setView] = useState<string>("overview");
-  const [workbenchTab, setWorkbenchTab] = useState<string | undefined>(undefined);
+  const [route, setRoute] = useState<RouteState>(parseRouteFromLocation);
+  const view = route.view;
+  const workbenchTab = route.tab;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
 
-  const openView = useCallback((nextView: string, tab?: string) => {
-    setWorkbenchTab(tab);
-    setView(nextView);
+  const navigate = useCallback((nextView: string, tab?: string, replace = false) => {
+    const next: RouteState =
+      nextView === "overview" || nextView === "catalog"
+        ? { view: nextView }
+        : { view: nextView, tab };
+    const nextUrl = formatRouteUrl(next);
+    const currentUrl = window.location.pathname + window.location.search;
+    if (replace) {
+      window.history.replaceState(next, "", nextUrl);
+    } else if (nextUrl !== currentUrl) {
+      window.history.pushState(next, "", nextUrl);
+    }
+    setRoute(next);
+  }, []);
+
+  const openView = useCallback(
+    (nextView: string, tab?: string) => {
+      navigate(nextView, tab, false);
+    },
+    [navigate],
+  );
+
+  // Sync browser Back / Forward (popstate) and ensure initial history entry carries state.
+  useEffect(() => {
+    const initial = parseRouteFromLocation();
+    window.history.replaceState(initial, "", formatRouteUrl(initial));
+
+    const onPopState = () => {
+      setRoute(parseRouteFromLocation());
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -35,6 +98,7 @@ export function App() {
 
   const [configTarget, setConfigTarget] = useState<ServiceSnapshot | null>(null);
   const [newProjOpen, setNewProjOpen] = useState(false);
+  const [nsManagerOpen, setNsManagerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [toastState, setToastState] = useState<{ msg: string | null; isError: boolean }>({
@@ -127,7 +191,7 @@ export function App() {
       try {
         await api.activateProject(name);
         await refreshAll();
-        showToast(`Workspace: ${name}`);
+        showToast(`Namespace: ${name}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
@@ -136,10 +200,46 @@ export function App() {
   );
 
   const handleCreateProject = useCallback(
-    async (name: string, description: string) => {
+    async (name: string, description: string, enabledServices: string[]) => {
       try {
-        await api.createProject({ name, description, activate: true });
-        showToast("Workspace created");
+        await api.createProject({
+          name,
+          description,
+          activate: true,
+          enabled_services: enabledServices,
+        });
+        showToast(`Namespace "${name}" created`);
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        throw err;
+      }
+    },
+    [refreshAll, showToast],
+  );
+
+  const handleUpdateProject = useCallback(
+    async (
+      name: string,
+      payload: { description: string; enabled_services: string[]; sync_running: boolean },
+    ) => {
+      try {
+        await api.updateProject(name, payload);
+        showToast(`Namespace "${name}" saved`);
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        throw err;
+      }
+    },
+    [refreshAll, showToast],
+  );
+
+  const handleDeleteProject = useCallback(
+    async (name: string, purge: boolean) => {
+      try {
+        await api.deleteProject(name, purge);
+        showToast(`Namespace "${name}" deleted`);
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
@@ -196,8 +296,14 @@ export function App() {
       },
       { id: "a-refresh", label: "Refresh Metrics", hint: "Action", run: () => void refreshAll() },
       {
+        id: "a-manage-ns",
+        label: "Manage Namespaces",
+        hint: "Drawer",
+        run: () => setNsManagerOpen(true),
+      },
+      {
         id: "a-new-ws",
-        label: "New Workspace",
+        label: "New Namespace",
         hint: "Action",
         run: () => setNewProjOpen(true),
       },
@@ -236,8 +342,8 @@ export function App() {
       if (p.name !== activeProject) {
         items.push({
           id: `ws-${p.name}`,
-          label: `Switch workspace → ${p.name}`,
-          hint: "Workspace",
+          label: `Switch namespace → ${p.name}`,
+          hint: "Namespace",
           run: () => void handleActivateProject(p.name),
         });
       }
@@ -261,6 +367,26 @@ export function App() {
     [services, view],
   );
 
+  const availableMetas = useMemo(() => services.map((s) => s.meta), [services]);
+
+  // Redirect invalid deep-linked service URLs back to Overview once services load.
+  useEffect(() => {
+    if (services.length > 0 && view !== "overview" && view !== "catalog" && !activeService) {
+      navigate("overview", undefined, true);
+    }
+  }, [services.length, view, activeService, navigate]);
+
+  // Keep browser tab title aligned with current view for readable Back/Forward history.
+  useEffect(() => {
+    if (view === "overview") {
+      document.title = `MidBox · ${activeProject}`;
+    } else if (view === "catalog") {
+      document.title = `Engine Catalog · MidBox`;
+    } else if (activeService) {
+      document.title = `${activeService.meta.display_name} · MidBox`;
+    }
+  }, [view, activeProject, activeService]);
+
   const ActiveWorkbench = activeService ? resolveWorkbench(activeService) : null;
 
   return (
@@ -278,6 +404,7 @@ export function App() {
         onSelectView={(v) => openView(v)}
         onSelectProject={(n) => void handleActivateProject(n)}
         onNewProject={() => setNewProjOpen(true)}
+        onManageNamespaces={() => setNsManagerOpen(true)}
         onCopyDataDir={() => {
           if (overview?.data_dir) void copyText(overview.data_dir, "Copied data directory");
         }}
@@ -303,6 +430,7 @@ export function App() {
             onRefresh={() => void refreshAll()}
             onCopy={(t) => void copyText(t)}
             onOpenWorkbench={openView}
+            onManageNamespaces={() => setNsManagerOpen(true)}
             onConfigure={setConfigTarget}
             onServiceAction={(t, a) => void handleServiceAction(t, a)}
           />
@@ -325,6 +453,7 @@ export function App() {
               project={activeProject}
               service={activeService}
               initialTab={workbenchTab}
+              onTabNavigate={(tab) => navigate(activeService.meta.type, tab, false)}
               onCopy={(t) => void copyText(t)}
               onToast={showToast}
               onRefresh={refreshAll}
@@ -343,8 +472,26 @@ export function App() {
         onSave={handleSaveConfig}
       />
 
+      <NamespaceManagerDrawer
+        open={nsManagerOpen}
+        activeProject={activeProject}
+        projects={projects}
+        availableServices={availableMetas}
+        namespacesDir={overview?.namespaces_dir || ""}
+        onClose={() => setNsManagerOpen(false)}
+        onCopy={(t, label) => void copyText(t, label)}
+        onActivate={handleActivateProject}
+        onNewNamespace={() => {
+          setNsManagerOpen(false);
+          setNewProjOpen(true);
+        }}
+        onUpdateNamespace={handleUpdateProject}
+        onDeleteNamespace={handleDeleteProject}
+      />
+
       <NewWorkspaceModal
         open={newProjOpen}
+        availableServices={availableMetas}
         onClose={() => setNewProjOpen(false)}
         onCreate={handleCreateProject}
       />

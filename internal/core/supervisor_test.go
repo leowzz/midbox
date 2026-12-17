@@ -112,3 +112,53 @@ func TestSupervisorShutdownPreservesEnabled(t *testing.T) {
 		t.Fatalf("expected redis enabled=true to be preserved across Shutdown")
 	}
 }
+
+func TestNamespaceConfigAndRememberedServices(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "midbox.json")
+	cfgMgr, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(redis.New)
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	// Create namespace "dev" remembering redis as enabled.
+	if err := sup.CreateProjectWithServices("dev", "dev ns", []string{"redis"}); err != nil {
+		t.Fatalf("create dev namespace: %v", err)
+	}
+	port := getFreePort(t)
+	if err := sup.UpdateServiceConfig(context.Background(), "dev", "redis", "127.0.0.1", port, nil); err != nil {
+		t.Fatalf("update dev redis port: %v", err)
+	}
+
+	// Activating "dev" should automatically start remembered enabled services.
+	if err := sup.ActivateProject(context.Background(), "dev"); err != nil {
+		t.Fatalf("activate dev: %v", err)
+	}
+	svcs, err := sup.ListServices("dev")
+	if err != nil || len(svcs) != 1 || svcs[0].State != core.StateRunning {
+		t.Fatalf("expected dev/redis running after ActivateProject, got %+v err=%v", svcs, err)
+	}
+
+	// UpdateProject can update description and remembered enabled services and sync running state.
+	newDesc := "updated dev ns"
+	empty := []string{}
+	if err := sup.UpdateProject(context.Background(), "dev", &newDesc, &empty, true); err != nil {
+		t.Fatalf("update dev project: %v", err)
+	}
+	svcs, _ = sup.ListServices("dev")
+	if svcs[0].State != core.StateStopped || svcs[0].Enabled {
+		t.Fatalf("expected dev/redis stopped & disabled after sync update, got state=%s enabled=%v", svcs[0].State, svcs[0].Enabled)
+	}
+	for _, p := range sup.ListProjects() {
+		if p.Name == "dev" {
+			if p.Description != newDesc || p.ConfigPath != cfgMgr.NamespacePath("dev") {
+				t.Fatalf("unexpected dev summary: %+v", p)
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ export interface WorkbenchProps {
   project: string;
   service: ServiceSnapshot;
   initialTab?: string;
+  onTabNavigate?: (tab: string) => void;
   onCopy: (text: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
   onRefresh: () => Promise<void>;

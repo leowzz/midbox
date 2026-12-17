@@ -222,6 +222,7 @@ export default function MongoWorkbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onRefresh,
@@ -231,14 +232,15 @@ export default function MongoWorkbench({
   const defaultDbOpt = String(service.options?.default_db || "test");
   const running = service.state === "running";
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
-    initialTab === "runtime" || initialTab === "quickstart" ? "quickstart" : "collections",
-  );
+  const resolveTab = (t?: string): WorkbenchTab => {
+    if (t === "query") return "query";
+    if (t === "runtime" || t === "quickstart") return "quickstart";
+    return "collections";
+  };
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(() => resolveTab(initialTab));
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("quickstart");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
   const [databases, setDatabases] = useState<MongoDatabaseEntry[]>([]);
   const [activeDb, setActiveDb] = useState<string>(defaultDbOpt);
@@ -912,7 +914,11 @@ export default function MongoWorkbench({
           { id: "quickstart", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as WorkbenchTab)}
+        onTabChange={(id) => {
+          const next = id as WorkbenchTab;
+          setActiveTab(next);
+          onTabNavigate?.(next);
+        }}
         allowWhenStopped={activeTab === "quickstart"}
         contextSlot={
           <div className="flex items-center gap-1.5">

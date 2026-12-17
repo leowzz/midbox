@@ -9,17 +9,16 @@ import {
   Terminal,
 } from "lucide-react";
 import type { ServiceSnapshot } from "@/api/types";
+import { EngineLogo } from "@/components/EngineLogo";
 import {
   AddrChip,
   Button,
-  EngineDot,
   IconButton,
   Kbd,
   SegmentedTabs,
   StatusPill,
   type SegmentedTabItem,
 } from "@/components/ui";
-import { getEngineVisual } from "@/workbenches/theme";
 
 export interface WorkbenchDockConfig {
   title: string;
@@ -62,7 +61,6 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   const running = service.state === "running";
   const addr = `${service.host}:${service.port}`;
-  const visual = getEngineVisual(service.meta.type);
 
   const [dockHeight, setDockHeight] = useState(dock?.defaultHeight ?? 230);
   const draggingDockRef = useRef(false);
@@ -109,7 +107,7 @@ export function WorkbenchShell({
       <header className="min-h-[50px] px-4 md:px-5 py-2 border-b border-line bg-surface flex items-center justify-between gap-3 flex-wrap shrink-0">
         <div className="flex items-center gap-2.5 flex-wrap min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <EngineDot colorVar={visual.colorVar} size={8} />
+            <EngineLogo type={service.meta.type} size={20} />
             <h1 className="m-0 text-[15.5px] font-semibold tracking-[-0.02em] text-ink truncate">
               {service.meta.display_name}
             </h1>
@@ -174,7 +172,7 @@ export function WorkbenchShell({
             <div className="flex items-start justify-between gap-4 flex-wrap">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <EngineDot colorVar={visual.colorVar} size={8} />
+                  <EngineLogo type={service.meta.type} size={20} />
                   <strong className="text-[15px] font-semibold text-ink">
                     {service.meta.display_name} is {service.state}
                   </strong>

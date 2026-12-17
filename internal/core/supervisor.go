@@ -33,29 +33,34 @@ type managedInstance struct {
 	options   map[string]any
 }
 
-// ProjectSummary summarizes a configured workspace and its active service count.
+// ProjectSummary summarizes a configured namespace and its active/remembered services.
 type ProjectSummary struct {
-	Name         string `json:"name"`
-	Description  string `json:"description,omitempty"`
-	Active       bool   `json:"active"`
-	RunningCount int    `json:"running_count"`
-	TotalCount   int    `json:"total_count"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	Active          bool     `json:"active"`
+	RunningCount    int      `json:"running_count"`
+	EnabledCount    int      `json:"enabled_count"`
+	EnabledServices []string `json:"enabled_services"`
+	TotalCount      int      `json:"total_count"`
+	ConfigPath      string   `json:"config_path"`
 }
 
 // SystemOverview provides host process telemetry for the console header.
 type SystemOverview struct {
-	Version       string  `json:"version"`
-	ActiveProject string  `json:"active_project"`
-	RunningCount  int     `json:"running_count"`
-	TotalServices int     `json:"total_services"`
-	TotalOps      int64   `json:"total_ops"`
-	OpsPerSec     float64 `json:"ops_per_sec"`
-	Connections   int64   `json:"connections"`
-	MemoryMB      float64 `json:"memory_mb"`
-	Goroutines    int     `json:"goroutines"`
-	UptimeSeconds int64   `json:"uptime_seconds"`
-	ConfigPath    string  `json:"config_path"`
-	DataDir       string  `json:"data_dir"`
+	Version             string  `json:"version"`
+	ActiveProject       string  `json:"active_project"`
+	RunningCount        int     `json:"running_count"`
+	TotalServices       int     `json:"total_services"`
+	TotalOps            int64   `json:"total_ops"`
+	OpsPerSec           float64 `json:"ops_per_sec"`
+	Connections         int64   `json:"connections"`
+	MemoryMB            float64 `json:"memory_mb"`
+	Goroutines          int     `json:"goroutines"`
+	UptimeSeconds       int64   `json:"uptime_seconds"`
+	ConfigPath          string  `json:"config_path"`
+	NamespacesDir       string  `json:"namespaces_dir"`
+	NamespaceConfigPath string  `json:"namespace_config_path"`
+	DataDir             string  `json:"data_dir"`
 }
 
 // Supervisor orchestrates middleware lifecycles across isolated projects.
@@ -94,22 +99,46 @@ func (s *Supervisor) ConfigSnapshot() config.Config {
 	return s.cfgMgr.Snapshot()
 }
 
-// StartEnabled starts all services marked enabled across configured projects.
-// Startup failures on individual services are recorded without aborting the control plane.
+// StartEnabled starts all services marked enabled across configured namespaces,
+// prioritizing the active namespace first so it wins any overlapping ports.
 func (s *Supervisor) StartEnabled(ctx context.Context) {
 	cfg := s.cfgMgr.Snapshot()
-	for projectName, proj := range cfg.Projects {
-		for svcType, svcCfg := range proj.Services {
-			if !svcCfg.Enabled {
-				continue
-			}
-			if _, ok := s.registry.Meta(svcType); !ok {
-				s.logger.Warn("skipping unregistered service in config", "project", projectName, "service", svcType)
-				continue
-			}
-			if err := s.StartService(ctx, projectName, svcType); err != nil {
-				s.logger.Warn("failed to auto-start service", "project", projectName, "service", svcType, "err", err)
-			}
+	if cfg.ActiveProject != "" {
+		s.StartProjectEnabled(ctx, cfg.ActiveProject)
+	}
+	names := make([]string, 0, len(cfg.Projects))
+	for name := range cfg.Projects {
+		if name != cfg.ActiveProject {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		s.StartProjectEnabled(ctx, name)
+	}
+}
+
+// StartProjectEnabled starts all services remembered as enabled=true inside the given namespace.
+func (s *Supervisor) StartProjectEnabled(ctx context.Context, projectName string) {
+	cfg := s.cfgMgr.Snapshot()
+	proj, ok := cfg.Projects[projectName]
+	if !ok {
+		return
+	}
+	svcNames := make([]string, 0, len(proj.Services))
+	for svcType, svcCfg := range proj.Services {
+		if svcCfg.Enabled {
+			svcNames = append(svcNames, svcType)
+		}
+	}
+	sort.Strings(svcNames)
+	for _, svcType := range svcNames {
+		if _, ok := s.registry.Meta(svcType); !ok {
+			s.logger.Warn("skipping unregistered service in config", "project", projectName, "service", svcType)
+			continue
+		}
+		if err := s.StartService(ctx, projectName, svcType); err != nil {
+			s.logger.Warn("failed to auto-start service", "project", projectName, "service", svcType, "err", err)
 		}
 	}
 }
@@ -350,17 +379,24 @@ func (s *Supervisor) ListProjects() []ProjectSummary {
 	out := make([]ProjectSummary, 0, len(cfg.Projects))
 	for name, proj := range cfg.Projects {
 		running := 0
+		enabledSvcs := make([]string, 0, len(metas))
 		for _, m := range metas {
 			if inst, ok := s.instances[instanceKey{project: name, service: m.Type}]; ok && inst.state == StateRunning {
 				running++
 			}
+			if sc, ok := proj.Services[m.Type]; ok && sc.Enabled {
+				enabledSvcs = append(enabledSvcs, m.Type)
+			}
 		}
 		out = append(out, ProjectSummary{
-			Name:         name,
-			Description:  proj.Description,
-			Active:       name == cfg.ActiveProject,
-			RunningCount: running,
-			TotalCount:   len(metas),
+			Name:            name,
+			Description:     proj.Description,
+			Active:          name == cfg.ActiveProject,
+			RunningCount:    running,
+			EnabledCount:    len(enabledSvcs),
+			EnabledServices: enabledSvcs,
+			TotalCount:      len(metas),
+			ConfigPath:      s.cfgMgr.NamespacePath(name),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -375,12 +411,21 @@ func (s *Supervisor) ListProjects() []ProjectSummary {
 	return out
 }
 
-// CreateProject creates a new isolated project environment with non-conflicting default ports.
+// CreateProject creates a new isolated namespace environment with non-conflicting default ports.
 func (s *Supervisor) CreateProject(name, description string) error {
+	return s.CreateProjectWithServices(name, description, nil)
+}
+
+// CreateProjectWithServices creates a new isolated namespace and marks requested services as enabled.
+func (s *Supervisor) CreateProjectWithServices(name, description string, enabledServices []string) error {
 	if !validProjectName.MatchString(name) {
 		return fmt.Errorf("invalid project name %q (use 1-32 alphanumeric, _ or -)", name)
 	}
 	metas := s.registry.List()
+	enabledSet := make(map[string]bool, len(enabledServices))
+	for _, svc := range enabledServices {
+		enabledSet[svc] = true
+	}
 
 	return s.cfgMgr.Update(func(c *config.Config) error {
 		if _, exists := c.Projects[name]; exists {
@@ -400,7 +445,7 @@ func (s *Supervisor) CreateProject(name, description string) error {
 			}
 			usedPorts[port] = true
 			svcs[m.Type] = config.ServiceConfig{
-				Enabled: false,
+				Enabled: enabledSet[m.Type],
 				Host:    m.DefaultHost,
 				Port:    port,
 				Options: mergeDefaults(m, nil),
@@ -415,7 +460,69 @@ func (s *Supervisor) CreateProject(name, description string) error {
 	})
 }
 
-// SetActiveProject switches the active workspace shown in the console.
+// UpdateProject updates a namespace's description and optional remembered enabled middlewares.
+// When syncRunning is true and enabledServices is provided, running states are reconciled to match.
+func (s *Supervisor) UpdateProject(ctx context.Context, name string, description *string, enabledServices *[]string, syncRunning bool) error {
+	metas := s.registry.List()
+	var enabledSet map[string]bool
+	if enabledServices != nil {
+		enabledSet = make(map[string]bool, len(*enabledServices))
+		for _, svc := range *enabledServices {
+			if _, ok := s.registry.Meta(svc); !ok {
+				return fmt.Errorf("middleware %q is not registered", svc)
+			}
+			enabledSet[svc] = true
+		}
+	}
+
+	if err := s.cfgMgr.Update(func(c *config.Config) error {
+		proj, ok := c.Projects[name]
+		if !ok {
+			return fmt.Errorf("project %q does not exist", name)
+		}
+		if description != nil {
+			proj.Description = *description
+		}
+		if enabledSet != nil {
+			if proj.Services == nil {
+				proj.Services = make(map[string]config.ServiceConfig, len(metas))
+			}
+			for _, m := range metas {
+				sc, exists := proj.Services[m.Type]
+				if !exists {
+					sc = defaultServiceConfig(m)
+				}
+				sc.Enabled = enabledSet[m.Type]
+				proj.Services[m.Type] = sc
+			}
+		}
+		c.Projects[name] = proj
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if syncRunning && enabledSet != nil {
+		for _, m := range metas {
+			if enabledSet[m.Type] {
+				if err := s.StartService(ctx, name, m.Type); err != nil {
+					s.logger.Warn("failed to start enabled service on namespace update", "project", name, "service", m.Type, "err", err)
+				}
+			} else {
+				s.mu.RLock()
+				inst, exists := s.instances[instanceKey{project: name, service: m.Type}]
+				running := exists && (inst.state == StateRunning || inst.state == StateStarting)
+				s.mu.RUnlock()
+				if running {
+					_ = s.StopService(ctx, name, m.Type)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// SetActiveProject switches the active namespace persisted in midbox.json.
 func (s *Supervisor) SetActiveProject(name string) error {
 	return s.cfgMgr.Update(func(c *config.Config) error {
 		if _, ok := c.Projects[name]; !ok {
@@ -424,6 +531,16 @@ func (s *Supervisor) SetActiveProject(name string) error {
 		c.ActiveProject = name
 		return nil
 	})
+}
+
+// ActivateProject switches the active namespace and automatically launches any
+// middlewares remembered as enabled=true in that namespace's config file.
+func (s *Supervisor) ActivateProject(ctx context.Context, name string) error {
+	if err := s.SetActiveProject(name); err != nil {
+		return err
+	}
+	s.StartProjectEnabled(ctx, name)
+	return nil
 }
 
 // DeleteProject stops all services in a non-default project and removes its configuration.
@@ -531,18 +648,20 @@ func (s *Supervisor) Overview() SystemOverview {
 	s.mu.RUnlock()
 
 	return SystemOverview{
-		Version:       s.version,
-		ActiveProject: cfg.ActiveProject,
-		RunningCount:  running,
-		TotalServices: len(s.registry.List()),
-		TotalOps:      totalOps,
-		OpsPerSec:     opsPerSec,
-		Connections:   totalConns,
-		MemoryMB:      float64(mem.Alloc) / (1024 * 1024),
-		Goroutines:    runtime.NumGoroutine(),
-		UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
-		ConfigPath:    s.cfgMgr.Path(),
-		DataDir:       cfg.DataDir,
+		Version:             s.version,
+		ActiveProject:       cfg.ActiveProject,
+		RunningCount:        running,
+		TotalServices:       len(s.registry.List()),
+		TotalOps:            totalOps,
+		OpsPerSec:           opsPerSec,
+		Connections:         totalConns,
+		MemoryMB:            float64(mem.Alloc) / (1024 * 1024),
+		Goroutines:          runtime.NumGoroutine(),
+		UptimeSeconds:       int64(time.Since(s.startedAt).Seconds()),
+		ConfigPath:          s.cfgMgr.Path(),
+		NamespacesDir:       s.cfgMgr.NamespacesDir(),
+		NamespaceConfigPath: s.cfgMgr.NamespacePath(cfg.ActiveProject),
+		DataDir:             cfg.DataDir,
 	}
 }
 

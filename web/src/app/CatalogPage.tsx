@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "@/api/client";
 import type { CatalogResponse } from "@/api/types";
-import { EngineDot, StatusPill } from "@/components/ui";
+import { EngineLogo } from "@/components/EngineLogo";
+import { StatusPill } from "@/components/ui";
 import { getEngineVisual } from "@/workbenches/theme";
 
 export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
@@ -38,7 +39,6 @@ export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
         <div className="grid grid-cols-1 md:grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-3.5">
           {registered.map((m) => {
             const visual = getEngineVisual(m.type);
-            const Icon = visual.icon;
             return (
               <div
                 key={m.type}
@@ -47,11 +47,10 @@ export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink">
-                      <Icon className="w-4 h-4" />
+                      <EngineLogo type={m.type} size={22} />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[15px] font-semibold flex items-center gap-2 flex-wrap">
-                        <EngineDot colorVar={visual.colorVar} size={7} />
                         <span>{m.display_name}</span>
                         <StatusPill state="running" label="built-in" />
                       </div>
@@ -72,7 +71,6 @@ export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
 
           {planned.map((m) => {
             const visual = getEngineVisual(m.type);
-            const Icon = visual.icon;
             return (
               <div
                 key={m.type}
@@ -81,11 +79,10 @@ export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-muted">
-                      <Icon className="w-4 h-4" />
+                      <EngineLogo type={m.type} size={22} />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[15px] font-semibold flex items-center gap-2 flex-wrap">
-                        <EngineDot colorVar={visual.colorVar} size={7} />
                         <span>{m.display_name}</span>
                         <StatusPill state="neutral" label="roadmap" />
                       </div>

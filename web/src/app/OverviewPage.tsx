@@ -1,8 +1,8 @@
-import { RefreshCw, Rocket, RotateCw, SlidersHorizontal } from "lucide-react";
+import { FolderCog, RefreshCw, Rocket, RotateCw, SlidersHorizontal } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import type { OverviewResponse, ServiceSnapshot } from "@/api/types";
-import { AddrChip, Button, EngineDot, IconButton, StatusPill } from "@/components/ui";
-import { getEngineVisual } from "@/workbenches/theme";
+import { EngineLogo } from "@/components/EngineLogo";
+import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
 
 interface OverviewPageProps {
   overview: OverviewResponse | null;
@@ -11,6 +11,7 @@ interface OverviewPageProps {
   onRefresh: () => void;
   onCopy: (text: string) => void;
   onOpenWorkbench: (type: string, tab?: string) => void;
+  onManageNamespaces: () => void;
   onConfigure: (svc: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => void;
 }
@@ -22,6 +23,7 @@ export function OverviewPage({
   onRefresh,
   onCopy,
   onOpenWorkbench,
+  onManageNamespaces,
   onConfigure,
   onServiceAction,
 }: OverviewPageProps) {
@@ -29,11 +31,21 @@ export function OverviewPage({
     <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-[26px]">
       <div className="w-full max-w-[1120px] mx-auto flex flex-col gap-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em]">Control Plane</h1>
-            <span className="text-[11.5px] font-mono px-2.5 py-0.5 rounded-full bg-surface border border-line text-muted shadow-xs">
-              {activeProject}
-            </span>
+            <button
+              type="button"
+              onClick={onManageNamespaces}
+              title={
+                overview?.namespace_config_path
+                  ? `Manage namespaces (${overview.namespace_config_path})`
+                  : "Manage namespaces"
+              }
+              className="inline-flex items-center gap-1.5 text-[11.5px] font-mono px-2.5 py-0.5 rounded-full bg-surface border border-line text-muted hover:text-ink hover:border-line-strong shadow-xs cursor-pointer transition-colors"
+            >
+              <FolderCog className="w-3 h-3" />
+              <span>ns:{activeProject}</span>
+            </button>
           </div>
           <Button onClick={onRefresh}>
             <RefreshCw className="w-3.5 h-3.5" />
@@ -73,8 +85,6 @@ export function OverviewPage({
           {services.map((s) => {
             const running = s.state === "running";
             const addr = `${s.host}:${s.port}`;
-            const visual = getEngineVisual(s.meta.type);
-            const Icon = visual.icon;
             return (
               <div
                 key={s.meta.type}
@@ -86,17 +96,12 @@ export function OverviewPage({
                     onClick={() => onOpenWorkbench(s.meta.type)}
                     className="flex items-center gap-3 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer group"
                   >
-                    <div className="relative w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink group-hover:border-line-strong transition-colors">
-                      <Icon className="w-4 h-4" />
-                      <span
-                        className="absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-surface"
-                        style={{ backgroundColor: visual.colorVar }}
-                      />
+                    <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink group-hover:border-line-strong transition-colors">
+                      <EngineLogo type={s.meta.type} size={22} />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[15px] font-semibold tracking-[-0.015em] text-ink truncate flex items-center gap-1.5">
-                        <span className="truncate">{s.meta.display_name}</span>
-                        <EngineDot colorVar={visual.colorVar} size={6} />
+                      <div className="text-[15px] font-semibold tracking-[-0.015em] text-ink truncate">
+                        {s.meta.display_name}
                       </div>
                       <div className="text-[12px] text-muted mt-0.5 truncate">
                         {s.meta.protocol} · {s.meta.engine}

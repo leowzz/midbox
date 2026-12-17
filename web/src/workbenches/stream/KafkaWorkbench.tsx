@@ -169,20 +169,22 @@ export default function KafkaWorkbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<StreamTab>(
-    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "stream",
-  );
+  const resolveTab = (t?: string): StreamTab => {
+    if (t === "groups") return "groups";
+    if (t === "runtime" || t === "quickstart") return "runtime";
+    return "stream";
+  };
+  const [activeTab, setActiveTab] = useState<StreamTab>(() => resolveTab(initialTab));
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("runtime");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
   const [topics, setTopics] = useState<KafkaTopicInfo[]>([]);
   const [totalMessages, setTotalMessages] = useState(0);
@@ -715,7 +717,11 @@ export default function KafkaWorkbench({
           { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as StreamTab)}
+        onTabChange={(id) => {
+          const next = id as StreamTab;
+          setActiveTab(next);
+          onTabNavigate?.(next);
+        }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           activeTab === "stream" && activeTopicObj ? (

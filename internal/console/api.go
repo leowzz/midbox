@@ -51,9 +51,10 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 
-	// Projects
+	// Projects / Namespaces
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)
 	mux.HandleFunc("POST /api/projects", s.handleCreateProject)
+	mux.HandleFunc("PUT /api/projects/{name}", s.handleUpdateProject)
 	mux.HandleFunc("POST /api/projects/{name}/activate", s.handleActivateProject)
 	mux.HandleFunc("DELETE /api/projects/{name}", s.handleDeleteProject)
 
@@ -129,27 +130,52 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Activate    bool   `json:"activate"`
+		Name            string   `json:"name"`
+		Description     string   `json:"description"`
+		Activate        bool     `json:"activate"`
+		EnabledServices []string `json:"enabled_services"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if err := s.supervisor.CreateProject(strings.TrimSpace(body.Name), strings.TrimSpace(body.Description)); err != nil {
+	name := strings.TrimSpace(body.Name)
+	desc := strings.TrimSpace(body.Description)
+	if err := s.supervisor.CreateProjectWithServices(name, desc, body.EnabledServices); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if body.Activate {
-		_ = s.supervisor.SetActiveProject(strings.TrimSpace(body.Name))
+		_ = s.supervisor.ActivateProject(r.Context(), name)
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"status": "created", "name": body.Name})
+	writeJSON(w, http.StatusCreated, map[string]any{"status": "created", "name": name})
+}
+
+func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Description     *string   `json:"description"`
+		EnabledServices *[]string `json:"enabled_services"`
+		SyncRunning     bool      `json:"sync_running"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if body.Description != nil {
+		trimmed := strings.TrimSpace(*body.Description)
+		body.Description = &trimmed
+	}
+	if err := s.supervisor.UpdateProject(r.Context(), name, body.Description, body.EnabledServices, body.SyncRunning); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "name": name})
 }
 
 func (s *Server) handleActivateProject(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if err := s.supervisor.SetActiveProject(name); err != nil {
+	if err := s.supervisor.ActivateProject(r.Context(), name); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

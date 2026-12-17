@@ -276,20 +276,24 @@ export default function EsWorkbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<"console" | "indices" | "runtime">(
-    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "console",
+  const resolveTab = (t?: string): "console" | "indices" | "runtime" => {
+    if (t === "indices") return "indices";
+    if (t === "runtime" || t === "quickstart") return "runtime";
+    return "console";
+  };
+  const [activeTab, setActiveTab] = useState<"console" | "indices" | "runtime">(() =>
+    resolveTab(initialTab),
   );
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("runtime");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
   const [indices, setIndices] = useState<EsIndexSummary[]>([]);
   const [selectedIndexScope, setSelectedIndexScope] = useState<string>("");
@@ -1046,7 +1050,11 @@ console.log(res.hits.hits);`,
           { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as "console" | "indices" | "runtime")}
+        onTabChange={(id) => {
+          const next = id as "console" | "indices" | "runtime";
+          setActiveTab(next);
+          onTabNavigate?.(next);
+        }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <select

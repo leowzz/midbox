@@ -7,19 +7,18 @@ export default function FallbackWorkbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<"inspector" | "runtime">(
-    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "inspector",
-  );
+  const resolveTab = (t?: string): "inspector" | "runtime" =>
+    t === "runtime" || t === "quickstart" ? "runtime" : "inspector";
+  const [activeTab, setActiveTab] = useState<"inspector" | "runtime">(() => resolveTab(initialTab));
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("runtime");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
   const [action, setAction] = useState("info");
   const [paramsText, setParamsText] = useState("{}");
@@ -50,7 +49,11 @@ export default function FallbackWorkbench({
         { id: "runtime", label: "Runtime" },
       ]}
       activeTab={activeTab}
-      onTabChange={(id) => setActiveTab(id as "inspector" | "runtime")}
+      onTabChange={(id) => {
+        const next = id as "inspector" | "runtime";
+        setActiveTab(next);
+        onTabNavigate?.(next);
+      }}
       allowWhenStopped={activeTab === "runtime"}
       onCopy={onCopy}
       onConfigure={onConfigure}

@@ -46,6 +46,7 @@ func main() {
 
 	fs := flag.NewFlagSet("midbox", flag.ExitOnError)
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
+	namespaceFlag := fs.String("ns", "", "Activate a specific namespace (creates it if missing) on startup")
 	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:8080)")
 	dataDir := fs.String("data", "", "Override root data directory")
 	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,s3,kafka,es,mongo,mqtt)")
@@ -85,6 +86,20 @@ func main() {
 
 	registry := buildRegistry()
 	supervisor := core.NewSupervisor(cfgMgr, registry, logger, version)
+
+	if ns := strings.TrimSpace(*namespaceFlag); ns != "" {
+		if _, exists := cfg.Projects[ns]; !exists {
+			if err := supervisor.CreateProject(ns, ""); err != nil {
+				logger.Error("failed to create requested namespace", "ns", ns, "err", err)
+				os.Exit(1)
+			}
+		}
+		if err := supervisor.SetActiveProject(ns); err != nil {
+			logger.Error("failed to activate requested namespace", "ns", ns, "err", err)
+			os.Exit(1)
+		}
+		cfg = cfgMgr.Snapshot()
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -127,6 +142,8 @@ func main() {
 			"version", version,
 			"console", "http://"+addr,
 			"config", cfgMgr.Path(),
+			"namespaces", cfgMgr.NamespacesDir(),
+			"active_ns", cfgMgr.Snapshot().ActiveProject,
 			"data", cfgMgr.Snapshot().DataDir,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

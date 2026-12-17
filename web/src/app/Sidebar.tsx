@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Box,
   Check,
+  FolderCog,
   LayoutGrid,
   Moon,
   PanelLeftClose,
@@ -11,8 +12,8 @@ import {
   Sun,
 } from "lucide-react";
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
-import { EngineDot, IconButton, StatusDot } from "@/components/ui";
-import { getEngineVisual } from "@/workbenches/theme";
+import { EngineLogo } from "@/components/EngineLogo";
+import { IconButton, StatusDot } from "@/components/ui";
 
 interface SidebarProps {
   version: string;
@@ -27,6 +28,7 @@ interface SidebarProps {
   onSelectView: (view: string) => void;
   onSelectProject: (name: string) => void;
   onNewProject: () => void;
+  onManageNamespaces: () => void;
   onCopyDataDir: () => void;
   onOpenPalette: () => void;
   onToggleTheme: () => void;
@@ -45,6 +47,7 @@ export function Sidebar({
   onSelectView,
   onSelectProject,
   onNewProject,
+  onManageNamespaces,
   onCopyDataDir,
   onOpenPalette,
   onToggleTheme,
@@ -116,7 +119,7 @@ export function Sidebar({
           {wsPopoverOpen && (
             <div className="absolute left-[46px] top-0 w-[200px] bg-surface border border-line-strong rounded-[10px] shadow-md p-1.5 z-40 flex flex-col gap-0.5">
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-faint">
-                Workspace
+                Namespace
               </div>
               {projects.map((p) => {
                 const active = p.name === activeProject;
@@ -147,12 +150,23 @@ export function Sidebar({
                 type="button"
                 onClick={() => {
                   setWsPopoverOpen(false);
+                  onManageNamespaces();
+                }}
+                className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-[6px] text-[12px] text-muted hover:text-ink hover:bg-hover cursor-pointer border-0 bg-transparent text-left transition-colors"
+              >
+                <FolderCog className="w-3.5 h-3.5" />
+                <span>Manage namespaces</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWsPopoverOpen(false);
                   onNewProject();
                 }}
                 className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-[6px] text-[12px] text-muted hover:text-ink hover:bg-hover cursor-pointer border-0 bg-transparent text-left transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>New workspace</span>
+                <span>New namespace</span>
               </button>
             </div>
           )}
@@ -175,7 +189,6 @@ export function Sidebar({
           </button>
 
           {services.map((s) => {
-            const visual = getEngineVisual(s.meta.type);
             const active = activeView === s.meta.type;
             const liveDot =
               s.state === "running"
@@ -192,13 +205,7 @@ export function Sidebar({
                 aria-label={s.meta.display_name}
                 className={railBtnCls(active)}
               >
-                <span className="font-mono text-[11px] font-bold tracking-[-0.02em]">
-                  {visual.shortCode}
-                </span>
-                <span
-                  className="absolute left-1 top-1 w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: visual.colorVar }}
-                />
+                <EngineLogo type={s.meta.type} size={18} />
                 <span
                   className={`absolute right-1 bottom-1 w-1.5 h-1.5 rounded-full ${liveDot}`}
                 />
@@ -275,7 +282,7 @@ export function Sidebar({
 
       <div className="flex items-center gap-1.5">
         <select
-          aria-label="Workspace"
+          aria-label="Namespace"
           value={activeProject}
           onChange={(e) => onSelectProject(e.target.value)}
           className="field-input flex-1 min-w-0 h-[31px] !py-0 !px-2 text-[12.5px] font-medium shadow-xs"
@@ -286,7 +293,14 @@ export function Sidebar({
             </option>
           ))}
         </select>
-        <IconButton onClick={onNewProject} title="New workspace" aria-label="New workspace">
+        <IconButton
+          onClick={onManageNamespaces}
+          title="Manage namespaces"
+          aria-label="Manage namespaces"
+        >
+          <FolderCog className="w-3.5 h-3.5" />
+        </IconButton>
+        <IconButton onClick={onNewProject} title="New namespace" aria-label="New namespace">
           <Plus className="w-3.5 h-3.5" />
         </IconButton>
       </div>
@@ -310,26 +324,23 @@ export function Sidebar({
           Services
         </div>
         <div className="flex flex-col gap-0.5">
-          {services.map((s) => {
-            const visual = getEngineVisual(s.meta.type);
-            return (
-              <button
-                key={s.meta.type}
-                type="button"
-                onClick={() => onSelectView(s.meta.type)}
-                className={navBtnCls(activeView === s.meta.type)}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <StatusDot state={s.state} />
-                  <span className="truncate">{s.meta.display_name}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 shrink-0">
-                  <span className="text-[11px] text-faint font-mono tnum">:{s.port}</span>
-                  <EngineDot colorVar={visual.colorVar} size={5} />
-                </span>
-              </button>
-            );
-          })}
+          {services.map((s) => (
+            <button
+              key={s.meta.type}
+              type="button"
+              onClick={() => onSelectView(s.meta.type)}
+              className={navBtnCls(activeView === s.meta.type)}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <EngineLogo type={s.meta.type} size={15} />
+                <span className="truncate">{s.meta.display_name}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] text-faint font-mono tnum">:{s.port}</span>
+                <StatusDot state={s.state} />
+              </span>
+            </button>
+          ))}
         </div>
 
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">

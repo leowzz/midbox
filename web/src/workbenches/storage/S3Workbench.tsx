@@ -184,20 +184,22 @@ export default function S3Workbench({
   project,
   service,
   initialTab,
+  onTabNavigate,
   onCopy,
   onToast,
   onRefresh,
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<S3Tab>(
-    initialTab === "runtime" || initialTab === "quickstart" ? "runtime" : "objects",
-  );
+  const resolveTab = (t?: string): S3Tab => {
+    if (t === "buckets") return "buckets";
+    if (t === "runtime" || t === "quickstart") return "runtime";
+    return "objects";
+  };
+  const [activeTab, setActiveTab] = useState<S3Tab>(() => resolveTab(initialTab));
 
   useEffect(() => {
-    if (initialTab === "runtime" || initialTab === "quickstart") {
-      setActiveTab("runtime");
-    }
+    setActiveTab(resolveTab(initialTab));
   }, [initialTab]);
   const [overview, setOverview] = useState<S3Overview | null>(null);
   const [buckets, setBuckets] = useState<S3BucketInfo[]>([]);
@@ -855,7 +857,11 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           { id: "runtime", label: "Quick Start / Runtime" },
         ]}
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as S3Tab)}
+        onTabChange={(id) => {
+          const next = id as S3Tab;
+          setActiveTab(next);
+          onTabNavigate?.(next);
+        }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <div className="flex items-center gap-1.5">
