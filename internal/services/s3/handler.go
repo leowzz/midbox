@@ -1,13 +1,18 @@
 package s3
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -41,8 +46,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	s.totalOps.Add(1)
 
+	q := r.URL.Query()
+	isMultipartPost := bucket != "" && key == "" && r.Method == http.MethodPost && !q.Has("delete") && isMultipartFormData(r)
+
 	var expectedSHA256 string
-	if rt.requireAuth {
+	if rt.requireAuth && !isMultipartPost {
 		var err error
 		expectedSHA256, err = verifySigV4(r, rt.accessKey, rt.secretKey, rt.region, time.Now())
 		if err != nil {
@@ -70,15 +78,16 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-
 	// Bucket-level requests
 	if key == "" {
 		switch r.Method {
 		case http.MethodPut:
-			if q.Has("cors") {
+			switch {
+			case q.Has("cors"):
 				s.handlePutBucketCORS(rt, w, r, bucket, reqID)
-			} else {
+			case q.Has("versioning"):
+				s.handlePutBucketVersioning(rt, w, r, bucket, reqID)
+			default:
 				s.handleCreateBucket(rt, w, bucket, reqID)
 			}
 		case http.MethodDelete:
@@ -92,6 +101,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPost:
 			if q.Has("delete") {
 				s.handleDeleteObjects(rt, w, r, bucket, reqID)
+			} else if isMultipartFormData(r) {
+				s.handlePostObject(rt, w, r, bucket, reqID)
 			} else {
 				s.errorCount.Add(1)
 				writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "Unsupported POST bucket operation.", r.URL.Path, reqID)
@@ -102,6 +113,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.handleGetBucketLocation(rt, w, bucket, reqID)
 			case q.Has("cors"):
 				s.handleGetBucketCORS(rt, w, bucket, reqID)
+			case q.Has("versioning"):
+				s.handleGetBucketVersioning(rt, w, bucket, reqID)
+			case q.Has("versions"):
+				s.handleListObjectVersions(rt, w, r, bucket, reqID)
 			case q.Has("uploads"):
 				s.handleListMultipartUploads(rt, w, r, bucket, reqID)
 			default:
@@ -114,7 +129,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Object-level requests (including multipart sub-resources)
+	// Object-level requests (including multipart & tagging sub-resources)
 	switch r.Method {
 	case http.MethodPost:
 		if q.Has("uploads") {
@@ -126,7 +141,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "Unsupported POST object operation.", r.URL.Path, reqID)
 		}
 	case http.MethodPut:
-		if uploadID := q.Get("uploadId"); uploadID != "" && q.Has("partNumber") {
+		if q.Has("tagging") {
+			s.handlePutObjectTagging(rt, w, r, bucket, key, reqID)
+		} else if uploadID := q.Get("uploadId"); uploadID != "" && q.Has("partNumber") {
 			if copySource := r.Header.Get("X-Amz-Copy-Source"); copySource != "" {
 				s.handleUploadPartCopy(rt, w, r, bucket, key, uploadID, q.Get("partNumber"), copySource, reqID)
 			} else {
@@ -138,7 +155,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePutObject(rt, w, r, bucket, key, expectedSHA256, reqID)
 		}
 	case http.MethodGet:
-		if uploadID := q.Get("uploadId"); uploadID != "" {
+		if q.Has("tagging") {
+			s.handleGetObjectTagging(rt, w, r, bucket, key, reqID)
+		} else if uploadID := q.Get("uploadId"); uploadID != "" {
 			s.handleListParts(rt, w, r, bucket, key, uploadID, reqID)
 		} else {
 			s.handleGetOrHeadObject(rt, w, r, bucket, key, false, reqID)
@@ -146,10 +165,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodHead:
 		s.handleGetOrHeadObject(rt, w, r, bucket, key, true, reqID)
 	case http.MethodDelete:
-		if uploadID := q.Get("uploadId"); uploadID != "" {
+		if q.Has("tagging") {
+			s.handleDeleteObjectTagging(rt, w, r, bucket, key, reqID)
+		} else if uploadID := q.Get("uploadId"); uploadID != "" {
 			s.handleAbortMultipartUpload(rt, w, bucket, key, uploadID, reqID)
 		} else {
-			s.handleDeleteObject(rt, w, bucket, key, reqID)
+			s.handleDeleteObject(rt, w, r, bucket, key, reqID)
 		}
 	default:
 		s.errorCount.Add(1)
@@ -240,7 +261,7 @@ func applyCORSHeaders(rt *runtimeState, w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, HEAD, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "*")
-	w.Header().Set("Access-Control-Expose-Headers", "ETag, Content-Length, Content-Type, x-amz-request-id")
+	w.Header().Set("Access-Control-Expose-Headers", "ETag, Content-Length, Content-Type, x-amz-request-id, x-amz-version-id, x-amz-delete-marker, x-amz-tagging-count")
 	w.Header().Add("Vary", "Origin")
 }
 
@@ -355,6 +376,103 @@ func (s *Service) handleDeleteBucketCORS(rt *runtimeState, w http.ResponseWriter
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Service) handleGetBucketVersioning(rt *runtimeState, w http.ResponseWriter, bucket, reqID string) {
+	status, err := rt.store.GetBucketVersioning(bucket)
+	if err != nil {
+		s.writeStoreError(w, err, "/"+bucket, reqID)
+		return
+	}
+	writeXML(w, http.StatusOK, xmlVersioningConfiguration{
+		Xmlns:  s3XMLNS,
+		Status: status,
+	})
+}
+
+func (s *Service) handlePutBucketVersioning(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, reqID string) {
+	body, err := io.ReadAll(io.LimitReader(requestBodyReader(r), 1<<20))
+	if err != nil {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "MalformedXML", "Failed to read VersioningConfiguration body.", "/"+bucket, reqID)
+		return
+	}
+	var cfg xmlVersioningConfiguration
+	if err := xml.Unmarshal(body, &cfg); err != nil {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed.", "/"+bucket, reqID)
+		return
+	}
+	if err := rt.store.PutBucketVersioning(bucket, strings.TrimSpace(cfg.Status)); err != nil {
+		s.writeStoreError(w, err, "/"+bucket, reqID)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Service) handleListObjectVersions(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, reqID string) {
+	q := r.URL.Query()
+	maxKeys := 1000
+	maxKeysSet := false
+	if mk := q.Get("max-keys"); mk != "" {
+		if parsed, err := strconv.Atoi(mk); err == nil && parsed >= 0 {
+			maxKeys = parsed
+			maxKeysSet = true
+		}
+	}
+	params := ListVersionsParams{
+		Prefix:          q.Get("prefix"),
+		Delimiter:       q.Get("delimiter"),
+		KeyMarker:       q.Get("key-marker"),
+		VersionIDMarker: q.Get("version-id-marker"),
+		MaxKeys:         maxKeys,
+		MaxKeysSet:      maxKeysSet,
+	}
+	res, err := rt.store.ListObjectVersions(bucket, params)
+	if err != nil {
+		s.writeStoreError(w, err, "/"+bucket, reqID)
+		return
+	}
+
+	out := xmlListVersionsResult{
+		Xmlns:               s3XMLNS,
+		Name:                bucket,
+		Prefix:              params.Prefix,
+		KeyMarker:           params.KeyMarker,
+		VersionIDMarker:     params.VersionIDMarker,
+		NextKeyMarker:       res.NextKeyMarker,
+		NextVersionIDMarker: res.NextVersionIDMarker,
+		MaxKeys:             maxKeys,
+		Delimiter:           params.Delimiter,
+		IsTruncated:         res.IsTruncated,
+		CommonPrefixes:      make([]xmlCommonPrefix, len(res.CommonPrefixes)),
+	}
+	for i, cp := range res.CommonPrefixes {
+		out.CommonPrefixes[i] = xmlCommonPrefix{Prefix: cp}
+	}
+	for _, entry := range res.Entries {
+		if entry.IsDeleteMarker {
+			out.DeleteMarkers = append(out.DeleteMarkers, xmlDeleteMarkerEntry{
+				Key:          entry.Key,
+				VersionID:    entry.VersionID,
+				IsLatest:     entry.IsLatest,
+				LastModified: formatS3Time(entry.LastModified),
+				Owner:        defaultOwner,
+			})
+		} else {
+			out.Versions = append(out.Versions, xmlObjectVersion{
+				Key:          entry.Key,
+				VersionID:    entry.VersionID,
+				IsLatest:     entry.IsLatest,
+				LastModified: formatS3Time(entry.LastModified),
+				ETag:         quoteETag(entry.ETag),
+				Size:         entry.Size,
+				StorageClass: entry.StorageClass,
+				Owner:        defaultOwner,
+			})
+		}
+	}
+	writeXML(w, http.StatusOK, out)
+}
+
 func (s *Service) handleListObjects(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, reqID string) {
 	q := r.URL.Query()
 	maxKeys := 1000
@@ -451,77 +569,394 @@ func (s *Service) handleDeleteObjects(rt *runtimeState, w http.ResponseWriter, r
 
 	res := xmlDeleteResult{Xmlns: s3XMLNS}
 	for _, obj := range req.Objects {
-		if _, err := rt.store.DeleteObject(bucket, obj.Key); err != nil {
+		delRes, err := rt.store.DeleteObjectVersion(bucket, obj.Key, obj.VersionID)
+		if err != nil {
 			res.Errors = append(res.Errors, xmlDeleteError{
-				Key:     obj.Key,
-				Code:    "InternalError",
-				Message: err.Error(),
+				Key:       obj.Key,
+				VersionID: obj.VersionID,
+				Code:      "InternalError",
+				Message:   err.Error(),
 			})
 			continue
 		}
 		if !req.Quiet {
-			res.Deleted = append(res.Deleted, xmlDeletedObject{Key: obj.Key})
+			item := xmlDeletedObject{
+				Key:       obj.Key,
+				VersionID: obj.VersionID,
+			}
+			if delRes.DeleteMarker {
+				item.DeleteMarker = true
+				item.DeleteMarkerVersionID = delRes.VersionID
+			}
+			res.Deleted = append(res.Deleted, item)
 		}
 	}
 	writeXML(w, http.StatusOK, res)
 }
 
+func (s *Service) handlePostObject(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, reqID string) {
+	if !rt.store.BucketExists(bucket) {
+		s.writeStoreError(w, errBucketNotFound, "/"+bucket, reqID)
+		return
+	}
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "MalformedPOSTRequest", "The body of your POST request is not well-formed multipart/form-data.", "/"+bucket, reqID)
+		return
+	}
+
+	fields := make(map[string]string)
+	var (
+		tmpFile      *os.File
+		tmpPath      string
+		fileSize     int64
+		fileName     string
+		filePartCT   string
+		hasFileField bool
+	)
+	defer func() {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			s.errorCount.Add(1)
+			writeS3Error(w, http.StatusBadRequest, "MalformedPOSTRequest", "Failed to read multipart/form-data payload.", "/"+bucket, reqID)
+			return
+		}
+		name := part.FormName()
+		lowerName := strings.ToLower(name)
+		if lowerName == "file" {
+			if hasFileField {
+				_ = part.Close()
+				continue
+			}
+			hasFileField = true
+			fileName = part.FileName()
+			filePartCT = part.Header.Get("Content-Type")
+			tf, err := rt.store.createPostTempFile(bucket)
+			if err != nil {
+				_ = part.Close()
+				s.writeStoreError(w, err, "/"+bucket, reqID)
+				return
+			}
+			tmpFile = tf
+			tmpPath = tf.Name()
+
+			bufPtr := copyBufPool.Get().(*[]byte)
+			n, copyErr := io.CopyBuffer(tmpFile, part, *bufPtr)
+			copyBufPool.Put(bufPtr)
+			_ = part.Close()
+			if copyErr != nil {
+				s.errorCount.Add(1)
+				writeS3Error(w, http.StatusBadRequest, "IncompleteBody", "Failed reading uploaded file part.", "/"+bucket, reqID)
+				return
+			}
+			fileSize = n
+			continue
+		}
+
+		// Read small form field value (bounded to 1 MiB).
+		valBytes, readErr := io.ReadAll(io.LimitReader(part, 1<<20))
+		_ = part.Close()
+		if readErr != nil {
+			s.errorCount.Add(1)
+			writeS3Error(w, http.StatusBadRequest, "MalformedPOSTRequest", "Failed reading form field.", "/"+bucket, reqID)
+			return
+		}
+		if _, exists := fields[lowerName]; !exists {
+			fields[lowerName] = string(valBytes)
+		}
+	}
+
+	rawKey := fields["key"]
+	if rawKey == "" {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", "Bucket POST must contain a field named 'key'.", "/"+bucket, reqID)
+		return
+	}
+	if !hasFileField || tmpFile == nil {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", "Bucket POST must contain a field named 'file'.", "/"+bucket, reqID)
+		return
+	}
+
+	finalKey := strings.ReplaceAll(rawKey, "${filename}", fileName)
+	if finalKey == "" {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", "Resolved object key is empty.", "/"+bucket, reqID)
+		return
+	}
+
+	ct := strings.TrimSpace(fields["content-type"])
+	if ct == "" {
+		ct = strings.TrimSpace(filePartCT)
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+
+	// Verify Policy + SigV4 whenever require_auth=true OR Policy/X-Amz-Signature are provided.
+	if rt.requireAuth || fields["policy"] != "" || fields["x-amz-signature"] != "" {
+		if pErr := verifyPostPolicyAndSigV4(fields, bucket, finalKey, ct, fileSize, rt.accessKey, rt.secretKey, time.Now()); pErr != nil {
+			s.errorCount.Add(1)
+			writeS3Error(w, pErr.Status, pErr.Code, pErr.Message, "/"+bucket, reqID)
+			return
+		}
+	}
+
+	var userMeta map[string]string
+	for k, v := range fields {
+		if strings.HasPrefix(k, "x-amz-meta-") {
+			metaKey := strings.TrimPrefix(k, "x-amz-meta-")
+			if metaKey == "" {
+				continue
+			}
+			if userMeta == nil {
+				userMeta = make(map[string]string)
+			}
+			userMeta[metaKey] = v
+		}
+	}
+
+	var tags map[string]string
+	if rawTagXML := strings.TrimSpace(fields["tagging"]); rawTagXML != "" {
+		parsedTags, err := parseTaggingXML([]byte(rawTagXML))
+		if err != nil {
+			s.writeStoreError(w, err, "/"+bucket+"/"+finalKey, reqID)
+			return
+		}
+		tags = parsedTags
+	} else if rawTagHdr := strings.TrimSpace(fields["x-amz-tagging"]); rawTagHdr != "" {
+		parsedTags, err := parseTaggingHeader(rawTagHdr)
+		if err != nil {
+			s.writeStoreError(w, err, "/"+bucket+"/"+finalKey, reqID)
+			return
+		}
+		tags = parsedTags
+	}
+
+	checksumReq := ChecksumRequest{
+		Algorithm:      firstNonEmpty(fields["x-amz-sdk-checksum-algorithm"], fields["x-amz-checksum-algorithm"]),
+		ExpectedCRC32:  fields["x-amz-checksum-crc32"],
+		ExpectedCRC32C: fields["x-amz-checksum-crc32c"],
+		ExpectedSHA1:   fields["x-amz-checksum-sha1"],
+		ExpectedSHA256: fields["x-amz-checksum-sha256"],
+	}
+
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		s.writeStoreError(w, err, "/"+bucket+"/"+finalKey, reqID)
+		return
+	}
+
+	meta, err := rt.store.PutObjectWithOptions(bucket, finalKey, PutObjectOptions{
+		ContentType: ct,
+		Metadata:    userMeta,
+		Tags:        tags,
+		Checksums:   checksumReq,
+	}, tmpFile)
+	if err != nil {
+		s.writeStoreError(w, err, "/"+bucket+"/"+finalKey, reqID)
+		return
+	}
+
+	location := fmt.Sprintf("http://%s/%s/%s", rt.endpointHost(), bucket, awsEncodePath(finalKey))
+	w.Header().Set("ETag", quoteETag(meta.ETag))
+	w.Header().Set("Location", location)
+	if !isNullVersion(meta.VersionID) {
+		w.Header().Set("x-amz-version-id", meta.VersionID)
+	}
+	setChecksumHeaders(w.Header(), meta.Checksums)
+
+	switch strings.TrimSpace(fields["success_action_status"]) {
+	case "200":
+		w.WriteHeader(http.StatusOK)
+	case "201":
+		writeXML(w, http.StatusCreated, xmlPostResponse{
+			Xmlns:    s3XMLNS,
+			Location: location,
+			Bucket:   bucket,
+			Key:      finalKey,
+			ETag:     quoteETag(meta.ETag),
+		})
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func (s *Service) handlePutObject(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key, expectedSHA256, reqID string) {
 	ct := r.Header.Get("Content-Type")
 	userMeta := extractUserMeta(r.Header)
+	tags, err := parseTaggingHeader(r.Header.Get("X-Amz-Tagging"))
+	if err != nil {
+		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
+		return
+	}
+	checksumReq := extractChecksumRequest(r.Header)
 	bodyReader := requestBodyReader(r)
 
-	meta, err := rt.store.PutObject(bucket, key, ct, userMeta, bodyReader, expectedSHA256)
+	meta, err := rt.store.PutObjectWithOptions(bucket, key, PutObjectOptions{
+		ContentType:    ct,
+		Metadata:       userMeta,
+		Tags:           tags,
+		ExpectedSHA256: expectedSHA256,
+		Checksums:      checksumReq,
+	}, bodyReader)
 	if err != nil {
 		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
 		return
 	}
 	w.Header().Set("ETag", quoteETag(meta.ETag))
+	if !isNullVersion(meta.VersionID) {
+		w.Header().Set("x-amz-version-id", meta.VersionID)
+	}
+	setChecksumHeaders(w.Header(), meta.Checksums)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Service) handleCopyObject(rt *runtimeState, w http.ResponseWriter, r *http.Request, dstBucket, dstKey, copySource, reqID string) {
-	srcBucket, srcKey, ok := parseCopySource(copySource)
+	srcBucket, srcKey, srcVersionID, ok := parseCopySource(copySource)
 	if !ok {
 		s.errorCount.Add(1)
 		writeS3Error(w, http.StatusBadRequest, "InvalidRequest", "Invalid x-amz-copy-source header.", "/"+dstBucket+"/"+dstKey, reqID)
 		return
 	}
 	replaceMeta := strings.EqualFold(r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE")
-	meta, err := rt.store.CopyObject(srcBucket, srcKey, dstBucket, dstKey, replaceMeta, r.Header.Get("Content-Type"), extractUserMeta(r.Header))
+	replaceTags := strings.EqualFold(r.Header.Get("X-Amz-Tagging-Directive"), "REPLACE")
+	var newTags map[string]string
+	if replaceTags {
+		var err error
+		newTags, err = parseTaggingHeader(r.Header.Get("X-Amz-Tagging"))
+		if err != nil {
+			s.writeStoreError(w, err, "/"+dstBucket+"/"+dstKey, reqID)
+			return
+		}
+	}
+	checksumReq := extractChecksumRequest(r.Header)
+	meta, err := rt.store.CopyObjectWithOptions(
+		srcBucket, srcKey, srcVersionID, dstBucket, dstKey,
+		replaceMeta, r.Header.Get("Content-Type"), extractUserMeta(r.Header),
+		replaceTags, newTags, checksumReq,
+	)
 	if err != nil {
-		s.writeStoreError(w, err, "/"+dstBucket+"/"+dstKey, reqID)
+		s.writeObjectLookupError(w, err, "/"+dstBucket+"/"+dstKey, false, reqID)
 		return
 	}
-	writeXML(w, http.StatusOK, xmlCopyObjectResult{
+	if !isNullVersion(srcVersionID) {
+		w.Header().Set("x-amz-copy-source-version-id", srcVersionID)
+	}
+	if !isNullVersion(meta.VersionID) {
+		w.Header().Set("x-amz-version-id", meta.VersionID)
+	}
+	setChecksumHeaders(w.Header(), meta.Checksums)
+	res := xmlCopyObjectResult{
 		Xmlns:        s3XMLNS,
 		ETag:         quoteETag(meta.ETag),
 		LastModified: formatS3Time(meta.LastModified),
-	})
+	}
+	if meta.Checksums != nil {
+		res.ChecksumCRC32 = meta.Checksums.CRC32
+		res.ChecksumCRC32C = meta.Checksums.CRC32C
+		res.ChecksumSHA1 = meta.Checksums.SHA1
+		res.ChecksumSHA256 = meta.Checksums.SHA256
+	}
+	writeXML(w, http.StatusOK, res)
+}
+
+func (s *Service) handleGetObjectTagging(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key, reqID string) {
+	versionID := r.URL.Query().Get("versionId")
+	tags, resolvedVerID, err := rt.store.GetObjectTagging(bucket, key, versionID)
+	if err != nil {
+		s.writeObjectLookupError(w, err, "/"+bucket+"/"+key, false, reqID)
+		return
+	}
+	if !isNullVersion(resolvedVerID) {
+		w.Header().Set("x-amz-version-id", resolvedVerID)
+	}
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := xmlTagging{
+		Xmlns: s3XMLNS,
+	}
+	out.TagSet.Tags = make([]xmlTag, len(keys))
+	for i, k := range keys {
+		out.TagSet.Tags[i] = xmlTag{Key: k, Value: tags[k]}
+	}
+	writeXML(w, http.StatusOK, out)
+}
+
+func (s *Service) handlePutObjectTagging(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key, reqID string) {
+	body, err := io.ReadAll(io.LimitReader(requestBodyReader(r), 1<<20))
+	if err != nil {
+		s.errorCount.Add(1)
+		writeS3Error(w, http.StatusBadRequest, "MalformedXML", "Failed to read Tagging body.", "/"+bucket+"/"+key, reqID)
+		return
+	}
+	tags, err := parseTaggingXML(body)
+	if err != nil {
+		if errors.Is(err, errInvalidTag) {
+			s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
+		} else {
+			s.errorCount.Add(1)
+			writeS3Error(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed.", "/"+bucket+"/"+key, reqID)
+		}
+		return
+	}
+	versionID := r.URL.Query().Get("versionId")
+	resolvedVerID, err := rt.store.PutObjectTagging(bucket, key, versionID, tags)
+	if err != nil {
+		s.writeObjectLookupError(w, err, "/"+bucket+"/"+key, false, reqID)
+		return
+	}
+	if !isNullVersion(resolvedVerID) {
+		w.Header().Set("x-amz-version-id", resolvedVerID)
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Service) handleDeleteObjectTagging(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key, reqID string) {
+	versionID := r.URL.Query().Get("versionId")
+	resolvedVerID, err := rt.store.DeleteObjectTagging(bucket, key, versionID)
+	if err != nil {
+		s.writeObjectLookupError(w, err, "/"+bucket+"/"+key, false, reqID)
+		return
+	}
+	if !isNullVersion(resolvedVerID) {
+		w.Header().Set("x-amz-version-id", resolvedVerID)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key string, headOnly bool, reqID string) {
+	q := r.URL.Query()
+	versionID := q.Get("versionId")
+
 	var (
 		meta ObjectMeta
 		f    io.ReadSeekCloser
 		err  error
 	)
 	if headOnly {
-		meta, err = rt.store.HeadObject(bucket, key)
+		meta, err = rt.store.HeadObjectVersion(bucket, key, versionID)
 	} else {
-		meta, f, err = rt.store.OpenObject(bucket, key)
+		meta, f, err = rt.store.OpenObjectVersion(bucket, key, versionID)
 	}
 	if err != nil {
-		if headOnly {
-			s.errorCount.Add(1)
-			if errors.Is(err, errBucketNotFound) || errors.Is(err, errKeyNotFound) {
-				w.WriteHeader(http.StatusNotFound)
-			} else {
-				w.WriteHeader(http.StatusInternalServerError)
-			}
-			return
-		}
-		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
+		s.writeObjectLookupError(w, err, "/"+bucket+"/"+key, headOnly, reqID)
 		return
 	}
 	if f != nil {
@@ -529,22 +964,49 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 	}
 
 	etagQuoted := quoteETag(meta.ETag)
-	if ifMatch := r.Header.Get("If-Match"); ifMatch != "" && !etagMatches(ifMatch, meta.ETag) {
-		s.errorCount.Add(1)
-		if headOnly {
-			w.WriteHeader(http.StatusPreconditionFailed)
-		} else {
-			writeS3Error(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold.", "/"+bucket+"/"+key, reqID)
+	modTime := meta.LastModified.UTC().Truncate(time.Second)
+
+	// HTTP/S3 conditional request evaluation with RFC 9110 / S3 precedence:
+	// 1) If-Match takes precedence over If-Unmodified-Since.
+	if ifMatch := r.Header.Get("If-Match"); ifMatch != "" {
+		if !etagMatches(ifMatch, meta.ETag) {
+			s.errorCount.Add(1)
+			if headOnly {
+				w.WriteHeader(http.StatusPreconditionFailed)
+			} else {
+				writeS3Error(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold.", "/"+bucket+"/"+key, reqID)
+			}
+			return
 		}
-		return
-	}
-	if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" && etagMatches(ifNoneMatch, meta.ETag) {
-		w.Header().Set("ETag", etagQuoted)
-		w.WriteHeader(http.StatusNotModified)
-		return
+	} else if ifUnmod := r.Header.Get("If-Unmodified-Since"); ifUnmod != "" {
+		if t, err := http.ParseTime(ifUnmod); err == nil && modTime.After(t.UTC()) {
+			s.errorCount.Add(1)
+			if headOnly {
+				w.WriteHeader(http.StatusPreconditionFailed)
+			} else {
+				writeS3Error(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold.", "/"+bucket+"/"+key, reqID)
+			}
+			return
+		}
 	}
 
-	q := r.URL.Query()
+	// 2) If-None-Match takes precedence over If-Modified-Since.
+	if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" {
+		if etagMatches(ifNoneMatch, meta.ETag) {
+			w.Header().Set("ETag", etagQuoted)
+			w.Header().Set("Last-Modified", meta.LastModified.UTC().Format(http.TimeFormat))
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	} else if ifMod := r.Header.Get("If-Modified-Since"); ifMod != "" {
+		if t, err := http.ParseTime(ifMod); err == nil && !modTime.After(t.UTC()) {
+			w.Header().Set("ETag", etagQuoted)
+			w.Header().Set("Last-Modified", meta.LastModified.UTC().Format(http.TimeFormat))
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+
 	ct := meta.ContentType
 	if override := q.Get("response-content-type"); override != "" {
 		ct = override
@@ -565,6 +1027,13 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 	w.Header().Set("ETag", etagQuoted)
 	w.Header().Set("Last-Modified", meta.LastModified.UTC().Format(http.TimeFormat))
 	w.Header().Set("Accept-Ranges", "bytes")
+	if !isNullVersion(meta.VersionID) {
+		w.Header().Set("x-amz-version-id", meta.VersionID)
+	}
+	if len(meta.Tags) > 0 {
+		w.Header().Set("x-amz-tagging-count", strconv.Itoa(len(meta.Tags)))
+	}
+	setChecksumHeaders(w.Header(), meta.Checksums)
 	for k, v := range meta.Metadata {
 		// Preserve lowercase x-amz-meta-* wire header names per AWS S3 spec (boto3/SDKs read key case verbatim).
 		w.Header()["x-amz-meta-"+strings.ToLower(k)] = []string{v}
@@ -577,24 +1046,63 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 	}
 
 	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
-		start, end, ok := parseByteRange(rangeHeader, meta.Size)
-		if !ok {
+		ranges, ok := parseByteRanges(rangeHeader, meta.Size)
+		if !ok || len(ranges) == 0 {
 			s.errorCount.Add(1)
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", meta.Size))
 			writeS3Error(w, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable.", "/"+bucket+"/"+key, reqID)
 			return
 		}
-		length := end - start + 1
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
+		if len(ranges) == 1 {
+			rng := ranges[0]
+			length := rng.end - rng.start + 1
+			if _, err := f.Seek(rng.start, io.SeekStart); err != nil {
+				s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rng.start, rng.end, meta.Size))
+			w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+			w.WriteHeader(http.StatusPartialContent)
+			bufPtr := copyBufPool.Get().(*[]byte)
+			_, _ = io.CopyBuffer(w, io.LimitReader(f, length), *bufPtr)
+			copyBufPool.Put(bufPtr)
 			return
 		}
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, meta.Size))
-		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+
+		// Multi-range 206 Partial Content with streaming multipart/byteranges (zero payload RAM buffering).
+		boundary := randomBoundary()
+		partHeaders := make([][]byte, len(ranges))
+		var totalLen int64
+		for i, rng := range ranges {
+			prefix := "\r\n--" + boundary + "\r\n"
+			if i == 0 {
+				prefix = "--" + boundary + "\r\n"
+			}
+			hdr := fmt.Sprintf("%sContent-Range: bytes %d-%d/%d\r\nContent-Type: %s\r\n\r\n", prefix, rng.start, rng.end, meta.Size, ct)
+			partHeaders[i] = []byte(hdr)
+			totalLen += int64(len(partHeaders[i])) + (rng.end - rng.start + 1)
+		}
+		closing := []byte("\r\n--" + boundary + "--\r\n")
+		totalLen += int64(len(closing))
+
+		w.Header().Set("Content-Type", "multipart/byteranges; boundary="+boundary)
+		w.Header().Set("Content-Length", strconv.FormatInt(totalLen, 10))
 		w.WriteHeader(http.StatusPartialContent)
+
 		bufPtr := copyBufPool.Get().(*[]byte)
-		_, _ = io.CopyBuffer(w, io.LimitReader(f, length), *bufPtr)
-		copyBufPool.Put(bufPtr)
+		defer copyBufPool.Put(bufPtr)
+		for i, rng := range ranges {
+			if _, err := w.Write(partHeaders[i]); err != nil {
+				return
+			}
+			if _, err := f.Seek(rng.start, io.SeekStart); err != nil {
+				return
+			}
+			if _, err := io.CopyBuffer(w, io.LimitReader(f, rng.end-rng.start+1), *bufPtr); err != nil {
+				return
+			}
+		}
+		_, _ = w.Write(closing)
 		return
 	}
 
@@ -605,16 +1113,30 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 	copyBufPool.Put(bufPtr)
 }
 
-func (s *Service) handleDeleteObject(rt *runtimeState, w http.ResponseWriter, bucket, key, reqID string) {
-	if _, err := rt.store.DeleteObject(bucket, key); err != nil {
+func (s *Service) handleDeleteObject(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key, reqID string) {
+	versionID := r.URL.Query().Get("versionId")
+	res, err := rt.store.DeleteObjectVersion(bucket, key, versionID)
+	if err != nil {
 		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
 		return
+	}
+	if res.DeleteMarker {
+		w.Header().Set("x-amz-delete-marker", "true")
+	}
+	if res.VersionID != "" {
+		w.Header().Set("x-amz-version-id", res.VersionID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Service) handleCreateMultipartUpload(rt *runtimeState, w http.ResponseWriter, r *http.Request, bucket, key, reqID string) {
-	up, err := rt.store.CreateMultipartUpload(bucket, key, r.Header.Get("Content-Type"), extractUserMeta(r.Header))
+	tags, err := parseTaggingHeader(r.Header.Get("X-Amz-Tagging"))
+	if err != nil {
+		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
+		return
+	}
+	checksumAlg := firstNonEmpty(r.Header.Get("X-Amz-Sdk-Checksum-Algorithm"), r.Header.Get("X-Amz-Checksum-Algorithm"))
+	up, err := rt.store.CreateMultipartUploadWithOptions(bucket, key, r.Header.Get("Content-Type"), extractUserMeta(r.Header), tags, checksumAlg)
 	if err != nil {
 		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
 		return
@@ -634,12 +1156,14 @@ func (s *Service) handleUploadPart(rt *runtimeState, w http.ResponseWriter, r *h
 		writeS3Error(w, http.StatusBadRequest, "InvalidPart", "Part number must be an integer between 1 and 10000.", "/"+bucket+"/"+key, reqID)
 		return
 	}
-	part, err := rt.store.UploadPart(bucket, key, uploadID, partNum, requestBodyReader(r), expectedSHA256)
+	checksumReq := extractChecksumRequest(r.Header)
+	part, err := rt.store.UploadPartWithChecksums(bucket, key, uploadID, partNum, requestBodyReader(r), expectedSHA256, checksumReq)
 	if err != nil {
 		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
 		return
 	}
 	w.Header().Set("ETag", quoteETag(part.ETag))
+	setChecksumHeaders(w.Header(), part.Checksums)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -650,15 +1174,15 @@ func (s *Service) handleUploadPartCopy(rt *runtimeState, w http.ResponseWriter, 
 		writeS3Error(w, http.StatusBadRequest, "InvalidPart", "Part number must be an integer between 1 and 10000.", "/"+dstBucket+"/"+dstKey, reqID)
 		return
 	}
-	srcBucket, srcKey, ok := parseCopySource(copySource)
+	srcBucket, srcKey, srcVersionID, ok := parseCopySource(copySource)
 	if !ok {
 		s.errorCount.Add(1)
 		writeS3Error(w, http.StatusBadRequest, "InvalidRequest", "Invalid x-amz-copy-source header.", "/"+dstBucket+"/"+dstKey, reqID)
 		return
 	}
-	srcMeta, srcFile, err := rt.store.OpenObject(srcBucket, srcKey)
+	srcMeta, srcFile, err := rt.store.OpenObjectVersion(srcBucket, srcKey, srcVersionID)
 	if err != nil {
-		s.writeStoreError(w, err, "/"+srcBucket+"/"+srcKey, reqID)
+		s.writeObjectLookupError(w, err, "/"+srcBucket+"/"+srcKey, false, reqID)
 		return
 	}
 	defer srcFile.Close()
@@ -680,7 +1204,7 @@ func (s *Service) handleUploadPartCopy(rt *runtimeState, w http.ResponseWriter, 
 
 	part, err := rt.store.UploadPart(dstBucket, dstKey, uploadID, partNum, reader, "")
 	if err != nil {
-		s.writeStoreError(w, err, "/"+dstBucket+"/"+dstKey, reqID)
+		s.writeObjectLookupError(w, err, "/"+dstBucket+"/"+dstKey, false, reqID)
 		return
 	}
 	writeXML(w, http.StatusOK, xmlCopyPartResult{
@@ -715,14 +1239,25 @@ func (s *Service) handleCompleteMultipartUpload(rt *runtimeState, w http.Respons
 		s.writeStoreError(w, err, "/"+bucket+"/"+key, reqID)
 		return
 	}
+	if !isNullVersion(meta.VersionID) {
+		w.Header().Set("x-amz-version-id", meta.VersionID)
+	}
+	setChecksumHeaders(w.Header(), meta.Checksums)
 	location := fmt.Sprintf("http://%s/%s/%s", rt.endpointHost(), bucket, awsEncodePath(key))
-	writeXML(w, http.StatusOK, xmlCompleteMultipartUploadResult{
+	out := xmlCompleteMultipartUploadResult{
 		Xmlns:    s3XMLNS,
 		Location: location,
 		Bucket:   bucket,
 		Key:      key,
 		ETag:     quoteETag(meta.ETag),
-	})
+	}
+	if meta.Checksums != nil {
+		out.ChecksumCRC32 = meta.Checksums.CRC32
+		out.ChecksumCRC32C = meta.Checksums.CRC32C
+		out.ChecksumSHA1 = meta.Checksums.SHA1
+		out.ChecksumSHA256 = meta.Checksums.SHA256
+	}
+	writeXML(w, http.StatusOK, out)
 }
 
 func (s *Service) handleAbortMultipartUpload(rt *runtimeState, w http.ResponseWriter, bucket, key, uploadID, reqID string) {
@@ -806,6 +1341,42 @@ func requestBodyReader(r *http.Request) io.Reader {
 	return r.Body
 }
 
+func (s *Service) writeObjectLookupError(w http.ResponseWriter, err error, resource string, headOnly bool, reqID string) {
+	var dmErr *deleteMarkerError
+	if errors.As(err, &dmErr) {
+		s.errorCount.Add(1)
+		w.Header().Set("x-amz-delete-marker", "true")
+		if !isNullVersion(dmErr.VersionID) {
+			w.Header().Set("x-amz-version-id", dmErr.VersionID)
+		}
+		if dmErr.Explicit {
+			w.Header().Set("Allow", "DELETE")
+			if headOnly {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			} else {
+				writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The specified method is not allowed against a delete marker.", resource, reqID)
+			}
+			return
+		}
+		if headOnly {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			writeS3Error(w, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", resource, reqID)
+		}
+		return
+	}
+	if headOnly {
+		s.errorCount.Add(1)
+		if errors.Is(err, errBucketNotFound) || errors.Is(err, errKeyNotFound) || errors.Is(err, errVersionNotFound) {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return
+	}
+	s.writeStoreError(w, err, resource, reqID)
+}
+
 func (s *Service) writeStoreError(w http.ResponseWriter, err error, resource, reqID string) {
 	s.errorCount.Add(1)
 	switch {
@@ -819,6 +1390,8 @@ func (s *Service) writeStoreError(w http.ResponseWriter, err error, resource, re
 		writeS3Error(w, http.StatusBadRequest, "InvalidBucketName", "The specified bucket is not valid.", resource, reqID)
 	case errors.Is(err, errKeyNotFound):
 		writeS3Error(w, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", resource, reqID)
+	case errors.Is(err, errVersionNotFound):
+		writeS3Error(w, http.StatusNotFound, "NoSuchVersion", "The specified version does not exist.", resource, reqID)
 	case errors.Is(err, errInvalidKey):
 		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", "Invalid object key.", resource, reqID)
 	case errors.Is(err, errNoSuchUpload):
@@ -829,6 +1402,14 @@ func (s *Service) writeStoreError(w http.ResponseWriter, err error, resource, re
 		writeS3Error(w, http.StatusBadRequest, "InvalidPartOrder", "The list of parts was not in ascending order.", resource, reqID)
 	case errors.Is(err, errNoSuchCORS):
 		writeS3Error(w, http.StatusNotFound, "NoSuchCORSConfiguration", "The CORS configuration does not exist.", resource, reqID)
+	case errors.Is(err, errBadDigest):
+		writeS3Error(w, http.StatusBadRequest, "BadDigest", "The checksum value that you specified did not match what the server received.", resource, reqID)
+	case errors.Is(err, errInvalidChecksumAlgorithm):
+		writeS3Error(w, http.StatusBadRequest, "InvalidRequest", "The checksum algorithm specified is not supported.", resource, reqID)
+	case errors.Is(err, errInvalidTag):
+		writeS3Error(w, http.StatusBadRequest, "InvalidTag", "The tag key or value is invalid or exceeds S3 limits.", resource, reqID)
+	case errors.Is(err, errInvalidVersioningStatus):
+		writeS3Error(w, http.StatusBadRequest, "IllegalVersioningConfigurationException", "The Versioning configuration XML is invalid.", resource, reqID)
 	case errors.Is(err, errPayloadHashMismatch):
 		writeS3Error(w, http.StatusBadRequest, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.", resource, reqID)
 	case errors.Is(err, io.ErrUnexpectedEOF):
@@ -856,21 +1437,144 @@ func extractUserMeta(h http.Header) map[string]string {
 	return meta
 }
 
-func parseCopySource(raw string) (bucket, key string, ok bool) {
-	if q := strings.IndexByte(raw, '?'); q >= 0 {
-		raw = raw[:q]
+func extractChecksumRequest(h http.Header) ChecksumRequest {
+	req := ChecksumRequest{
+		Algorithm:      firstNonEmpty(h.Get("X-Amz-Sdk-Checksum-Algorithm"), h.Get("X-Amz-Checksum-Algorithm")),
+		ExpectedCRC32:  h.Get("X-Amz-Checksum-Crc32"),
+		ExpectedCRC32C: h.Get("X-Amz-Checksum-Crc32c"),
+		ExpectedSHA1:   h.Get("X-Amz-Checksum-Sha1"),
+		ExpectedSHA256: h.Get("X-Amz-Checksum-Sha256"),
+	}
+	for _, trVal := range h.Values("X-Amz-Trailer") {
+		for _, part := range strings.Split(trVal, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				req.TrailerHeaders = append(req.TrailerHeaders, p)
+			}
+		}
+	}
+	return req
+}
+
+func setChecksumHeaders(h http.Header, c *ObjectChecksums) {
+	if c.isEmpty() {
+		return
+	}
+	if c.CRC32 != "" {
+		h.Set("x-amz-checksum-crc32", c.CRC32)
+	}
+	if c.CRC32C != "" {
+		h.Set("x-amz-checksum-crc32c", c.CRC32C)
+	}
+	if c.SHA1 != "" {
+		h.Set("x-amz-checksum-sha1", c.SHA1)
+	}
+	if c.SHA256 != "" {
+		h.Set("x-amz-checksum-sha256", c.SHA256)
+	}
+}
+
+func parseTaggingHeader(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, "&")
+	tags := make(map[string]string, len(parts))
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		var kRaw, vRaw string
+		if eq := strings.IndexByte(p, '='); eq >= 0 {
+			kRaw, vRaw = p[:eq], p[eq+1:]
+		} else {
+			kRaw = p
+		}
+		k, err1 := url.QueryUnescape(kRaw)
+		v, err2 := url.QueryUnescape(vRaw)
+		if err1 != nil || err2 != nil || k == "" {
+			return nil, errInvalidTag
+		}
+		if _, dup := tags[k]; dup {
+			return nil, errInvalidTag
+		}
+		tags[k] = v
+	}
+	if err := validateTags(tags); err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+func parseTaggingXML(body []byte) (map[string]string, error) {
+	var doc xmlTagging
+	if err := xml.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.TagSet.Tags) == 0 {
+		return nil, nil
+	}
+	tags := make(map[string]string, len(doc.TagSet.Tags))
+	for _, t := range doc.TagSet.Tags {
+		if t.Key == "" {
+			return nil, errInvalidTag
+		}
+		if _, dup := tags[t.Key]; dup {
+			return nil, errInvalidTag
+		}
+		tags[t.Key] = t.Value
+	}
+	if err := validateTags(tags); err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+func isMultipartFormData(r *http.Request) bool {
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mediaType, "multipart/form-data")
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func randomBoundary() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func parseCopySource(raw string) (bucket, key, versionID string, ok bool) {
+	if qIdx := strings.IndexByte(raw, '?'); qIdx >= 0 {
+		if qVals, err := url.ParseQuery(raw[qIdx+1:]); err == nil {
+			versionID = qVals.Get("versionId")
+		}
+		raw = raw[:qIdx]
 	}
 	raw = strings.TrimPrefix(raw, "/")
 	slash := strings.IndexByte(raw, '/')
 	if slash <= 0 || slash == len(raw)-1 {
-		return "", "", false
+		return "", "", "", false
 	}
 	b, err1 := url.PathUnescape(raw[:slash])
 	k, err2 := url.PathUnescape(raw[slash+1:])
 	if err1 != nil || err2 != nil || b == "" || k == "" {
-		return "", "", false
+		return "", "", "", false
 	}
-	return b, k, true
+	return b, k, versionID, true
 }
 
 func etagMatches(headerVal, etag string) bool {
@@ -888,50 +1592,86 @@ func etagMatches(headerVal, etag string) bool {
 	return false
 }
 
-// parseByteRange parses RFC 7233 single byte ranges: bytes=start-end, bytes=start-, bytes=-suffix.
-func parseByteRange(header string, size int64) (start, end int64, ok bool) {
+type byteRange struct {
+	start int64
+	end   int64
+}
+
+// parseByteRanges parses RFC 7233 single and multi-range headers:
+// bytes=start-end, bytes=start-, bytes=-suffix, and comma-separated combinations.
+func parseByteRanges(header string, size int64) ([]byteRange, bool) {
 	if size <= 0 {
-		return 0, 0, false
+		return nil, false
 	}
 	if !strings.HasPrefix(header, "bytes=") {
-		return 0, 0, false
+		return nil, false
 	}
-	spec := strings.TrimSpace(strings.TrimPrefix(header, "bytes="))
-	if strings.Contains(spec, ",") {
-		spec = strings.TrimSpace(strings.SplitN(spec, ",", 2)[0])
+	specList := strings.TrimSpace(strings.TrimPrefix(header, "bytes="))
+	if specList == "" {
+		return nil, false
 	}
-	dash := strings.IndexByte(spec, '-')
-	if dash < 0 {
-		return 0, 0, false
+	parts := strings.Split(specList, ",")
+	if len(parts) > 100 {
+		return nil, false
 	}
-	startStr := strings.TrimSpace(spec[:dash])
-	endStr := strings.TrimSpace(spec[dash+1:])
-
-	if startStr == "" {
-		// Suffix range: bytes=-N
-		suffix, err := strconv.ParseInt(endStr, 10, 64)
-		if err != nil || suffix <= 0 {
-			return 0, 0, false
+	ranges := make([]byteRange, 0, len(parts))
+	for _, rawSpec := range parts {
+		spec := strings.TrimSpace(rawSpec)
+		if spec == "" {
+			return nil, false
 		}
-		if suffix >= size {
-			return 0, size - 1, true
+		dash := strings.IndexByte(spec, '-')
+		if dash < 0 {
+			return nil, false
 		}
-		return size - suffix, size - 1, true
-	}
+		startStr := strings.TrimSpace(spec[:dash])
+		endStr := strings.TrimSpace(spec[dash+1:])
 
-	s, err := strconv.ParseInt(startStr, 10, 64)
-	if err != nil || s < 0 || s >= size {
+		if startStr == "" {
+			suffix, err := strconv.ParseInt(endStr, 10, 64)
+			if err != nil || suffix <= 0 {
+				return nil, false
+			}
+			if suffix >= size {
+				ranges = append(ranges, byteRange{start: 0, end: size - 1})
+			} else {
+				ranges = append(ranges, byteRange{start: size - suffix, end: size - 1})
+			}
+			continue
+		}
+
+		s, err := strconv.ParseInt(startStr, 10, 64)
+		if err != nil || s < 0 {
+			return nil, false
+		}
+		var e int64
+		if endStr == "" {
+			e = size - 1
+		} else {
+			e, err = strconv.ParseInt(endStr, 10, 64)
+			if err != nil || e < s {
+				return nil, false
+			}
+		}
+		if s >= size {
+			continue
+		}
+		if e >= size {
+			e = size - 1
+		}
+		ranges = append(ranges, byteRange{start: s, end: e})
+	}
+	if len(ranges) == 0 {
+		return nil, false
+	}
+	return ranges, true
+}
+
+// parseByteRange parses RFC 7233 single byte ranges: bytes=start-end, bytes=start-, bytes=-suffix.
+func parseByteRange(header string, size int64) (start, end int64, ok bool) {
+	ranges, valid := parseByteRanges(header, size)
+	if !valid || len(ranges) == 0 {
 		return 0, 0, false
 	}
-	if endStr == "" {
-		return s, size - 1, true
-	}
-	e, err := strconv.ParseInt(endStr, 10, 64)
-	if err != nil || e < s {
-		return 0, 0, false
-	}
-	if e >= size {
-		e = size - 1
-	}
-	return s, e, true
+	return ranges[0].start, ranges[0].end, true
 }

@@ -113,10 +113,14 @@ type xmlListBucketResultV2 struct {
 }
 
 type xmlCopyObjectResult struct {
-	XMLName      xml.Name `xml:"CopyObjectResult"`
-	Xmlns        string   `xml:"xmlns,attr"`
-	ETag         string   `xml:"ETag"`
-	LastModified string   `xml:"LastModified"`
+	XMLName        xml.Name `xml:"CopyObjectResult"`
+	Xmlns          string   `xml:"xmlns,attr"`
+	ETag           string   `xml:"ETag"`
+	LastModified   string   `xml:"LastModified"`
+	ChecksumCRC32  string   `xml:"ChecksumCRC32,omitempty"`
+	ChecksumCRC32C string   `xml:"ChecksumCRC32C,omitempty"`
+	ChecksumSHA1   string   `xml:"ChecksumSHA1,omitempty"`
+	ChecksumSHA256 string   `xml:"ChecksumSHA256,omitempty"`
 }
 
 type xmlCopyPartResult struct {
@@ -136,13 +140,17 @@ type xmlDeleteRequest struct {
 }
 
 type xmlDeletedObject struct {
-	Key string `xml:"Key"`
+	Key                   string `xml:"Key"`
+	VersionID             string `xml:"VersionId,omitempty"`
+	DeleteMarker          bool   `xml:"DeleteMarker,omitempty"`
+	DeleteMarkerVersionID string `xml:"DeleteMarkerVersionId,omitempty"`
 }
 
 type xmlDeleteError struct {
-	Key     string `xml:"Key"`
-	Code    string `xml:"Code"`
-	Message string `xml:"Message"`
+	Key       string `xml:"Key"`
+	VersionID string `xml:"VersionId,omitempty"`
+	Code      string `xml:"Code"`
+	Message   string `xml:"Message"`
 }
 
 type xmlDeleteResult struct {
@@ -169,12 +177,16 @@ type xmlCompleteMultipartUploadRequest struct {
 }
 
 type xmlCompleteMultipartUploadResult struct {
-	XMLName  xml.Name `xml:"CompleteMultipartUploadResult"`
-	Xmlns    string   `xml:"xmlns,attr"`
-	Location string   `xml:"Location"`
-	Bucket   string   `xml:"Bucket"`
-	Key      string   `xml:"Key"`
-	ETag     string   `xml:"ETag"`
+	XMLName        xml.Name `xml:"CompleteMultipartUploadResult"`
+	Xmlns          string   `xml:"xmlns,attr"`
+	Location       string   `xml:"Location"`
+	Bucket         string   `xml:"Bucket"`
+	Key            string   `xml:"Key"`
+	ETag           string   `xml:"ETag"`
+	ChecksumCRC32  string   `xml:"ChecksumCRC32,omitempty"`
+	ChecksumCRC32C string   `xml:"ChecksumCRC32C,omitempty"`
+	ChecksumSHA1   string   `xml:"ChecksumSHA1,omitempty"`
+	ChecksumSHA256 string   `xml:"ChecksumSHA256,omitempty"`
 }
 
 type xmlPartEntry struct {
@@ -233,6 +245,72 @@ type xmlCORSRule struct {
 	AllowedHeaders []string `xml:"AllowedHeader,omitempty"`
 	ExposeHeaders  []string `xml:"ExposeHeader,omitempty"`
 	MaxAgeSeconds  int      `xml:"MaxAgeSeconds,omitempty"`
+}
+
+type xmlTag struct {
+	Key   string `xml:"Key"`
+	Value string `xml:"Value"`
+}
+
+type xmlTagSet struct {
+	Tags []xmlTag `xml:"Tag"`
+}
+
+type xmlTagging struct {
+	XMLName xml.Name  `xml:"Tagging"`
+	Xmlns   string    `xml:"xmlns,attr,omitempty"`
+	TagSet  xmlTagSet `xml:"TagSet"`
+}
+
+type xmlVersioningConfiguration struct {
+	XMLName xml.Name `xml:"VersioningConfiguration"`
+	Xmlns   string   `xml:"xmlns,attr,omitempty"`
+	Status  string   `xml:"Status,omitempty"`
+}
+
+type xmlObjectVersion struct {
+	Key          string   `xml:"Key"`
+	VersionID    string   `xml:"VersionId"`
+	IsLatest     bool     `xml:"IsLatest"`
+	LastModified string   `xml:"LastModified"`
+	ETag         string   `xml:"ETag"`
+	Size         int64    `xml:"Size"`
+	StorageClass string   `xml:"StorageClass"`
+	Owner        xmlOwner `xml:"Owner,omitempty"`
+}
+
+type xmlDeleteMarkerEntry struct {
+	Key          string   `xml:"Key"`
+	VersionID    string   `xml:"VersionId"`
+	IsLatest     bool     `xml:"IsLatest"`
+	LastModified string   `xml:"LastModified"`
+	Owner        xmlOwner `xml:"Owner,omitempty"`
+}
+
+type xmlListVersionsResult struct {
+	XMLName             xml.Name               `xml:"ListVersionsResult"`
+	Xmlns               string                 `xml:"xmlns,attr"`
+	Name                string                 `xml:"Name"`
+	Prefix              string                 `xml:"Prefix"`
+	KeyMarker           string                 `xml:"KeyMarker,omitempty"`
+	VersionIDMarker     string                 `xml:"VersionIdMarker,omitempty"`
+	NextKeyMarker       string                 `xml:"NextKeyMarker,omitempty"`
+	NextVersionIDMarker string                 `xml:"NextVersionIdMarker,omitempty"`
+	MaxKeys             int                    `xml:"MaxKeys"`
+	Delimiter           string                 `xml:"Delimiter,omitempty"`
+	IsTruncated         bool                   `xml:"IsTruncated"`
+	Versions            []xmlObjectVersion     `xml:"Version"`
+	DeleteMarkers       []xmlDeleteMarkerEntry `xml:"DeleteMarker"`
+	CommonPrefixes      []xmlCommonPrefix      `xml:"CommonPrefixes"`
+}
+
+type xmlPostResponse struct {
+	XMLName  xml.Name `xml:"PostResponse"`
+	Xmlns    string   `xml:"xmlns,attr"`
+	Location string   `xml:"Location"`
+	Bucket   string   `xml:"Bucket"`
+	Key      string   `xml:"Key"`
+	ETag     string   `xml:"ETag"`
 }
 
 func formatS3Time(t time.Time) string {

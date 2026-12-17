@@ -5,11 +5,17 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"hash/crc32"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"sort"
 	"strings"
@@ -290,6 +296,180 @@ func TestSmokeS3(t *testing.T) {
 		resp, data = s3Req(t, client, http.MethodGet, base+"/smoke-bkt/mp/archive.bin", nil, nil)
 		if resp.StatusCode != http.StatusOK || len(data) != 80*1024 || resp.Header.Get("x-amz-meta-codec") != "zstd" {
 			t.Fatalf("completed multipart GET mismatch: status=%d len=%d meta=%q", resp.StatusCode, len(data), resp.Header.Get("x-amz-meta-codec"))
+		}
+	})
+
+	t.Run("protocol/checksums_tagging_conditionals_multirange_post_versioning", func(t *testing.T) {
+		// 1) CRC32 & SHA256 additional checksums (valid + mismatch 400 BadDigest).
+		ckBody := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+		crcH := crc32.NewIEEE()
+		_, _ = crcH.Write(ckBody)
+		crcB64 := base64.StdEncoding.EncodeToString(crcH.Sum(nil))
+		shaSum := sha256.Sum256(ckBody)
+		shaB64 := base64.StdEncoding.EncodeToString(shaSum[:])
+
+		resp, data := s3Req(t, client, http.MethodPut, base+"/smoke-bkt/ck/bad.txt", bytes.NewReader(ckBody), map[string]string{
+			"x-amz-checksum-crc32": base64.StdEncoding.EncodeToString([]byte{0, 0, 0, 0}),
+		})
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(data), "BadDigest") {
+			t.Fatalf("bad CRC32 expected 400 BadDigest, got %d: %s", resp.StatusCode, data)
+		}
+
+		resp, _ = s3Req(t, client, http.MethodPut, base+"/smoke-bkt/ck/good.txt", bytes.NewReader(ckBody), map[string]string{
+			"Content-Type":          "text/plain",
+			"x-amz-checksum-crc32":  crcB64,
+			"x-amz-checksum-sha256": shaB64,
+			"x-amz-tagging":         "env=smoke&tier=v2",
+		})
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("x-amz-checksum-crc32") != crcB64 || resp.Header.Get("x-amz-checksum-sha256") != shaB64 {
+			t.Fatalf("PUT checksums mismatch: status=%d headers=%v", resp.StatusCode, resp.Header)
+		}
+
+		// 2) Object Tagging (x-amz-tagging-count, GET/PUT/DELETE ?tagging).
+		resp, _ = s3Req(t, client, http.MethodHead, base+"/smoke-bkt/ck/good.txt", nil, nil)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("x-amz-tagging-count") != "2" || resp.Header.Get("x-amz-checksum-sha256") != shaB64 {
+			t.Fatalf("HEAD checksum/tagging mismatch: status=%d headers=%v", resp.StatusCode, resp.Header)
+		}
+		resp, data = s3Req(t, client, http.MethodGet, base+"/smoke-bkt/ck/good.txt?tagging", nil, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "<Key>env</Key><Value>smoke</Value>") {
+			t.Fatalf("GET ?tagging mismatch: status=%d body=%s", resp.StatusCode, data)
+		}
+		resp, _ = s3Req(t, client, http.MethodPut, base+"/smoke-bkt/ck/good.txt?tagging", strings.NewReader(`<Tagging><TagSet><Tag><Key>stage</Key><Value>qa</Value></Tag></TagSet></Tagging>`), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT ?tagging status=%d", resp.StatusCode)
+		}
+		resp, _ = s3Req(t, client, http.MethodDelete, base+"/smoke-bkt/ck/good.txt?tagging", nil, nil)
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("DELETE ?tagging status=%d", resp.StatusCode)
+		}
+
+		// 3) If-Modified-Since (304) + Multi-Range (206 multipart/byteranges).
+		headResp, _ := s3Req(t, client, http.MethodHead, base+"/smoke-bkt/ck/good.txt", nil, nil)
+		lastMod := headResp.Header.Get("Last-Modified")
+		resp, _ = s3Req(t, client, http.MethodGet, base+"/smoke-bkt/ck/good.txt", nil, map[string]string{
+			"If-Modified-Since": lastMod,
+		})
+		if resp.StatusCode != http.StatusNotModified {
+			t.Fatalf("If-Modified-Since expected 304, got %d", resp.StatusCode)
+		}
+		resp, data = s3Req(t, client, http.MethodGet, base+"/smoke-bkt/ck/good.txt", nil, map[string]string{
+			"Range": "bytes=0-3, 10-15",
+		})
+		if resp.StatusCode != http.StatusPartialContent {
+			t.Fatalf("multi-range expected 206, got %d: %s", resp.StatusCode, data)
+		}
+		mt, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if err != nil || mt != "multipart/byteranges" || params["boundary"] == "" {
+			t.Fatalf("multi-range Content-Type invalid: %q", resp.Header.Get("Content-Type"))
+		}
+		mr := multipart.NewReader(bytes.NewReader(data), params["boundary"])
+		p1, err := mr.NextPart()
+		if err != nil {
+			t.Fatalf("multi-range part 1: %v", err)
+		}
+		b1, _ := io.ReadAll(p1)
+		p1.Close()
+		p2, err := mr.NextPart()
+		if err != nil {
+			t.Fatalf("multi-range part 2: %v", err)
+		}
+		b2, _ := io.ReadAll(p2)
+		p2.Close()
+		if string(b1) != "0123" || string(b2) != "abcdef" {
+			t.Fatalf("multi-range parts mismatch: %q %q", b1, b2)
+		}
+
+		// 4) Presigned Browser POST upload with Base64 Policy + SigV4 signature.
+		now := time.Now().UTC()
+		dateStamp := now.Format("20060102")
+		amzDate := now.Format("20060102T150405Z")
+		scope := fmt.Sprintf("%s/us-east-1/s3/aws4_request", dateStamp)
+		policyJSON, _ := json.Marshal(map[string]any{
+			"expiration": now.Add(15 * time.Minute).Format(time.RFC3339),
+			"conditions": []any{
+				map[string]string{"bucket": "smoke-bkt"},
+				[]string{"starts-with", "$key", "browser/"},
+				[]string{"eq", "$success_action_status", "201"},
+				[]any{"content-length-range", 1, 1024},
+			},
+		})
+		policyB64 := base64.StdEncoding.EncodeToString(policyJSON)
+		hmacSHA := func(key []byte, msg string) []byte {
+			m := hmac.New(sha256.New, key)
+			m.Write([]byte(msg))
+			return m.Sum(nil)
+		}
+		kDate := hmacSHA([]byte("AWS4smokesecret"), dateStamp)
+		kRegion := hmacSHA(kDate, "us-east-1")
+		kService := hmacSHA(kRegion, "s3")
+		kSigning := hmacSHA(kService, "aws4_request")
+		postSig := hex.EncodeToString(hmacSHA(kSigning, policyB64))
+
+		var formBuf bytes.Buffer
+		mw := multipart.NewWriter(&formBuf)
+		for k, v := range map[string]string{
+			"key":                   "browser/${filename}",
+			"Content-Type":          "text/plain",
+			"success_action_status": "201",
+			"x-amz-meta-via":        "post-policy",
+			"Policy":                policyB64,
+			"X-Amz-Algorithm":       "AWS4-HMAC-SHA256",
+			"X-Amz-Credential":      "smokeak/" + scope,
+			"X-Amz-Date":            amzDate,
+			"X-Amz-Signature":       postSig,
+		} {
+			_ = mw.WriteField(k, v)
+		}
+		fh := make(textproto.MIMEHeader)
+		fh.Set("Content-Disposition", `form-data; name="file"; filename="upload.txt"`)
+		fh.Set("Content-Type", "text/plain")
+		pw, _ := mw.CreatePart(fh)
+		_, _ = pw.Write([]byte("hello-browser-post"))
+		_ = mw.Close()
+
+		resp, data = s3Req(t, client, http.MethodPost, base+"/smoke-bkt", &formBuf, map[string]string{
+			"Content-Type": mw.FormDataContentType(),
+		})
+		if resp.StatusCode != http.StatusCreated || !strings.Contains(string(data), "<Key>browser/upload.txt</Key>") {
+			t.Fatalf("Browser POST failed: status=%d body=%s", resp.StatusCode, data)
+		}
+		resp, data = s3Req(t, client, http.MethodGet, base+"/smoke-bkt/browser/upload.txt", nil, nil)
+		if resp.StatusCode != http.StatusOK || string(data) != "hello-browser-post" || resp.Header.Get("x-amz-meta-via") != "post-policy" {
+			t.Fatalf("Browser POST GET mismatch: status=%d body=%q meta=%q", resp.StatusCode, data, resp.Header.Get("x-amz-meta-via"))
+		}
+
+		// 5) Object Versioning (PUT ?versioning, multi-version Put/Get, DeleteMarker, ListObjectVersions).
+		resp, _ = s3Req(t, client, http.MethodPut, base+"/ver-smoke", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT ver-smoke bucket status=%d", resp.StatusCode)
+		}
+		resp, _ = s3Req(t, client, http.MethodPut, base+"/ver-smoke?versioning", strings.NewReader(`<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT ?versioning status=%d", resp.StatusCode)
+		}
+		r1, _ := s3Req(t, client, http.MethodPut, base+"/ver-smoke/notes.txt", strings.NewReader("v1-body"), nil)
+		v1 := r1.Header.Get("x-amz-version-id")
+		r2, _ := s3Req(t, client, http.MethodPut, base+"/ver-smoke/notes.txt", strings.NewReader("v2-body"), nil)
+		v2 := r2.Header.Get("x-amz-version-id")
+		if v1 == "" || v2 == "" || v1 == v2 {
+			t.Fatalf("expected distinct version IDs, got v1=%q v2=%q", v1, v2)
+		}
+		delResp, _ := s3Req(t, client, http.MethodDelete, base+"/ver-smoke/notes.txt", nil, nil)
+		dmVer := delResp.Header.Get("x-amz-version-id")
+		if delResp.StatusCode != http.StatusNoContent || delResp.Header.Get("x-amz-delete-marker") != "true" || dmVer == "" {
+			t.Fatalf("expected DeleteMarker, status=%d headers=%v", delResp.StatusCode, delResp.Header)
+		}
+		resp, _ = s3Req(t, client, http.MethodGet, base+"/ver-smoke/notes.txt", nil, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("deleted versioned key expected 404, got %d", resp.StatusCode)
+		}
+		resp, data = s3Req(t, client, http.MethodGet, base+"/ver-smoke/notes.txt?versionId="+v1, nil, nil)
+		if resp.StatusCode != http.StatusOK || string(data) != "v1-body" {
+			t.Fatalf("GET ?versionId=%s mismatch: status=%d body=%q", v1, resp.StatusCode, data)
+		}
+		resp, data = s3Req(t, client, http.MethodGet, base+"/ver-smoke?versions", nil, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "<DeleteMarker>") || !strings.Contains(string(data), "<VersionId>"+v1+"</VersionId>") || !strings.Contains(string(data), "<VersionId>"+v2+"</VersionId>") {
+			t.Fatalf("GET ?versions unexpected: status=%d body=%s", resp.StatusCode, data)
 		}
 	})
 
