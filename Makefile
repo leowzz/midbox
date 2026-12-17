@@ -3,6 +3,7 @@ VERSION ?= 0.1.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DEV_ADDR ?= 127.0.0.1:8080
 DEV_UI_PORT ?= 5173
+DEV_RACE ?= 1
 DEV_ARGS ?=
 
 .PHONY: build-ui build run dev dev-api dev-ui test smoke smoke-svc bench release clean
@@ -18,7 +19,7 @@ run:
 	go run ./cmd/midbox serve
 
 dev-api:
-	go run -race ./cmd/midbox serve --debug --addr "$(DEV_ADDR)" $(DEV_ARGS)
+	go run ./scripts/dev-reload.go --race=$(DEV_RACE) -- serve --debug --addr "$(DEV_ADDR)" $(DEV_ARGS)
 
 dev-ui:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
@@ -26,12 +27,12 @@ dev-ui:
 
 dev:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
-	@echo "Starting MidBox API (http://$(DEV_ADDR)) + Vite HMR (http://127.0.0.1:$(DEV_UI_PORT))..."
+	@echo "Starting MidBox API hot-reload (http://$(DEV_ADDR)) + Vite HMR (http://127.0.0.1:$(DEV_UI_PORT))..."
 	@sh -c 'trap "kill 0 2>/dev/null || true" INT TERM EXIT; \
-		go run -race ./cmd/midbox serve --debug --addr "$(DEV_ADDR)" $(DEV_ARGS) & \
+		go run ./scripts/dev-reload.go --race=$(DEV_RACE) -- serve --debug --addr "$(DEV_ADDR)" $(DEV_ARGS) & \
 		API_PID=$$!; \
 		ready=0; \
-		for _ in $$(seq 1 100); do \
+		for _ in $$(seq 1 150); do \
 			if curl -sf "http://$(DEV_ADDR)/api/health" >/dev/null 2>&1; then ready=1; break; fi; \
 			if ! kill -0 "$$API_PID" 2>/dev/null; then echo "MidBox API exited before becoming ready." >&2; exit 1; fi; \
 			sleep 0.2; \
