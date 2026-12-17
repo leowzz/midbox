@@ -1,0 +1,424 @@
+package smoke
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leo/midbox/internal/services/otlp"
+)
+
+func smokePBVarint(b []byte, v uint64) []byte {
+	for v >= 0x80 {
+		b = append(b, byte(v)|0x80)
+		v >>= 7
+	}
+	return append(b, byte(v))
+}
+
+func smokePBTag(b []byte, fieldNum, wireType int) []byte {
+	return smokePBVarint(b, uint64(fieldNum<<3|wireType))
+}
+
+func smokePBBytes(b []byte, fieldNum int, val []byte) []byte {
+	b = smokePBTag(b, fieldNum, 2)
+	b = smokePBVarint(b, uint64(len(val)))
+	return append(b, val...)
+}
+
+func smokePBString(b []byte, fieldNum int, s string) []byte {
+	return smokePBBytes(b, fieldNum, []byte(s))
+}
+
+func smokePBFixed64(b []byte, fieldNum int, v uint64) []byte {
+	b = smokePBTag(b, fieldNum, 1)
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], v)
+	return append(b, buf[:]...)
+}
+
+func smokePBKVString(k, v string) []byte {
+	var av, kv []byte
+	av = smokePBString(av, 1, v)
+	kv = smokePBString(kv, 1, k)
+	kv = smokePBBytes(kv, 2, av)
+	return kv
+}
+
+func smokeBuildTracePB(traceHex, spanHex, service, name string, startNs, endNs uint64) []byte {
+	tb, _ := hex.DecodeString(traceHex)
+	sb, _ := hex.DecodeString(spanHex)
+	var sp []byte
+	sp = smokePBBytes(sp, 1, tb)
+	sp = smokePBBytes(sp, 2, sb)
+	sp = smokePBString(sp, 5, name)
+	sp = smokePBTag(sp, 6, 0)
+	sp = smokePBVarint(sp, 2) // SERVER
+	sp = smokePBFixed64(sp, 7, startNs)
+	sp = smokePBFixed64(sp, 8, endNs)
+	var st []byte
+	st = smokePBTag(st, 3, 0)
+	st = smokePBVarint(st, 1) // OK
+	sp = smokePBBytes(sp, 15, st)
+
+	var ss, res, rs, req []byte
+	ss = smokePBBytes(ss, 2, sp)
+	res = smokePBBytes(res, 1, smokePBKVString("service.name", service))
+	rs = smokePBBytes(rs, 1, res)
+	rs = smokePBBytes(rs, 2, ss)
+	req = smokePBBytes(req, 1, rs)
+	return req
+}
+
+func smokeBuildMetricPB(service, name string, val float64, ts uint64) []byte {
+	var dp []byte
+	dp = smokePBFixed64(dp, 3, ts)
+	dp = smokePBFixed64(dp, 4, math.Float64bits(val))
+	var gauge, metric, sm, res, rm, req []byte
+	gauge = smokePBBytes(gauge, 1, dp)
+	metric = smokePBString(metric, 1, name)
+	metric = smokePBString(metric, 3, "ms")
+	metric = smokePBBytes(metric, 5, gauge)
+	sm = smokePBBytes(sm, 2, metric)
+	res = smokePBBytes(res, 1, smokePBKVString("service.name", service))
+	rm = smokePBBytes(rm, 1, res)
+	rm = smokePBBytes(rm, 2, sm)
+	req = smokePBBytes(req, 1, rm)
+	return req
+}
+
+func smokeBuildLogPB(service, traceHex, spanHex, msg string, ts uint64) []byte {
+	tb, _ := hex.DecodeString(traceHex)
+	sb, _ := hex.DecodeString(spanHex)
+	var bodyAV, lr, sl, res, rl, req []byte
+	bodyAV = smokePBString(bodyAV, 1, msg)
+	lr = smokePBFixed64(lr, 1, ts)
+	lr = smokePBTag(lr, 2, 0)
+	lr = smokePBVarint(lr, 13) // WARN
+	lr = smokePBString(lr, 3, "WARN")
+	lr = smokePBBytes(lr, 5, bodyAV)
+	lr = smokePBBytes(lr, 9, tb)
+	lr = smokePBBytes(lr, 10, sb)
+	sl = smokePBBytes(sl, 2, lr)
+	res = smokePBBytes(res, 1, smokePBKVString("service.name", service))
+	rl = smokePBBytes(rl, 1, res)
+	rl = smokePBBytes(rl, 2, sl)
+	req = smokePBBytes(req, 1, rl)
+	return req
+}
+
+func otlpPost(t *testing.T, client *http.Client, url, contentType string, body []byte, useGzip bool) (int, http.Header, []byte) {
+	t.Helper()
+	var payload io.Reader
+	if useGzip {
+		var buf bytes.Buffer
+		gw := gzip.NewWriter(&buf)
+		if _, err := gw.Write(body); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		_ = gw.Close()
+		payload = &buf
+	} else {
+		payload = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, payload)
+	if err != nil {
+		t.Fatalf("new request %s: %v", url, err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	if useGzip {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("post %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s: %v", url, err)
+	}
+	return resp.StatusCode, resp.Header, raw
+}
+
+func TestSmokeOTLP(t *testing.T) {
+	env := startEnv(t)
+	_ = env.sup.Registry().Register(otlp.New)
+
+	addr := env.startService(t, "otlp", map[string]any{
+		"self_monitor":        true,
+		"scrape_interval_sec": 1,
+		"max_spans":           5000,
+		"max_metrics":         5000,
+		"max_logs":            5000,
+		"persist":             true,
+	})
+	base := "http://" + addr
+	client := &http.Client{Timeout: 10 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+
+	jsonTraceID := "11111111111111111111111111111111"
+	pbTraceID := "22222222222222222222222222222222"
+	pbSpanID := "2222222222222222"
+
+	t.Run("protocol/json_gzip_protobuf", func(t *testing.T) {
+		// GET /health and GET /
+		for _, ep := range []string{"/health", "/"} {
+			resp, err := client.Get(base + ep)
+			if err != nil {
+				t.Fatalf("GET %s: %v", ep, err)
+			}
+			var body map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || body["status"] != "ok" {
+				t.Fatalf("GET %s unexpected: status=%d body=%+v", ep, resp.StatusCode, body)
+			}
+		}
+
+		now := time.Now().UnixNano()
+		// 1. JSON POST /v1/traces (parent + child)
+		traceJSON := fmt.Sprintf(`{
+			"resourceSpans": [{
+				"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "smoke-json-svc"}}]},
+				"scopeSpans": [{
+					"scope": {"name": "smoke"},
+					"spans": [
+						{
+							"traceId": %q,
+							"spanId": "aaaaaaaaaaaaaaaa",
+							"name": "HTTP GET /orders",
+							"kind": 2,
+							"startTimeUnixNano": "%d",
+							"endTimeUnixNano": "%d",
+							"status": {"code": 1}
+						},
+						{
+							"traceId": %q,
+							"spanId": "bbbbbbbbbbbbbbbb",
+							"parentSpanId": "aaaaaaaaaaaaaaaa",
+							"name": "SELECT * FROM orders",
+							"kind": 3,
+							"startTimeUnixNano": "%d",
+							"endTimeUnixNano": "%d",
+							"attributes": [{"key": "db.system", "value": {"stringValue": "postgres"}}],
+							"status": {"code": 2, "message": "query timeout"}
+						}
+					]
+				}]
+			}]
+		}`, jsonTraceID, now, now+40_000_000, jsonTraceID, now+5_000_000, now+35_000_000)
+
+		st, hdr, raw := otlpPost(t, client, base+"/v1/traces", "application/json", []byte(traceJSON), false)
+		if st != http.StatusOK || strings.TrimSpace(string(raw)) != "{}" || hdr.Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("JSON /v1/traces failed: status=%d body=%q", st, string(raw))
+		}
+
+		// 2. Gzip-compressed JSON POST /v1/metrics & /v1/logs
+		metricJSON := fmt.Sprintf(`{
+			"resourceMetrics": [{
+				"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "smoke-json-svc"}}]},
+				"scopeMetrics": [{
+					"metrics": [{
+						"name": "smoke.queue.depth",
+						"unit": "1",
+						"gauge": {"dataPoints": [{"timeUnixNano": "%d", "asInt": "42"}]}
+					}]
+				}]
+			}]
+		}`, now)
+		st, _, raw = otlpPost(t, client, base+"/v1/metrics", "application/json", []byte(metricJSON), true)
+		if st != http.StatusOK {
+			t.Fatalf("gzip JSON /v1/metrics failed: %d %s", st, raw)
+		}
+
+		logJSON := fmt.Sprintf(`{
+			"resourceLogs": [{
+				"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "smoke-json-svc"}}]},
+				"scopeLogs": [{
+					"logRecords": [{
+						"timeUnixNano": "%d",
+						"severityNumber": 17,
+						"severityText": "ERROR",
+						"body": {"stringValue": "order query timed out"},
+						"traceId": %q,
+						"spanId": "bbbbbbbbbbbbbbbb"
+					}]
+				}]
+			}]
+		}`, now+36_000_000, jsonTraceID)
+		st, _, raw = otlpPost(t, client, base+"/v1/logs", "application/json", []byte(logJSON), true)
+		if st != http.StatusOK {
+			t.Fatalf("gzip JSON /v1/logs failed: %d %s", st, raw)
+		}
+
+		// 3. Protobuf POST /v1/traces, /v1/metrics, /v1/logs
+		pbTrace := smokeBuildTracePB(pbTraceID, pbSpanID, "smoke-pb-svc", "GRPC /inventory.Check", uint64(now), uint64(now+15_000_000))
+		st, hdr, _ = otlpPost(t, client, base+"/v1/traces", "application/x-protobuf", pbTrace, false)
+		if st != http.StatusOK || !strings.Contains(hdr.Get("Content-Type"), "application/x-protobuf") {
+			t.Fatalf("protobuf /v1/traces failed: %d ct=%s", st, hdr.Get("Content-Type"))
+		}
+
+		pbMetric := smokeBuildMetricPB("smoke-pb-svc", "smoke.pb.latency", 14.5, uint64(now))
+		st, hdr, _ = otlpPost(t, client, base+"/v1/metrics", "application/x-protobuf", pbMetric, false)
+		if st != http.StatusOK || !strings.Contains(hdr.Get("Content-Type"), "application/x-protobuf") {
+			t.Fatalf("protobuf /v1/metrics failed: %d ct=%s", st, hdr.Get("Content-Type"))
+		}
+
+		pbLog := smokeBuildLogPB("smoke-pb-svc", pbTraceID, pbSpanID, "protobuf inventory warning", uint64(now))
+		st, hdr, _ = otlpPost(t, client, base+"/v1/logs", "application/x-protobuf", pbLog, false)
+		if st != http.StatusOK || !strings.Contains(hdr.Get("Content-Type"), "application/x-protobuf") {
+			t.Fatalf("protobuf /v1/logs failed: %d ct=%s", st, hdr.Get("Content-Type"))
+		}
+	})
+
+	t.Run("self_monitor/metrics_traces_logs_and_no_loop", func(t *testing.T) {
+		// Trigger console API requests + redis start/stop lifecycle events.
+		if st, _ := env.apiGet(t, "/api/overview"); st != http.StatusOK {
+			t.Fatalf("GET /api/overview failed: %d", st)
+		}
+		_ = env.startService(t, "redis", nil)
+		// Wait briefly so at least one periodic scrape (1s) also captures redis service metrics.
+		time.Sleep(1200 * time.Millisecond)
+		env.stopService(t, "redis")
+
+		// Verify service.name="midbox" traces (both console HTTP and lifecycle spans).
+		tracesRes := env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox", "limit": 100})
+		traces := tracesRes["traces"].([]any)
+		if len(traces) < 2 {
+			t.Fatalf("expected midbox self-monitoring traces, got %+v", tracesRes)
+		}
+		foundHTTP := false
+		foundStart := false
+		for _, item := range traces {
+			tr := item.(map[string]any)
+			root := tr["root_span"].(string)
+			if strings.Contains(root, "HTTP GET /api/overview") {
+				foundHTTP = true
+			}
+			if strings.Contains(root, "/api/services/redis/start") || strings.Contains(root, "midbox.lifecycle.start_service") {
+				foundStart = true
+			}
+		}
+		if !foundHTTP || !foundStart {
+			t.Fatalf("expected HTTP /api/overview and redis start trace in midbox traces, got %+v", traces)
+		}
+
+		// Verify service.name="midbox" metrics (host + service metrics).
+		metricsRes := env.inspect(t, "otlp", "metrics", map[string]any{"service": "midbox"})
+		series := metricsRes["series"].([]any)
+		names := make(map[string]bool)
+		for _, item := range series {
+			names[item.(map[string]any)["name"].(string)] = true
+		}
+		for _, want := range []string{
+			"midbox.process.memory_mb",
+			"midbox.process.goroutines",
+			"midbox.services.running",
+			"midbox.service.ops_total",
+		} {
+			if !names[want] {
+				t.Fatalf("missing self-monitoring metric %q in %+v", want, names)
+			}
+		}
+
+		// Verify service.name="midbox" lifecycle logs.
+		logsRes := env.inspect(t, "otlp", "logs", map[string]any{"service": "midbox", "limit": 100})
+		logs := logsRes["logs"].([]any)
+		if len(logs) < 2 {
+			t.Fatalf("expected midbox lifecycle logs, got %+v", logsRes)
+		}
+
+		// CRITICAL: verify inspecting OTLP repeatedly does NOT flood midbox traces (no feedback loop).
+		before := env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox", "limit": 200})
+		beforeCount := int(before["total"].(float64))
+		for i := 0; i < 6; i++ {
+			_ = env.inspect(t, "otlp", "summary", nil)
+			_ = env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox"})
+			_, _ = env.apiGet(t, "/api/health")
+		}
+		after := env.inspect(t, "otlp", "traces", map[string]any{"service": "midbox", "limit": 200})
+		afterCount := int(after["total"].(float64))
+		if afterCount != beforeCount {
+			t.Fatalf("inspecting otlp or /api/health must not generate spans: before=%d after=%d", beforeCount, afterCount)
+		}
+	})
+
+	t.Run("inspector/actions", func(t *testing.T) {
+		seed := env.inspect(t, "otlp", "seed_demo", nil)
+		if seed["status"] != "seeded" || int(seed["spans_seeded"].(float64)) < 5 {
+			t.Fatalf("seed_demo unexpected: %+v", seed)
+		}
+
+		summary := env.inspect(t, "otlp", "summary", nil)
+		if summary["self_monitor"] != true || int(summary["traces"].(float64)) < 4 || int(summary["error_spans"].(float64)) < 1 {
+			t.Fatalf("summary unexpected: %+v", summary)
+		}
+
+		// Waterfall trace lookup for our 2-span JSON trace
+		detail := env.inspect(t, "otlp", "trace", map[string]any{"trace_id": jsonTraceID})
+		spans := detail["spans"].([]any)
+		if len(spans) != 2 || detail["has_error"] != true {
+			t.Fatalf("trace detail unexpected: %+v", detail)
+		}
+		if int(spans[0].(map[string]any)["depth"].(float64)) != 0 || int(spans[1].(map[string]any)["depth"].(float64)) != 1 {
+			t.Fatalf("expected waterfall depths [0, 1], got %+v", spans)
+		}
+
+		// Metric points query for specific metric name
+		mPts := env.inspect(t, "otlp", "metrics", map[string]any{"name": "smoke.pb.latency"})
+		pts := mPts["points"].([]any)
+		if len(pts) != 1 || pts[0].(map[string]any)["value"].(float64) != 14.5 {
+			t.Fatalf("metric points unexpected: %+v", mPts)
+		}
+
+		// Logs filtered by trace_id
+		lRes := env.inspect(t, "otlp", "logs", map[string]any{"trace_id": pbTraceID})
+		logs := lRes["logs"].([]any)
+		if len(logs) != 1 || logs[0].(map[string]any)["body"] != "protobuf inventory warning" {
+			t.Fatalf("logs by trace_id unexpected: %+v", lRes)
+		}
+	})
+
+	t.Run("persistence/restart", func(t *testing.T) {
+		addr = env.restartService(t, "otlp")
+		base = "http://" + addr
+
+		// Previously ingested JSON & Protobuf traces, metrics, and logs must survive restart.
+		detail := env.inspect(t, "otlp", "trace", map[string]any{"trace_id": jsonTraceID})
+		if int(detail["span_count"].(float64)) != 2 {
+			t.Fatalf("json trace lost after restart: %+v", detail)
+		}
+		pbDetail := env.inspect(t, "otlp", "trace", map[string]any{"trace_id": pbTraceID})
+		if int(pbDetail["span_count"].(float64)) != 1 {
+			t.Fatalf("protobuf trace lost after restart: %+v", pbDetail)
+		}
+		mPts := env.inspect(t, "otlp", "metrics", map[string]any{"name": "smoke.queue.depth"})
+		if len(mPts["points"].([]any)) != 1 {
+			t.Fatalf("gzip metric lost after restart: %+v", mPts)
+		}
+		lRes := env.inspect(t, "otlp", "logs", map[string]any{"trace_id": jsonTraceID})
+		if len(lRes["logs"].([]any)) != 1 {
+			t.Fatalf("gzip log lost after restart: %+v", lRes)
+		}
+
+		// Verify health endpoint responds cleanly after restart
+		resp, err := client.Get(base + "/health")
+		if err != nil {
+			t.Fatalf("post-restart GET /health: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post-restart health status=%d", resp.StatusCode)
+		}
+	})
+}
