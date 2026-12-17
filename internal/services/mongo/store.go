@@ -40,9 +40,18 @@ type record struct {
 
 // IndexDef describes an index on a collection.
 type IndexDef struct {
-	Name   string
-	Key    Doc
-	Unique bool
+	Name               string
+	Key                Doc
+	Unique             bool
+	ExpireAfterSeconds *int64 // nil means non-TTL; >= 0 enables TTL expiration
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // secondaryIndex maintains an O(1) equality hash index for single or compound keys.
@@ -221,10 +230,51 @@ func inListHasRegexOrArray(arr []any) bool {
 	return false
 }
 
+// QueryPlan summarizes whether a filter used an index (IXSCAN) or full scan (COLLSCAN).
+type QueryPlan struct {
+	Stage        string // "IXSCAN" or "COLLSCAN"
+	IndexName    string
+	KeyPattern   Doc
+	IsUnique     bool
+	KeysExamined int64
+	DocsExamined int64
+}
+
 // selectCandidates uses _id or a matching secondary index to narrow candidates in O(1)/O(k).
 func (c *Collection) selectCandidates(filter Doc) []*record {
+	cands, _ := c.selectCandidatesWithPlan(filter)
+	return cands
+}
+
+// selectCandidatesWithPlan narrows candidates and reports the chosen scan plan.
+func (c *Collection) selectCandidatesWithPlan(filter Doc) ([]*record, QueryPlan) {
 	if len(filter) == 0 {
-		return c.allRecords()
+		all := c.allRecords()
+		return all, QueryPlan{
+			Stage:        "COLLSCAN",
+			DocsExamined: int64(len(all)),
+		}
+	}
+
+	idPlan := func(recs []*record) QueryPlan {
+		return QueryPlan{
+			Stage:        "IXSCAN",
+			IndexName:    "_id_",
+			KeyPattern:   Doc{{Key: "_id", Value: int32(1)}},
+			IsUnique:     true,
+			KeysExamined: int64(len(recs)),
+			DocsExamined: int64(len(recs)),
+		}
+	}
+	idxPlan := func(idx *secondaryIndex, recs []*record) QueryPlan {
+		return QueryPlan{
+			Stage:        "IXSCAN",
+			IndexName:    idx.def.Name,
+			KeyPattern:   idx.def.Key.Clone(),
+			IsUnique:     idx.def.Unique,
+			KeysExamined: int64(len(recs)),
+			DocsExamined: int64(len(recs)),
+		}
 	}
 
 	// Fast path 1: direct _id lookup or _id $eq / $in
@@ -232,9 +282,10 @@ func (c *Collection) selectCandidates(filter Doc) []*record {
 		if idDoc, isDoc := idCond.(Doc); isDoc && isOperatorDoc(idDoc) {
 			if eqVal, hasEq := idDoc.Get("$eq"); hasEq {
 				if r, found := c.byID[canonicalKey(eqVal)]; found {
-					return []*record{r}
+					recs := []*record{r}
+					return recs, idPlan(recs)
 				}
-				return nil
+				return nil, idPlan(nil)
 			}
 			if inVal, hasIn := idDoc.Get("$in"); hasIn {
 				if arr, ok := inVal.([]any); ok && !inListHasRegexOrArray(arr) {
@@ -248,14 +299,15 @@ func (c *Collection) selectCandidates(filter Doc) []*record {
 							}
 						}
 					}
-					return out
+					return out, idPlan(out)
 				}
 			}
 		} else if _, isRx := idCond.(Regex); !isRx {
 			if r, found := c.byID[canonicalKey(idCond)]; found {
-				return []*record{r}
+				recs := []*record{r}
+				return recs, idPlan(recs)
 			}
-			return nil
+			return nil, idPlan(nil)
 		}
 	}
 
@@ -269,7 +321,8 @@ func (c *Collection) selectCandidates(filter Doc) []*record {
 			}
 			if condDoc, isDoc := cond.(Doc); isDoc && isOperatorDoc(condDoc) {
 				if eqVal, hasEq := condDoc.Get("$eq"); hasEq {
-					return mapRecordsToSlice(idx.entries[canonicalKey(eqVal)])
+					recs := mapRecordsToSlice(idx.entries[canonicalKey(eqVal)])
+					return recs, idxPlan(idx, recs)
 				}
 				if inVal, hasIn := condDoc.Get("$in"); hasIn {
 					if arr, ok := inVal.([]any); ok && !inListHasRegexOrArray(arr) {
@@ -283,7 +336,7 @@ func (c *Collection) selectCandidates(filter Doc) []*record {
 								}
 							}
 						}
-						return out
+						return out, idxPlan(idx, out)
 					}
 				}
 				continue
@@ -291,7 +344,8 @@ func (c *Collection) selectCandidates(filter Doc) []*record {
 			if _, isRx := cond.(Regex); isRx {
 				continue
 			}
-			return mapRecordsToSlice(idx.entries[canonicalKey(cond)])
+			recs := mapRecordsToSlice(idx.entries[canonicalKey(cond)])
+			return recs, idxPlan(idx, recs)
 		}
 
 		// Compound index: check if all fields have direct equality or $eq in filter
@@ -321,11 +375,16 @@ func (c *Collection) selectCandidates(filter Doc) []*record {
 			writeCanonicalKey(&sb, val)
 		}
 		if allEq {
-			return mapRecordsToSlice(idx.entries[sb.String()])
+			recs := mapRecordsToSlice(idx.entries[sb.String()])
+			return recs, idxPlan(idx, recs)
 		}
 	}
 
-	return c.allRecords()
+	all := c.allRecords()
+	return all, QueryPlan{
+		Stage:        "COLLSCAN",
+		DocsExamined: int64(len(all)),
+	}
 }
 
 func mapRecordsToSlice(set map[*record]struct{}) []*record {
@@ -358,7 +417,13 @@ func (c *Collection) listIndexDefs() []IndexDef {
 		Unique: true,
 	})
 	for _, name := range c.idxOrder {
-		defs = append(defs, c.indexes[name].def)
+		d := c.indexes[name].def
+		defs = append(defs, IndexDef{
+			Name:               d.Name,
+			Key:                d.Key.Clone(),
+			Unique:             d.Unique,
+			ExpireAfterSeconds: cloneInt64Ptr(d.ExpireAfterSeconds),
+		})
 	}
 	return defs
 }
@@ -511,6 +576,12 @@ type Store struct {
 	dbs     map[string]*Database
 	wal     *WAL
 	cursors *CursorManager
+
+	reaperMu      sync.Mutex
+	reaperStarted bool
+	reaperClosed  bool
+	reaperStop    chan struct{}
+	reaperWG      sync.WaitGroup
 }
 
 func newStore(wal *WAL) *Store {
@@ -519,6 +590,118 @@ func newStore(wal *WAL) *Store {
 		wal:     wal,
 		cursors: newCursorManager(),
 	}
+}
+
+// StartTTLReaper starts a lightweight periodic background goroutine that deletes expired TTL docs.
+// Safe to call once; stopped cleanly by Close().
+func (s *Store) StartTTLReaper(interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	s.reaperMu.Lock()
+	defer s.reaperMu.Unlock()
+	if s.reaperStarted || s.reaperClosed {
+		return
+	}
+	s.reaperStarted = true
+	s.reaperStop = make(chan struct{})
+	stopCh := s.reaperStop
+	s.reaperWG.Add(1)
+	go func() {
+		defer s.reaperWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				s.ReapExpired(time.Now().UTC())
+			case <-stopCh:
+				return
+			}
+		}
+	}()
+}
+
+// Close stops background store workers (such as the TTL reaper) cleanly.
+func (s *Store) Close() {
+	s.reaperMu.Lock()
+	if s.reaperClosed {
+		s.reaperMu.Unlock()
+		return
+	}
+	s.reaperClosed = true
+	stopCh := s.reaperStop
+	s.reaperMu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+	}
+	s.reaperWG.Wait()
+}
+
+// ReapExpired scans collections with TTL indexes and deletes documents whose DateTime field + expireAfterSeconds < now.
+func (s *Store) ReapExpired(now time.Time) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var deleted int64
+	for dbName, db := range s.dbs {
+		for collName, coll := range db.colls {
+			var ttlIdxs []*secondaryIndex
+			for _, name := range coll.idxOrder {
+				idx := coll.indexes[name]
+				if idx.def.ExpireAfterSeconds != nil && len(idx.fields) == 1 {
+					ttlIdxs = append(ttlIdxs, idx)
+				}
+			}
+			if len(ttlIdxs) == 0 {
+				continue
+			}
+
+			var expiredIDs []any
+			seen := make(map[*record]struct{})
+			for _, idx := range ttlIdxs {
+				ttlDur := time.Duration(*idx.def.ExpireAfterSeconds) * time.Second
+				field := idx.fields[0]
+				for r := coll.head; r != nil; r = r.next {
+					if _, dup := seen[r]; dup {
+						continue
+					}
+					vals, exists, _ := extractFieldValues(r.doc, field)
+					if !exists {
+						continue
+					}
+					earliest, hasTime := earliestDateTime(vals)
+					if hasTime && earliest.Add(ttlDur).Before(now) {
+						seen[r] = struct{}{}
+						if idVal, ok := r.doc.Get("_id"); ok {
+							expiredIDs = append(expiredIDs, idVal)
+						}
+					}
+				}
+			}
+			for _, idVal := range expiredIDs {
+				if s.deleteByIDLocked(dbName, collName, idVal, true) {
+					deleted++
+				}
+			}
+		}
+	}
+	return deleted
+}
+
+func earliestDateTime(vals []any) (time.Time, bool) {
+	var earliest time.Time
+	found := false
+	for _, v := range expandCandidateValues(vals) {
+		if t, ok := v.(time.Time); ok {
+			if !found || t.Before(earliest) {
+				earliest = t
+				found = true
+			}
+		}
+	}
+	return earliest, found
 }
 
 // Recover loads any persisted snapshot and replays subsequent WAL entries.
@@ -563,9 +746,20 @@ func (s *Store) Recover() error {
 				Key:    key,
 				Unique: payload.Bool("unique", false),
 			}
+			if payload.Has("expireAfterSeconds") {
+				ttl := payload.Int64("expireAfterSeconds", 0)
+				def.ExpireAfterSeconds = &ttl
+			}
 			_, _, _ = s.createIndexLocked(dbName, collName, def, false)
 		case walOpDropIndex:
 			_, _ = s.dropIndexLocked(dbName, collName, payload.String("name", ""), false)
+		case walOpRenameColl:
+			srcDB := payload.String("srcDB", "")
+			srcColl := payload.String("srcColl", "")
+			dstDB := payload.String("dstDB", "")
+			dstColl := payload.String("dstColl", "")
+			dropTarget := payload.Bool("dropTarget", false)
+			_ = s.renameCollectionLocked(srcDB, srcColl, dstDB, dstColl, dropTarget, false)
 		}
 		return nil
 	})
@@ -611,11 +805,16 @@ func (s *Store) loadSnapshotDoc(snap Doc) {
 						continue
 					}
 					iKey, _ := iDoc.SubDoc("key")
-					idx := newSecondaryIndex(IndexDef{
+					def := IndexDef{
 						Name:   iName,
 						Key:    iKey,
 						Unique: iDoc.Bool("unique", false),
-					})
+					}
+					if iDoc.Has("expireAfterSeconds") {
+						ttl := iDoc.Int64("expireAfterSeconds", 0)
+						def.ExpireAfterSeconds = &ttl
+					}
+					idx := newSecondaryIndex(def)
 					coll.indexes[iName] = idx
 					coll.idxOrder = append(coll.idxOrder, iName)
 				}
@@ -657,11 +856,15 @@ func (s *Store) buildSnapshotDocLocked() Doc {
 			idxsArr := make([]any, 0, len(coll.idxOrder))
 			for _, iname := range coll.idxOrder {
 				idx := coll.indexes[iname]
-				idxsArr = append(idxsArr, Doc{
+				iDoc := Doc{
 					{Key: "name", Value: idx.def.Name},
 					{Key: "key", Value: idx.def.Key.Clone()},
 					{Key: "unique", Value: idx.def.Unique},
-				})
+				}
+				if idx.def.ExpireAfterSeconds != nil {
+					iDoc = append(iDoc, Elem{Key: "expireAfterSeconds", Value: *idx.def.ExpireAfterSeconds})
+				}
+				idxsArr = append(idxsArr, iDoc)
 			}
 			docsArr := make([]any, 0, coll.count)
 			for r := coll.head; r != nil; r = r.next {
@@ -831,6 +1034,54 @@ func (s *Store) DropDatabase(dbName string) error {
 		return s.wal.Append(walOpDropDB, Doc{{Key: "db", Value: dbName}})
 	}
 	return nil
+}
+
+func (s *Store) renameCollectionLocked(srcDB, srcColl, dstDB, dstColl string, dropTarget bool, logWAL bool) error {
+	if srcDB == "" || srcColl == "" || dstDB == "" || dstColl == "" {
+		return &MongoError{Code: 73, CodeName: "InvalidNamespace", Message: "invalid source or target namespace"}
+	}
+	if srcDB == dstDB && srcColl == dstColl {
+		return &MongoError{Code: 48, CodeName: "NamespaceExists", Message: "cannot rename collection to itself"}
+	}
+	sdb, ok := s.dbs[srcDB]
+	if !ok {
+		return &MongoError{Code: 26, CodeName: "NamespaceNotFound", Message: fmt.Sprintf("source namespace does not exist: %s.%s", srcDB, srcColl)}
+	}
+	coll, ok := sdb.colls[srcColl]
+	if !ok {
+		return &MongoError{Code: 26, CodeName: "NamespaceNotFound", Message: fmt.Sprintf("source namespace does not exist: %s.%s", srcDB, srcColl)}
+	}
+	if ddb, ok := s.dbs[dstDB]; ok {
+		if _, exists := ddb.colls[dstColl]; exists && !dropTarget {
+			return &MongoError{Code: 48, CodeName: "NamespaceExists", Message: fmt.Sprintf("target namespace exists: %s.%s", dstDB, dstColl)}
+		}
+	}
+
+	delete(sdb.colls, srcColl)
+	if len(sdb.colls) == 0 && srcDB != dstDB {
+		delete(s.dbs, srcDB)
+	}
+	ddb := s.ensureDBLocked(dstDB)
+	coll.name = dstColl
+	ddb.colls[dstColl] = coll
+
+	if logWAL && s.wal != nil {
+		return s.wal.Append(walOpRenameColl, Doc{
+			{Key: "srcDB", Value: srcDB},
+			{Key: "srcColl", Value: srcColl},
+			{Key: "dstDB", Value: dstDB},
+			{Key: "dstColl", Value: dstColl},
+			{Key: "dropTarget", Value: dropTarget},
+		})
+	}
+	return nil
+}
+
+// RenameCollection renames srcDB.srcColl to dstDB.dstColl, optionally dropping an existing target.
+func (s *Store) RenameCollection(srcDB, srcColl, dstDB, dstColl string, dropTarget bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.renameCollectionLocked(srcDB, srcColl, dstDB, dstColl, dropTarget, true)
 }
 
 func (s *Store) insertOneLocked(dbName, collName string, raw Doc, logWAL bool) error {
@@ -1063,11 +1314,12 @@ type UpdateSpec struct {
 	Filter         Doc
 	Update         Doc
 	UpdatePipeline []any
+	ArrayFilters   []Doc
 	Upsert         bool
 	Multi          bool
 }
 
-func applyUpdateOrPipeline(orig Doc, update Doc, pipeline []any, isUpsert bool) (Doc, bool, error) {
+func applyUpdateOrPipeline(orig Doc, filter Doc, update Doc, pipeline []any, arrayFilters []Doc, isUpsert bool) (Doc, bool, error) {
 	if len(pipeline) > 0 {
 		res, err := RunPipeline([]Doc{orig}, pipeline, nil)
 		if err != nil {
@@ -1088,7 +1340,11 @@ func applyUpdateOrPipeline(orig Doc, update Doc, pipeline []any, isUpsert bool) 
 		}
 		return out, !EqualBSON(orig, out), nil
 	}
-	return ApplyUpdate(orig, update, isUpsert)
+	return ApplyUpdateWithOptions(orig, update, UpdateOptions{
+		Filter:       filter,
+		ArrayFilters: arrayFilters,
+		IsUpsert:     isUpsert,
+	})
 }
 
 type UpsertedItem struct {
@@ -1134,7 +1390,7 @@ func (s *Store) UpdateOneSpec(dbName, collName string, spec UpdateSpec, idx int3
 			return res, nil
 		}
 		base := buildUpsertBase(spec.Filter)
-		nextDoc, _, err := applyUpdateOrPipeline(base, spec.Update, spec.UpdatePipeline, true)
+		nextDoc, _, err := applyUpdateOrPipeline(base, spec.Filter, spec.Update, spec.UpdatePipeline, spec.ArrayFilters, true)
 		if err != nil {
 			return res, err
 		}
@@ -1151,7 +1407,7 @@ func (s *Store) UpdateOneSpec(dbName, collName string, spec UpdateSpec, idx int3
 	}
 
 	for _, rec := range targets {
-		nextDoc, changed, err := applyUpdateOrPipeline(rec.doc, spec.Update, spec.UpdatePipeline, false)
+		nextDoc, changed, err := applyUpdateOrPipeline(rec.doc, spec.Filter, spec.Update, spec.UpdatePipeline, spec.ArrayFilters, false)
 		if err != nil {
 			return res, err
 		}
@@ -1172,6 +1428,7 @@ type FindAndModifyOptions struct {
 	Remove         bool
 	Update         Doc
 	UpdatePipeline []any
+	ArrayFilters   []Doc
 	ReturnNew      bool
 	Projection     Doc
 	Upsert         bool
@@ -1212,7 +1469,7 @@ func (s *Store) FindAndModify(dbName, collName string, opts FindAndModifyOptions
 			return res, nil
 		}
 		base := buildUpsertBase(opts.Query)
-		nextDoc, _, err := applyUpdateOrPipeline(base, opts.Update, opts.UpdatePipeline, true)
+		nextDoc, _, err := applyUpdateOrPipeline(base, opts.Query, opts.Update, opts.UpdatePipeline, opts.ArrayFilters, true)
 		if err != nil {
 			return res, err
 		}
@@ -1272,7 +1529,7 @@ func (s *Store) FindAndModify(dbName, collName string, opts FindAndModifyOptions
 		return res, nil
 	}
 
-	nextDoc, changed, err := applyUpdateOrPipeline(oldDoc, opts.Update, opts.UpdatePipeline, false)
+	nextDoc, changed, err := applyUpdateOrPipeline(oldDoc, opts.Query, opts.Update, opts.UpdatePipeline, opts.ArrayFilters, false)
 	if err != nil {
 		return res, err
 	}
@@ -1420,8 +1677,14 @@ func (s *Store) Distinct(dbName, collName, key string, filter Doc) ([]any, error
 }
 
 func (s *Store) Aggregate(dbName, collName string, pipeline []any) ([]Doc, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	isWrite := pipelineHasWriteStage(pipeline)
+	if isWrite {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	} else {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
 
 	var docs []Doc
 	db := s.dbs[dbName]
@@ -1449,7 +1712,185 @@ func (s *Store) Aggregate(dbName, collName string, pipeline []any) ([]Doc, error
 		return res
 	}
 
-	return RunPipeline(docs, pipeline, lookup)
+	var hooks *pipelineWriteHooks
+	if isWrite {
+		hooks = &pipelineWriteHooks{
+			defaultDB: dbName,
+			out:       s.execOutLocked,
+			merge:     s.execMergeLocked,
+		}
+	}
+
+	return runPipeline(docs, pipeline, lookup, nil, hooks)
+}
+
+func (s *Store) execOutLocked(targetDB, targetColl string, docs []Doc) error {
+	if targetDB == "" || targetColl == "" {
+		return &MongoError{Code: 73, CodeName: "InvalidNamespace", Message: "invalid $out target namespace"}
+	}
+	// Build replacement collection atomically before swapping
+	nextColl := newCollection(targetColl)
+	prepared := make([]Doc, 0, len(docs))
+	for _, raw := range docs {
+		doc := raw.Clone()
+		idVal, hasID := doc.Get("_id")
+		if !hasID {
+			idVal = NewObjectID()
+			doc = append(Doc{{Key: "_id", Value: idVal}}, doc...)
+		}
+		idKey := canonicalKey(idVal)
+		if _, dup := nextColl.byID[idKey]; dup {
+			return duplicateKeyErr(targetDB, targetColl, "_id_", idVal)
+		}
+		rec := &record{
+			idKey: idKey,
+			doc:   doc,
+			size:  estimateDocSize(doc),
+		}
+		nextColl.byID[idKey] = rec
+		nextColl.linkTail(rec)
+		prepared = append(prepared, doc)
+	}
+
+	db := s.ensureDBLocked(targetDB)
+	db.colls[targetColl] = nextColl
+
+	if s.wal != nil {
+		if err := s.wal.Append(walOpDropColl, Doc{
+			{Key: "db", Value: targetDB},
+			{Key: "coll", Value: targetColl},
+		}); err != nil {
+			return err
+		}
+		if err := s.wal.Append(walOpCreateColl, Doc{
+			{Key: "db", Value: targetDB},
+			{Key: "coll", Value: targetColl},
+		}); err != nil {
+			return err
+		}
+		for _, doc := range prepared {
+			if err := s.wal.Append(walOpInsert, Doc{
+				{Key: "db", Value: targetDB},
+				{Key: "coll", Value: targetColl},
+				{Key: "doc", Value: doc},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) execMergeLocked(ms mergeSpec, docs []Doc) error {
+	if ms.TargetDB == "" || ms.TargetColl == "" {
+		return &MongoError{Code: 73, CodeName: "InvalidNamespace", Message: "invalid $merge target namespace"}
+	}
+	for _, raw := range docs {
+		doc := raw.Clone()
+		var coll *Collection
+		if db, ok := s.dbs[ms.TargetDB]; ok {
+			coll = db.colls[ms.TargetColl]
+		}
+
+		var matched *record
+		if coll != nil {
+			if len(ms.On) == 1 && ms.On[0] == "_id" {
+				if idVal, hasID := doc.Get("_id"); hasID {
+					matched = coll.byID[canonicalKey(idVal)]
+				}
+			} else {
+				onFilter := make(Doc, 0, len(ms.On))
+				for _, field := range ms.On {
+					_, exists, rv := extractFieldValues(doc, field)
+					if exists {
+						onFilter = append(onFilter, Elem{Key: field, Value: rv})
+					} else {
+						onFilter = append(onFilter, Elem{Key: field, Value: nil})
+					}
+				}
+				for _, rec := range coll.selectCandidates(onFilter) {
+					ok, err := MatchFilter(rec.doc, onFilter)
+					if err != nil {
+						return err
+					}
+					if ok {
+						matched = rec
+						break
+					}
+				}
+			}
+		}
+
+		if matched != nil {
+			switch ms.WhenMatched {
+			case "keepExisting":
+				continue
+			case "fail":
+				return duplicateKeyErr(ms.TargetDB, ms.TargetColl, strings.Join(ms.On, "_"), doc)
+			case "replace":
+				origID, hasOrigID := matched.doc.Get("_id")
+				if newID, hasNewID := doc.Get("_id"); hasNewID {
+					if hasOrigID && !EqualBSON(origID, newID) {
+						return &MongoError{Code: 66, CodeName: "ImmutableField", Message: "cannot modify immutable field '_id' during $merge"}
+					}
+				} else if hasOrigID {
+					doc = append(Doc{{Key: "_id", Value: CloneValue(origID)}}, doc...)
+				}
+				if err := s.updateRecordLocked(ms.TargetDB, ms.TargetColl, coll, matched, doc, true); err != nil {
+					return err
+				}
+			case "merge":
+				merged := matched.doc.Clone()
+				origID, hasOrigID := matched.doc.Get("_id")
+				for _, e := range doc {
+					if e.Key == "_id" {
+						if hasOrigID && !EqualBSON(origID, e.Value) {
+							return &MongoError{Code: 66, CodeName: "ImmutableField", Message: "cannot modify immutable field '_id' during $merge"}
+						}
+						continue
+					}
+					merged.Set(e.Key, CloneValue(e.Value))
+				}
+				if err := s.updateRecordLocked(ms.TargetDB, ms.TargetColl, coll, matched, merged, true); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+
+		// Not matched
+		switch ms.WhenNotMatched {
+		case "discard":
+			continue
+		case "fail":
+			return &MongoError{
+				Code:     13113,
+				CodeName: "MergeStageNoMatchingDocument",
+				Message:  fmt.Sprintf("$merge failed to find matching document in %s.%s", ms.TargetDB, ms.TargetColl),
+			}
+		case "insert":
+			if err := s.insertOneLocked(ms.TargetDB, ms.TargetColl, doc, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ExplainFilter inspects the scan plan (IXSCAN vs COLLSCAN) for filter against dbName.collName.
+func (s *Store) ExplainFilter(dbName, collName string, filter Doc) QueryPlan {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, ok := s.dbs[dbName]
+	if !ok {
+		return QueryPlan{Stage: "COLLSCAN"}
+	}
+	coll, ok := db.colls[collName]
+	if !ok {
+		return QueryPlan{Stage: "COLLSCAN"}
+	}
+	_, plan := coll.selectCandidatesWithPlan(filter)
+	return plan
 }
 
 // --- Index Management ---
@@ -1472,6 +1913,14 @@ func (s *Store) createIndexLocked(dbName, collName string, def IndexDef, logWAL 
 	if len(def.Key) == 0 {
 		return 0, 0, &MongoError{Code: 67, CodeName: "CannotCreateIndex", Message: "index key cannot be empty"}
 	}
+	if def.ExpireAfterSeconds != nil {
+		if *def.ExpireAfterSeconds < 0 {
+			return 0, 0, &MongoError{Code: 67, CodeName: "CannotCreateIndex", Message: "expireAfterSeconds must be non-negative"}
+		}
+		if len(def.Key) != 1 || def.Key[0].Key == "_id" {
+			return 0, 0, &MongoError{Code: 67, CodeName: "CannotCreateIndex", Message: "TTL index must be on a single non-_id field"}
+		}
+	}
 	if def.Name == "" {
 		def.Name = defaultIndexName(def.Key)
 	}
@@ -1485,9 +1934,10 @@ func (s *Store) createIndexLocked(dbName, collName string, def IndexDef, logWAL 
 	}
 
 	idx := newSecondaryIndex(IndexDef{
-		Name:   def.Name,
-		Key:    def.Key.Clone(),
-		Unique: def.Unique,
+		Name:               def.Name,
+		Key:                def.Key.Clone(),
+		Unique:             def.Unique,
+		ExpireAfterSeconds: cloneInt64Ptr(def.ExpireAfterSeconds),
 	})
 	for r := coll.head; r != nil; r = r.next {
 		if err := idx.checkUnique(r.doc, nil, dbName, collName); err != nil {
@@ -1501,13 +1951,17 @@ func (s *Store) createIndexLocked(dbName, collName string, def IndexDef, logWAL 
 	after = 1 + len(coll.indexes)
 
 	if logWAL && s.wal != nil {
-		if err := s.wal.Append(walOpCreateIndex, Doc{
+		walDoc := Doc{
 			{Key: "db", Value: dbName},
 			{Key: "coll", Value: collName},
 			{Key: "name", Value: idx.def.Name},
 			{Key: "key", Value: idx.def.Key},
 			{Key: "unique", Value: idx.def.Unique},
-		}); err != nil {
+		}
+		if idx.def.ExpireAfterSeconds != nil {
+			walDoc = append(walDoc, Elem{Key: "expireAfterSeconds", Value: *idx.def.ExpireAfterSeconds})
+		}
+		if err := s.wal.Append(walOpCreateIndex, walDoc); err != nil {
 			return before, after, err
 		}
 	}

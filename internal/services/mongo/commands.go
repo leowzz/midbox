@@ -96,6 +96,8 @@ func (s *Service) executeCommandWithRuntime(rt runtimeState, dbName string, cmdD
 		return s.cmdDrop(rt.store, dbName, cmdDoc)
 	case "dropdatabase":
 		return s.cmdDropDatabase(rt.store, dbName)
+	case "renamecollection":
+		return s.cmdRenameCollection(rt.store, dbName, cmdDoc)
 	case "collstats":
 		return s.cmdCollStats(rt.store, dbName, cmdDoc)
 	case "dbstats":
@@ -121,6 +123,8 @@ func (s *Service) executeCommandWithRuntime(rt runtimeState, dbName string, cmdD
 		return s.cmdDistinct(rt.store, dbName, cmdDoc)
 	case "aggregate":
 		return s.cmdAggregate(rt.store, dbName, cmdDoc)
+	case "explain":
+		return s.cmdExplain(rt.store, dbName, cmdDoc)
 
 	case "createindexes":
 		return s.cmdCreateIndexes(rt.store, dbName, cmdDoc)
@@ -161,9 +165,35 @@ func (s *Service) cmdHello(rt runtimeState, rawCmd string, req Doc) Doc {
 		Elem{Key: "minWireVersion", Value: int32(0)},
 		Elem{Key: "maxWireVersion", Value: int32(21)},
 		Elem{Key: "readOnly", Value: false},
-		Elem{Key: "ok", Value: float64(1)},
 	)
+	if reqComps, ok := req.Array("compression"); ok && len(reqComps) > 0 {
+		advertised := negotiateCompression(reqComps)
+		if len(advertised) > 0 {
+			res = append(res, Elem{Key: "compression", Value: advertised})
+		}
+	}
+	res = append(res, Elem{Key: "ok", Value: float64(1)})
 	return res
+}
+
+func negotiateCompression(requested []any) []any {
+	seen := make(map[string]struct{}, 3)
+	out := make([]any, 0, 3)
+	for _, raw := range requested {
+		s, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		name := strings.ToLower(s)
+		switch name {
+		case "snappy", "zlib", "zstd":
+			if _, dup := seen[name]; !dup {
+				seen[name] = struct{}{}
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Service) cmdBuildInfo(rt runtimeState) Doc {
@@ -345,6 +375,28 @@ func (s *Service) cmdDropDatabase(store *Store, dbName string) (Doc, bool) {
 		{Key: "dropped", Value: dbName},
 		{Key: "ok", Value: float64(1)},
 	}, true
+}
+
+func parseNamespace(ns, fallbackDB string) (string, string) {
+	if db, coll, ok := strings.Cut(ns, "."); ok {
+		return db, coll
+	}
+	return fallbackDB, ns
+}
+
+func (s *Service) cmdRenameCollection(store *Store, dbName string, req Doc) (Doc, bool) {
+	srcNS := req.String(req.CommandName(), "")
+	dstNS := req.String("to", "")
+	if srcNS == "" || dstNS == "" {
+		return cmdError(73, "InvalidNamespace", "renameCollection requires source and 'to' namespace strings"), false
+	}
+	srcDB, srcColl := parseNamespace(srcNS, dbName)
+	dstDB, dstColl := parseNamespace(dstNS, dbName)
+	dropTarget := req.Bool("dropTarget", false)
+	if err := store.RenameCollection(srcDB, srcColl, dstDB, dstColl, dropTarget); err != nil {
+		return errToCmdDoc(err), false
+	}
+	return Doc{{Key: "ok", Value: float64(1)}}, true
 }
 
 func (s *Service) cmdCollStats(store *Store, dbName string, req Doc) (Doc, bool) {
@@ -542,6 +594,22 @@ func parseUpdatePayload(raw any) (Doc, []any, error) {
 	}
 }
 
+func parseArrayFilters(d Doc) ([]Doc, error) {
+	rawAF, ok := d.Array("arrayFilters")
+	if !ok || len(rawAF) == 0 {
+		return nil, nil
+	}
+	filters := make([]Doc, 0, len(rawAF))
+	for _, item := range rawAF {
+		afDoc, ok := item.(Doc)
+		if !ok {
+			return nil, fmt.Errorf("arrayFilters elements must be documents")
+		}
+		filters = append(filters, afDoc)
+	}
+	return filters, nil
+}
+
 func (s *Service) cmdUpdate(store *Store, dbName string, req Doc) (Doc, bool) {
 	collName := req.String("update", "")
 	if collName == "" {
@@ -571,10 +639,15 @@ func (s *Service) cmdUpdate(store *Store, dbName string, req Doc) (Doc, bool) {
 		if err != nil {
 			return cmdError(2, "BadValue", err.Error()), false
 		}
+		arrayFilters, err := parseArrayFilters(uDoc)
+		if err != nil {
+			return cmdError(2, "BadValue", err.Error()), false
+		}
 		spec := UpdateSpec{
 			Filter:         q,
 			Update:         uObj,
 			UpdatePipeline: uPipe,
+			ArrayFilters:   arrayFilters,
 			Upsert:         uDoc.Bool("upsert", false),
 			Multi:          uDoc.Bool("multi", false),
 		}
@@ -630,6 +703,7 @@ func (s *Service) cmdFindAndModify(store *Store, dbName string, req Doc) (Doc, b
 
 	var uObj Doc
 	var uPipe []any
+	var arrayFilters []Doc
 	if !remove {
 		uVal, hasU := req.Get("update")
 		if !hasU {
@@ -637,6 +711,10 @@ func (s *Service) cmdFindAndModify(store *Store, dbName string, req Doc) (Doc, b
 		}
 		var err error
 		uObj, uPipe, err = parseUpdatePayload(uVal)
+		if err != nil {
+			return cmdError(2, "BadValue", err.Error()), false
+		}
+		arrayFilters, err = parseArrayFilters(req)
 		if err != nil {
 			return cmdError(2, "BadValue", err.Error()), false
 		}
@@ -648,6 +726,7 @@ func (s *Service) cmdFindAndModify(store *Store, dbName string, req Doc) (Doc, b
 		Remove:         remove,
 		Update:         uObj,
 		UpdatePipeline: uPipe,
+		ArrayFilters:   arrayFilters,
 		ReturnNew:      req.Bool("new", false),
 		Projection:     fields,
 		Upsert:         req.Bool("upsert", false),
@@ -790,6 +869,140 @@ func (s *Service) cmdAggregate(store *Store, dbName string, req Doc) (Doc, bool)
 	}, true
 }
 
+func (s *Service) cmdExplain(store *Store, dbName string, req Doc) (Doc, bool) {
+	inner, ok := req.SubDoc(req.CommandName())
+	if !ok || len(inner) == 0 {
+		return cmdError(2, "BadValue", "explain requires a command document"), false
+	}
+	innerCmd := strings.ToLower(inner.CommandName())
+	collName := inner.String(inner.CommandName(), "")
+	if collName == "" {
+		return cmdError(73, "InvalidNamespace", "missing collection name in explain"), false
+	}
+
+	var (
+		filter    Doc
+		plan      QueryPlan
+		nReturned int64
+		err       error
+	)
+
+	start := time.Now()
+	switch innerCmd {
+	case "find":
+		filter, _ = inner.SubDoc("filter")
+		proj, _ := inner.SubDoc("projection")
+		sortSpec, _ := inner.SubDoc("sort")
+		skip := inner.Int64("skip", 0)
+		limit := inner.Int64("limit", 0)
+		if limit < 0 {
+			limit = -limit
+		}
+		plan = store.ExplainFilter(dbName, collName, filter)
+		var docs []Doc
+		docs, _, err = store.Find(dbName, collName, FindOptions{
+			Filter:     filter,
+			Projection: proj,
+			Sort:       sortSpec,
+			Skip:       skip,
+			Limit:      limit,
+		})
+		nReturned = int64(len(docs))
+
+	case "count":
+		filter, _ = inner.SubDoc("query")
+		skip := inner.Int64("skip", 0)
+		limit := inner.Int64("limit", 0)
+		plan = store.ExplainFilter(dbName, collName, filter)
+		nReturned, err = store.Count(dbName, collName, filter, skip, limit)
+
+	case "distinct":
+		key := inner.String("key", "")
+		if key == "" {
+			return cmdError(2, "BadValue", "distinct requires a key"), false
+		}
+		filter, _ = inner.SubDoc("query")
+		plan = store.ExplainFilter(dbName, collName, filter)
+		var vals []any
+		vals, err = store.Distinct(dbName, collName, key, filter)
+		nReturned = int64(len(vals))
+
+	case "aggregate":
+		pipeline, ok := inner.Array("pipeline")
+		if !ok {
+			return cmdError(2, "BadValue", "aggregate requires a pipeline array"), false
+		}
+		// Inspect leading $match for index usage
+		if len(pipeline) > 0 {
+			if st, ok := pipeline[0].(Doc); ok && len(st) == 1 && st[0].Key == "$match" {
+				if mf, ok := st[0].Value.(Doc); ok {
+					filter = mf
+				}
+			}
+		}
+		plan = store.ExplainFilter(dbName, collName, filter)
+		// Strip trailing $out/$merge so explain remains read-only
+		readOnlyPipe := pipeline
+		if pipelineHasWriteStage(pipeline) {
+			readOnlyPipe = pipeline[:len(pipeline)-1]
+		}
+		var docs []Doc
+		docs, err = store.Aggregate(dbName, collName, readOnlyPipe)
+		nReturned = int64(len(docs))
+
+	default:
+		return cmdError(2, "BadValue", fmt.Sprintf("explain does not support command %q", inner.CommandName())), false
+	}
+
+	if err != nil {
+		return errToCmdDoc(err), false
+	}
+	elapsedMs := time.Since(start).Milliseconds()
+
+	var winningPlan Doc
+	if plan.Stage == "IXSCAN" {
+		winningPlan = Doc{
+			{Key: "stage", Value: "IXSCAN"},
+			{Key: "keyPattern", Value: plan.KeyPattern},
+			{Key: "indexName", Value: plan.IndexName},
+			{Key: "isUnique", Value: plan.IsUnique},
+			{Key: "direction", Value: "forward"},
+		}
+	} else {
+		winningPlan = Doc{
+			{Key: "stage", Value: "COLLSCAN"},
+			{Key: "direction", Value: "forward"},
+		}
+	}
+	parsedQuery := Doc{}
+	if len(filter) > 0 {
+		parsedQuery = filter.Clone()
+	}
+
+	return Doc{
+		{Key: "explainVersion", Value: "1"},
+		{Key: "command", Value: inner.Clone()},
+		{Key: "queryPlanner", Value: Doc{
+			{Key: "namespace", Value: dbName + "." + collName},
+			{Key: "indexFilterSet", Value: false},
+			{Key: "parsedQuery", Value: parsedQuery},
+			{Key: "winningPlan", Value: winningPlan},
+			{Key: "rejectedPlans", Value: []any{}},
+		}},
+		{Key: "executionStats", Value: Doc{
+			{Key: "executionSuccess", Value: true},
+			{Key: "nReturned", Value: nReturned},
+			{Key: "executionTimeMillis", Value: elapsedMs},
+			{Key: "totalKeysExamined", Value: plan.KeysExamined},
+			{Key: "totalDocsExamined", Value: plan.DocsExamined},
+		}},
+		{Key: "serverInfo", Value: Doc{
+			{Key: "version", Value: "7.0.14-midbox"},
+		}},
+		{Key: "ok", Value: float64(1)},
+	}, true
+}
+
 func (s *Service) cmdCreateIndexes(store *Store, dbName string, req Doc) (Doc, bool) {
 	collName := req.String(req.CommandName(), "")
 	rawIdxs, ok := req.Array("indexes")
@@ -808,6 +1021,13 @@ func (s *Service) cmdCreateIndexes(store *Store, dbName string, req Doc) (Doc, b
 			Name:   iDoc.String("name", ""),
 			Key:    key,
 			Unique: iDoc.Bool("unique", false),
+		}
+		if rawTTL, hasTTL := iDoc.Get("expireAfterSeconds"); hasTTL {
+			ttl, ok := asInt64(rawTTL)
+			if !ok {
+				return cmdError(2, "BadValue", "expireAfterSeconds must be an integer"), false
+			}
+			def.ExpireAfterSeconds = &ttl
 		}
 		before, after, created, err := store.CreateIndex(dbName, collName, def)
 		if err != nil {
@@ -839,6 +1059,9 @@ func (s *Service) cmdListIndexes(store *Store, dbName string, req Doc) (Doc, boo
 		}
 		if d.Unique && d.Name != "_id_" {
 			item = append(item, Elem{Key: "unique", Value: true})
+		}
+		if d.ExpireAfterSeconds != nil {
+			item = append(item, Elem{Key: "expireAfterSeconds", Value: *d.ExpireAfterSeconds})
 		}
 		batch = append(batch, item)
 	}

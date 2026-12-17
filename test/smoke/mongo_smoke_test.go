@@ -141,6 +141,50 @@ func (c *mongoWireClient) opMsgSeq(db string, body mongo.Doc, seqIdent string, s
 	return doc
 }
 
+func (c *mongoWireClient) opCompressedMsg(db string, body mongo.Doc, compressorID uint8) mongo.Doc {
+	c.t.Helper()
+	c.reqSeq++
+	full := body.Clone()
+	if !full.Has("$db") {
+		full.Set("$db", db)
+	}
+	bBytes, err := mongo.MarshalBSON(full)
+	if err != nil {
+		c.t.Fatalf("marshal opCompressedMsg: %v", err)
+	}
+	inner := make([]byte, 5, 5+len(bBytes))
+	binary.LittleEndian.PutUint32(inner[0:4], 0)
+	inner[4] = 0
+	inner = append(inner, bBytes...)
+
+	frame, err := mongo.EncodeOpCompressed(c.reqSeq, 0, mongo.OpMsg, compressorID, inner)
+	if err != nil {
+		c.t.Fatalf("EncodeOpCompressed: %v", err)
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.conn.Write(frame); err != nil {
+		c.t.Fatalf("write opCompressedMsg: %v", err)
+	}
+	var hdr [16]byte
+	if _, err := io.ReadFull(c.r, hdr[:]); err != nil {
+		c.t.Fatalf("read opMsg hdr: %v", err)
+	}
+	msgLen := int(binary.LittleEndian.Uint32(hdr[0:4]))
+	opCode := int32(binary.LittleEndian.Uint32(hdr[12:16]))
+	if opCode != mongo.OpMsg {
+		c.t.Fatalf("expected OP_MSG (2013), got %d", opCode)
+	}
+	payload := make([]byte, msgLen-16)
+	if _, err := io.ReadFull(c.r, payload); err != nil {
+		c.t.Fatalf("read opMsg body: %v", err)
+	}
+	doc, err := mongo.UnmarshalBSON(payload[5:])
+	if err != nil {
+		c.t.Fatalf("unmarshal opMsg: %v", err)
+	}
+	return doc
+}
+
 func assertMongoOK(t *testing.T, doc mongo.Doc) {
 	t.Helper()
 	v, _ := doc.Get("ok")
@@ -433,6 +477,249 @@ func TestSmokeMongo(t *testing.T) {
 		we, ok := dup.Array("writeErrors")
 		if !ok || len(we) != 1 || we[0].(mongo.Doc).Int64("code", 0) != 11000 {
 			t.Fatalf("expected E11000 after restart, got %+v", dup)
+		}
+	})
+
+	t.Run("protocol/upgrades_positional_agg_ttl_explain_compressed", func(t *testing.T) {
+		c := dialMongo(t, addr)
+		defer c.close()
+
+		// 1) OP_COMPRESSED negotiation in hello + snappy/zlib/zstd round-trips
+		h := c.opMsg("admin", mongo.Doc{
+			{Key: "hello", Value: int32(1)},
+			{Key: "compression", Value: []any{"snappy", "zlib", "zstd"}},
+		})
+		assertMongoOK(t, h)
+		compList, ok := h.Array("compression")
+		if !ok || len(compList) != 3 {
+			t.Fatalf("expected compression negotiation [snappy zlib zstd], got %+v", h)
+		}
+		for _, compID := range []uint8{mongo.CompressorSnappy, mongo.CompressorZlib, mongo.CompressorZstd} {
+			assertMongoOK(t, c.opCompressedMsg("admin", mongo.Doc{{Key: "ping", Value: int32(1)}}, compID))
+		}
+
+		// 2) Positional $, $[], $[id] + arrayFilters & $pullAll
+		assertMongoOK(t, c.opCompressedMsg("smoke", mongo.Doc{
+			{Key: "insert", Value: "carts"},
+			{Key: "documents", Value: []any{
+				mongo.Doc{
+					{Key: "_id", Value: "cart1"},
+					{Key: "scores", Value: []any{int32(10), int32(20)}},
+					{Key: "tags", Value: []any{"a", "drop1", "b", "drop2"}},
+					{Key: "items", Value: []any{
+						mongo.Doc{{Key: "sku", Value: "S1"}, {Key: "qty", Value: int32(1)}, {Key: "price", Value: int32(50)}},
+						mongo.Doc{{Key: "sku", Value: "S2"}, {Key: "qty", Value: int32(3)}, {Key: "price", Value: int32(40)}},
+					}},
+				},
+			}},
+		}, mongo.CompressorZstd))
+
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "update", Value: "carts"},
+			{Key: "updates", Value: []any{
+				mongo.Doc{
+					{Key: "q", Value: mongo.Doc{{Key: "_id", Value: "cart1"}, {Key: "items.sku", Value: "S1"}}},
+					{Key: "u", Value: mongo.Doc{{Key: "$set", Value: mongo.Doc{{Key: "items.$.qty", Value: int32(2)}}}}},
+				},
+				mongo.Doc{
+					{Key: "q", Value: mongo.Doc{{Key: "_id", Value: "cart1"}}},
+					{Key: "u", Value: mongo.Doc{
+						{Key: "$inc", Value: mongo.Doc{{Key: "scores.$[]", Value: int32(5)}}},
+						{Key: "$set", Value: mongo.Doc{{Key: "items.$[el].price", Value: int32(25)}}},
+						{Key: "$pullAll", Value: mongo.Doc{{Key: "tags", Value: []any{"drop1", "drop2"}}}},
+					}},
+					{Key: "arrayFilters", Value: []any{
+						mongo.Doc{{Key: "el.qty", Value: mongo.Doc{{Key: "$gte", Value: int32(2)}}}},
+					}},
+				},
+			}},
+		}))
+
+		cartRes := c.opMsg("smoke", mongo.Doc{
+			{Key: "find", Value: "carts"},
+			{Key: "filter", Value: mongo.Doc{{Key: "_id", Value: "cart1"}}},
+		})
+		cartCur, _ := cartRes.SubDoc("cursor")
+		cartBatch, _ := cartCur.Array("firstBatch")
+		cart := cartBatch[0].(mongo.Doc)
+		scores, _ := cart.Array("scores")
+		tags, _ := cart.Array("tags")
+		items, _ := cart.Array("items")
+		if len(scores) != 2 || scores[0] != int32(15) || scores[1] != int32(25) {
+			t.Fatalf("positional $[] scores mismatch: %+v", scores)
+		}
+		if len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
+			t.Fatalf("$pullAll tags mismatch: %+v", tags)
+		}
+		if items[0].(mongo.Doc).Int64("qty", 0) != 2 || items[0].(mongo.Doc).Int64("price", 0) != 25 || items[1].(mongo.Doc).Int64("price", 0) != 25 {
+			t.Fatalf("positional $ / $[el] items mismatch: %+v", items)
+		}
+
+		// 3) $expr and $mod
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "insert", Value: "ledgers"},
+			{Key: "documents", Value: []any{
+				mongo.Doc{{Key: "_id", Value: "l1"}, {Key: "spent", Value: int32(150)}, {Key: "budget", Value: int32(100)}, {Key: "n", Value: int32(6)}, {Key: "nested", Value: mongo.Doc{{Key: "k", Value: "v1"}}}},
+				mongo.Doc{{Key: "_id", Value: "l2"}, {Key: "spent", Value: int32(40)}, {Key: "budget", Value: int32(100)}, {Key: "n", Value: int32(7)}, {Key: "nested", Value: mongo.Doc{{Key: "k", Value: "v2"}}}},
+				mongo.Doc{{Key: "_id", Value: "l3"}, {Key: "spent", Value: int32(220)}, {Key: "budget", Value: int32(200)}, {Key: "n", Value: int32(9)}, {Key: "nested", Value: mongo.Doc{{Key: "k", Value: "v3"}}}},
+			}},
+		}))
+		emRes := c.opMsg("smoke", mongo.Doc{
+			{Key: "find", Value: "ledgers"},
+			{Key: "filter", Value: mongo.Doc{
+				{Key: "$expr", Value: mongo.Doc{{Key: "$gt", Value: []any{"$spent", "$budget"}}}},
+				{Key: "n", Value: mongo.Doc{{Key: "$mod", Value: []any{int32(3), int32(0)}}}},
+			}},
+			{Key: "sort", Value: mongo.Doc{{Key: "_id", Value: int32(1)}}},
+		})
+		emCur, _ := emRes.SubDoc("cursor")
+		emBatch, _ := emCur.Array("firstBatch")
+		if len(emBatch) != 2 || emBatch[0].(mongo.Doc).String("_id", "") != "l1" || emBatch[1].(mongo.Doc).String("_id", "") != "l3" {
+			t.Fatalf("$expr + $mod mismatch: %+v", emBatch)
+		}
+
+		// 4) Aggregation: $facet, $bucket, $lookup pipeline, $unionWith, $replaceRoot, $sample, $out, $merge
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "insert", Value: "extra_ledgers"},
+			{Key: "documents", Value: []any{
+				mongo.Doc{{Key: "_id", Value: "l4"}, {Key: "spent", Value: int32(90)}, {Key: "budget", Value: int32(80)}, {Key: "n", Value: int32(12)}, {Key: "nested", Value: mongo.Doc{{Key: "k", Value: "v4"}}}},
+			}},
+		}))
+		aggUp := c.opMsg("smoke", mongo.Doc{
+			{Key: "aggregate", Value: "ledgers"},
+			{Key: "pipeline", Value: []any{
+				mongo.Doc{{Key: "$unionWith", Value: "extra_ledgers"}},
+				mongo.Doc{{Key: "$facet", Value: mongo.Doc{
+					{Key: "buckets", Value: []any{
+						mongo.Doc{{Key: "$bucket", Value: mongo.Doc{
+							{Key: "groupBy", Value: "$spent"},
+							{Key: "boundaries", Value: []any{int32(0), int32(100), int32(200)}},
+							{Key: "default", Value: "high"},
+						}}},
+					}},
+					{Key: "sampled", Value: []any{
+						mongo.Doc{{Key: "$sample", Value: mongo.Doc{{Key: "size", Value: int32(2)}}}},
+					}},
+					{Key: "unwrapped", Value: []any{
+						mongo.Doc{{Key: "$match", Value: mongo.Doc{{Key: "_id", Value: "l1"}}}},
+						mongo.Doc{{Key: "$replaceRoot", Value: mongo.Doc{{Key: "newRoot", Value: "$nested"}}}},
+					}},
+					{Key: "joined", Value: []any{
+						mongo.Doc{{Key: "$match", Value: mongo.Doc{{Key: "_id", Value: "l1"}}}},
+						mongo.Doc{{Key: "$lookup", Value: mongo.Doc{
+							{Key: "from", Value: "extra_ledgers"},
+							{Key: "let", Value: mongo.Doc{{Key: "minBudget", Value: "$budget"}}},
+							{Key: "pipeline", Value: []any{
+								mongo.Doc{{Key: "$match", Value: mongo.Doc{
+									{Key: "$expr", Value: mongo.Doc{{Key: "$lt", Value: []any{"$budget", "$$minBudget"}}}},
+								}}},
+							}},
+							{Key: "as", Value: "smaller"},
+						}}},
+					}},
+				}}},
+			}},
+			{Key: "cursor", Value: mongo.Doc{}},
+		})
+		assertMongoOK(t, aggUp)
+		aCur, _ := aggUp.SubDoc("cursor")
+		aBatch, _ := aCur.Array("firstBatch")
+		fOut := aBatch[0].(mongo.Doc)
+		bArr, _ := fOut.Array("buckets")
+		sArr, _ := fOut.Array("sampled")
+		uArr, _ := fOut.Array("unwrapped")
+		jArr, _ := fOut.Array("joined")
+		if len(bArr) != 3 || len(sArr) != 2 || len(uArr) != 1 || uArr[0].(mongo.Doc).String("k", "") != "v1" {
+			t.Fatalf("facet/bucket/sample/replaceRoot unexpected: %+v", fOut)
+		}
+		jSmaller, _ := jArr[0].(mongo.Doc).Array("smaller")
+		if len(jSmaller) != 1 || jSmaller[0].(mongo.Doc).String("_id", "") != "l4" {
+			t.Fatalf("$lookup pipeline unexpected: %+v", jArr)
+		}
+
+		// $out + $merge
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "aggregate", Value: "ledgers"},
+			{Key: "pipeline", Value: []any{
+				mongo.Doc{{Key: "$match", Value: mongo.Doc{{Key: "_id", Value: "l1"}}}},
+				mongo.Doc{{Key: "$out", Value: "rollup"}},
+			}},
+			{Key: "cursor", Value: mongo.Doc{}},
+		}))
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "aggregate", Value: "extra_ledgers"},
+			{Key: "pipeline", Value: []any{
+				mongo.Doc{{Key: "$merge", Value: mongo.Doc{
+					{Key: "into", Value: "rollup"},
+					{Key: "whenMatched", Value: "merge"},
+					{Key: "whenNotMatched", Value: "insert"},
+				}}},
+			}},
+			{Key: "cursor", Value: mongo.Doc{}},
+		}))
+		if cnt := c.opMsg("smoke", mongo.Doc{{Key: "count", Value: "rollup"}}).Int64("n", 0); cnt != 2 {
+			t.Fatalf("expected rollup count=2 after $out+$merge, got %d", cnt)
+		}
+
+		// 5) renameCollection + explain (IXSCAN vs COLLSCAN)
+		assertMongoOK(t, c.opMsg("admin", mongo.Doc{
+			{Key: "renameCollection", Value: "smoke.rollup"},
+			{Key: "to", Value: "smoke.rollup_v2"},
+			{Key: "dropTarget", Value: true},
+		}))
+		exIdx := c.opMsg("smoke", mongo.Doc{
+			{Key: "explain", Value: mongo.Doc{
+				{Key: "find", Value: "rollup_v2"},
+				{Key: "filter", Value: mongo.Doc{{Key: "_id", Value: "l1"}}},
+			}},
+		})
+		assertMongoOK(t, exIdx)
+		qp1, _ := exIdx.SubDoc("queryPlanner")
+		wp1, _ := qp1.SubDoc("winningPlan")
+		if wp1.String("stage", "") != "IXSCAN" {
+			t.Fatalf("expected IXSCAN on _id, got %+v", wp1)
+		}
+		exScan := c.opMsg("smoke", mongo.Doc{
+			{Key: "explain", Value: mongo.Doc{
+				{Key: "find", Value: "rollup_v2"},
+				{Key: "filter", Value: mongo.Doc{{Key: "spent", Value: mongo.Doc{{Key: "$gt", Value: int32(0)}}}}},
+			}},
+		})
+		assertMongoOK(t, exScan)
+		qp2, _ := exScan.SubDoc("queryPlanner")
+		wp2, _ := qp2.SubDoc("winningPlan")
+		if wp2.String("stage", "") != "COLLSCAN" {
+			t.Fatalf("expected COLLSCAN on unindexed field, got %+v", wp2)
+		}
+
+		// 6) TTL index background expiry
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "createIndexes", Value: "ephemeral"},
+			{Key: "indexes", Value: []any{
+				mongo.Doc{
+					{Key: "key", Value: mongo.Doc{{Key: "ts", Value: int32(1)}}},
+					{Key: "name", Value: "ts_ttl"},
+					{Key: "expireAfterSeconds", Value: int32(1)},
+				},
+			}},
+		}))
+		now := time.Now().UTC()
+		assertMongoOK(t, c.opMsg("smoke", mongo.Doc{
+			{Key: "insert", Value: "ephemeral"},
+			{Key: "documents", Value: []any{
+				mongo.Doc{{Key: "_id", Value: "old"}, {Key: "ts", Value: now.Add(-10 * time.Second)}},
+				mongo.Doc{{Key: "_id", Value: "live"}, {Key: "ts", Value: now.Add(60 * time.Second)}},
+			}},
+		}))
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if c.opMsg("smoke", mongo.Doc{{Key: "count", Value: "ephemeral"}}).Int64("n", 0) == 1 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if cnt := c.opMsg("smoke", mongo.Doc{{Key: "count", Value: "ephemeral"}}).Int64("n", 0); cnt != 1 {
+			t.Fatalf("expected TTL reaper to expire 'old' leaving 1 doc, got %d", cnt)
 		}
 	})
 }

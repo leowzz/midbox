@@ -23,6 +23,7 @@ const (
 	walOpDelete      byte = 6
 	walOpCreateIndex byte = 7
 	walOpDropIndex   byte = 8
+	walOpRenameColl  byte = 9
 
 	snapMagic   = "MBMG"
 	snapVersion = uint32(1)

@@ -78,11 +78,16 @@ func extractParts(curr any, parts []string) ([]any, bool, any) {
 
 // MatchFilter evaluates a MongoDB query filter against doc.
 func MatchFilter(doc Doc, filter Doc) (bool, error) {
+	return MatchFilterWithVars(doc, filter, nil)
+}
+
+// MatchFilterWithVars evaluates a MongoDB query filter against doc with optional $$var bindings.
+func MatchFilterWithVars(doc Doc, filter Doc, vars map[string]any) (bool, error) {
 	if len(filter) == 0 {
 		return true, nil
 	}
 	for _, elem := range filter {
-		ok, err := matchClause(doc, elem.Key, elem.Value)
+		ok, err := matchClauseWithVars(doc, elem.Key, elem.Value, vars)
 		if err != nil {
 			return false, err
 		}
@@ -93,7 +98,7 @@ func MatchFilter(doc Doc, filter Doc) (bool, error) {
 	return true, nil
 }
 
-func matchClause(doc Doc, key string, cond any) (bool, error) {
+func matchClauseWithVars(doc Doc, key string, cond any, vars map[string]any) (bool, error) {
 	switch key {
 	case "$and":
 		arr, ok := cond.([]any)
@@ -105,7 +110,7 @@ func matchClause(doc Doc, key string, cond any) (bool, error) {
 			if !ok {
 				return false, fmt.Errorf("$and elements must be objects")
 			}
-			m, err := MatchFilter(doc, sub)
+			m, err := MatchFilterWithVars(doc, sub, vars)
 			if err != nil {
 				return false, err
 			}
@@ -125,7 +130,7 @@ func matchClause(doc Doc, key string, cond any) (bool, error) {
 			if !ok {
 				return false, fmt.Errorf("$or elements must be objects")
 			}
-			m, err := MatchFilter(doc, sub)
+			m, err := MatchFilterWithVars(doc, sub, vars)
 			if err != nil {
 				return false, err
 			}
@@ -145,7 +150,7 @@ func matchClause(doc Doc, key string, cond any) (bool, error) {
 			if !ok {
 				return false, fmt.Errorf("$nor elements must be objects")
 			}
-			m, err := MatchFilter(doc, sub)
+			m, err := MatchFilterWithVars(doc, sub, vars)
 			if err != nil {
 				return false, err
 			}
@@ -154,6 +159,10 @@ func matchClause(doc Doc, key string, cond any) (bool, error) {
 			}
 		}
 		return true, nil
+
+	case "$expr":
+		val := evalExprWithVars(doc, cond, vars)
+		return isTruthyExpr(val), nil
 
 	case "$comment":
 		return true, nil
@@ -403,11 +412,49 @@ func matchOperators(vals []any, exists bool, rawVal any, ops Doc) (bool, error) 
 			if !m {
 				return false, nil
 			}
+		case "$mod":
+			arr, ok := op.Value.([]any)
+			if !ok || len(arr) != 2 {
+				return false, fmt.Errorf("$mod requires an array of [divisor, remainder]")
+			}
+			divF, okD := asFloat64(arr[0])
+			remF, okR := asFloat64(arr[1])
+			if !okD || !okR || math.IsNaN(divF) || math.IsInf(divF, 0) || math.IsNaN(remF) || math.IsInf(remF, 0) {
+				return false, fmt.Errorf("$mod divisor and remainder must be finite numbers")
+			}
+			divisor := int64(divF)
+			remainder := int64(remF)
+			if divisor == 0 {
+				return false, fmt.Errorf("$mod divisor cannot be 0")
+			}
+			if !exists || !matchMod(vals, divisor, remainder) {
+				return false, nil
+			}
 		default:
 			return false, fmt.Errorf("unknown query operator %q", op.Key)
 		}
 	}
 	return true, nil
+}
+
+func matchMod(vals []any, divisor, remainder int64) bool {
+	for _, v := range expandCandidateValues(vals) {
+		switch n := v.(type) {
+		case int32:
+			if int64(n)%divisor == remainder {
+				return true
+			}
+		case int64:
+			if n%divisor == remainder {
+				return true
+			}
+		case float64:
+			if !math.IsNaN(n) && !math.IsInf(n, 0) && int64(n)%divisor == remainder {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func matchCompare(vals []any, exists bool, target any, pred func(int) bool) bool {
@@ -697,6 +744,11 @@ func sortKeyValue(doc Doc, path string, dir int64) any {
 
 // ApplyProjection applies MongoDB find/aggregate projection rules to doc.
 func ApplyProjection(doc Doc, proj Doc) (Doc, error) {
+	return ApplyProjectionWithVars(doc, proj, nil)
+}
+
+// ApplyProjectionWithVars applies MongoDB projection rules with optional $$var bindings.
+func ApplyProjectionWithVars(doc Doc, proj Doc, vars map[string]any) (Doc, error) {
 	if len(proj) == 0 {
 		return doc.Clone(), nil
 	}
@@ -748,13 +800,13 @@ func ApplyProjection(doc Doc, proj Doc) (Doc, error) {
 			}
 			// Support expression / rename in projection if value is string starting with "$" or Doc
 			if s, ok := e.Value.(string); ok && strings.HasPrefix(s, "$") {
-				if val, exists := evalFieldRef(doc, s); exists {
+				if val, exists := evalFieldRefWithVars(doc, s, vars); exists {
 					out.Set(e.Key, CloneValue(val))
 				}
 				continue
 			}
 			if subExpr, ok := e.Value.(Doc); ok && isOperatorDoc(subExpr) {
-				out.Set(e.Key, evalExpr(doc, subExpr))
+				out.Set(e.Key, evalExprWithVars(doc, subExpr, vars))
 				continue
 			}
 			_, exists, raw := extractFieldValues(doc, e.Key)
@@ -800,9 +852,21 @@ func isTruthyProj(v any) bool {
 
 // --- Update Engine ---
 
+// UpdateOptions provides query context for positional array operators ($, $[], $[<identifier>]).
+type UpdateOptions struct {
+	Filter       Doc
+	ArrayFilters []Doc
+	IsUpsert     bool
+}
+
 // ApplyUpdate applies an update document (either replacement or update operators) to doc.
 // Returns the resulting document, whether it changed, and any error.
 func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
+	return ApplyUpdateWithOptions(orig, update, UpdateOptions{IsUpsert: isUpsert})
+}
+
+// ApplyUpdateWithOptions applies an update document with filter and arrayFilters support.
+func ApplyUpdateWithOptions(orig Doc, update Doc, opts UpdateOptions) (Doc, bool, error) {
 	if len(update) == 0 {
 		return orig.Clone(), false, nil
 	}
@@ -838,11 +902,17 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				if f.Key == "_id" && hasOrigID && !EqualBSON(origID, f.Value) {
 					return nil, false, fmt.Errorf("cannot modify immutable field '_id'")
 				}
-				setPath(&out, f.Key, CloneValue(f.Value))
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					setPath(&out, p, CloneValue(f.Value))
+				}
 			}
 
 		case "$setOnInsert":
-			if !isUpsert {
+			if !opts.IsUpsert {
 				continue
 			}
 			fields, ok := op.Value.(Doc)
@@ -850,7 +920,13 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$setOnInsert requires a document")
 			}
 			for _, f := range fields {
-				setPath(&out, f.Key, CloneValue(f.Value))
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					setPath(&out, p, CloneValue(f.Value))
+				}
 			}
 
 		case "$unset":
@@ -862,7 +938,13 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				if f.Key == "_id" {
 					continue
 				}
-				unsetPath(&out, f.Key)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					unsetPath(&out, p)
+				}
 			}
 
 		case "$inc":
@@ -875,16 +957,22 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				if !ok {
 					return nil, false, fmt.Errorf("$inc value for %q must be numeric", f.Key)
 				}
-				_, exists, cur := extractFieldValues(out, f.Key)
-				if !exists {
-					setPath(&out, f.Key, f.Value)
-					continue
-				}
-				nextVal, err := addNumbers(cur, f.Value, deltaF)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
 				if err != nil {
-					return nil, false, fmt.Errorf("$inc on %q: %w", f.Key, err)
+					return nil, false, err
 				}
-				setPath(&out, f.Key, nextVal)
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists {
+						setPath(&out, p, f.Value)
+						continue
+					}
+					nextVal, err := addNumbers(cur, f.Value, deltaF)
+					if err != nil {
+						return nil, false, fmt.Errorf("$inc on %q: %w", p, err)
+					}
+					setPath(&out, p, nextVal)
+				}
 			}
 
 		case "$mul":
@@ -897,23 +985,29 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				if !ok {
 					return nil, false, fmt.Errorf("$mul value for %q must be numeric", f.Key)
 				}
-				_, exists, cur := extractFieldValues(out, f.Key)
-				if !exists {
-					switch f.Value.(type) {
-					case int32:
-						setPath(&out, f.Key, int32(0))
-					case int64:
-						setPath(&out, f.Key, int64(0))
-					default:
-						setPath(&out, f.Key, float64(0))
-					}
-					continue
-				}
-				nextVal, err := mulNumbers(cur, f.Value, factorF)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
 				if err != nil {
-					return nil, false, fmt.Errorf("$mul on %q: %w", f.Key, err)
+					return nil, false, err
 				}
-				setPath(&out, f.Key, nextVal)
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists {
+						switch f.Value.(type) {
+						case int32:
+							setPath(&out, p, int32(0))
+						case int64:
+							setPath(&out, p, int64(0))
+						default:
+							setPath(&out, p, float64(0))
+						}
+						continue
+					}
+					nextVal, err := mulNumbers(cur, f.Value, factorF)
+					if err != nil {
+						return nil, false, fmt.Errorf("$mul on %q: %w", p, err)
+					}
+					setPath(&out, p, nextVal)
+				}
 			}
 
 		case "$min":
@@ -922,9 +1016,15 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$min requires a document")
 			}
 			for _, f := range fields {
-				_, exists, cur := extractFieldValues(out, f.Key)
-				if !exists || CompareBSON(f.Value, cur) < 0 {
-					setPath(&out, f.Key, CloneValue(f.Value))
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists || CompareBSON(f.Value, cur) < 0 {
+						setPath(&out, p, CloneValue(f.Value))
+					}
 				}
 			}
 
@@ -934,9 +1034,15 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$max requires a document")
 			}
 			for _, f := range fields {
-				_, exists, cur := extractFieldValues(out, f.Key)
-				if !exists || CompareBSON(f.Value, cur) > 0 {
-					setPath(&out, f.Key, CloneValue(f.Value))
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists || CompareBSON(f.Value, cur) > 0 {
+						setPath(&out, p, CloneValue(f.Value))
+					}
 				}
 			}
 
@@ -966,54 +1072,60 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$push requires a document")
 			}
 			for _, f := range fields {
-				_, exists, cur := extractFieldValues(out, f.Key)
-				var arr []any
-				if exists {
-					var isArr bool
-					arr, isArr = cur.([]any)
-					if !isArr {
-						return nil, false, fmt.Errorf("field %q is not an array", f.Key)
-					}
-					arr = CloneValue(arr).([]any)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
 				}
-				if modDoc, isDoc := f.Value.(Doc); isDoc && modDoc.Has("$each") {
-					eachVal, _ := modDoc.Get("$each")
-					eachArr, ok := eachVal.([]any)
-					if !ok {
-						return nil, false, fmt.Errorf("$each requires an array")
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					var arr []any
+					if exists {
+						var isArr bool
+						arr, isArr = cur.([]any)
+						if !isArr {
+							return nil, false, fmt.Errorf("field %q is not an array", p)
+						}
+						arr = CloneValue(arr).([]any)
 					}
-					pos := len(arr)
-					if p, hasPos := modDoc.Get("$position"); hasPos {
-						if pi, ok := asInt64(p); ok {
-							if pi < 0 {
-								pos = 0
-							} else if int(pi) < pos {
-								pos = int(pi)
+					if modDoc, isDoc := f.Value.(Doc); isDoc && modDoc.Has("$each") {
+						eachVal, _ := modDoc.Get("$each")
+						eachArr, ok := eachVal.([]any)
+						if !ok {
+							return nil, false, fmt.Errorf("$each requires an array")
+						}
+						pos := len(arr)
+						if pv, hasPos := modDoc.Get("$position"); hasPos {
+							if pi, ok := asInt64(pv); ok {
+								if pi < 0 {
+									pos = 0
+								} else if int(pi) < pos {
+									pos = int(pi)
+								}
 							}
 						}
-					}
-					inserted := make([]any, len(eachArr))
-					for i, item := range eachArr {
-						inserted[i] = CloneValue(item)
-					}
-					next := make([]any, 0, len(arr)+len(inserted))
-					next = append(next, arr[:pos]...)
-					next = append(next, inserted...)
-					next = append(next, arr[pos:]...)
-					arr = next
-
-					if sortSpec, hasSort := modDoc.Get("$sort"); hasSort {
-						sortArrayValues(arr, sortSpec)
-					}
-					if sliceVal, hasSlice := modDoc.Get("$slice"); hasSlice {
-						if s, ok := asInt64(sliceVal); ok {
-							arr = sliceArray(arr, int(s))
+						inserted := make([]any, len(eachArr))
+						for i, item := range eachArr {
+							inserted[i] = CloneValue(item)
 						}
+						next := make([]any, 0, len(arr)+len(inserted))
+						next = append(next, arr[:pos]...)
+						next = append(next, inserted...)
+						next = append(next, arr[pos:]...)
+						arr = next
+
+						if sortSpec, hasSort := modDoc.Get("$sort"); hasSort {
+							sortArrayValues(arr, sortSpec)
+						}
+						if sliceVal, hasSlice := modDoc.Get("$slice"); hasSlice {
+							if s, ok := asInt64(sliceVal); ok {
+								arr = sliceArray(arr, int(s))
+							}
+						}
+					} else {
+						arr = append(arr, CloneValue(f.Value))
 					}
-				} else {
-					arr = append(arr, CloneValue(f.Value))
+					setPath(&out, p, arr)
 				}
-				setPath(&out, f.Key, arr)
 			}
 
 		case "$addToSet":
@@ -1022,40 +1134,46 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$addToSet requires a document")
 			}
 			for _, f := range fields {
-				_, exists, cur := extractFieldValues(out, f.Key)
-				var arr []any
-				if exists {
-					var isArr bool
-					arr, isArr = cur.([]any)
-					if !isArr {
-						return nil, false, fmt.Errorf("field %q is not an array", f.Key)
-					}
-					arr = CloneValue(arr).([]any)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
 				}
-				var toAdd []any
-				if modDoc, isDoc := f.Value.(Doc); isDoc && modDoc.Has("$each") {
-					eachVal, _ := modDoc.Get("$each")
-					eachArr, ok := eachVal.([]any)
-					if !ok {
-						return nil, false, fmt.Errorf("$each requires an array")
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					var arr []any
+					if exists {
+						var isArr bool
+						arr, isArr = cur.([]any)
+						if !isArr {
+							return nil, false, fmt.Errorf("field %q is not an array", p)
+						}
+						arr = CloneValue(arr).([]any)
 					}
-					toAdd = eachArr
-				} else {
-					toAdd = []any{f.Value}
-				}
-				for _, cand := range toAdd {
-					found := false
-					for _, existing := range arr {
-						if EqualBSON(existing, cand) {
-							found = true
-							break
+					var toAdd []any
+					if modDoc, isDoc := f.Value.(Doc); isDoc && modDoc.Has("$each") {
+						eachVal, _ := modDoc.Get("$each")
+						eachArr, ok := eachVal.([]any)
+						if !ok {
+							return nil, false, fmt.Errorf("$each requires an array")
+						}
+						toAdd = eachArr
+					} else {
+						toAdd = []any{f.Value}
+					}
+					for _, cand := range toAdd {
+						found := false
+						for _, existing := range arr {
+							if EqualBSON(existing, cand) {
+								found = true
+								break
+							}
+						}
+						if !found {
+							arr = append(arr, CloneValue(cand))
 						}
 					}
-					if !found {
-						arr = append(arr, CloneValue(cand))
-					}
+					setPath(&out, p, arr)
 				}
-				setPath(&out, f.Key, arr)
 			}
 
 		case "$pull":
@@ -1064,45 +1182,91 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$pull requires a document")
 			}
 			for _, f := range fields {
-				_, exists, cur := extractFieldValues(out, f.Key)
-				if !exists {
-					continue
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
 				}
-				arr, isArr := cur.([]any)
-				if !isArr {
-					return nil, false, fmt.Errorf("cannot apply $pull to non-array field %q", f.Key)
-				}
-				var kept []any
-				condDoc, isCondDoc := f.Value.(Doc)
-				for _, item := range arr {
-					remove := false
-					if isCondDoc {
-						if isOperatorDoc(condDoc) {
-							m, err := matchOperators([]any{item}, true, item, condDoc)
-							if err != nil {
-								return nil, false, err
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists {
+						continue
+					}
+					arr, isArr := cur.([]any)
+					if !isArr {
+						return nil, false, fmt.Errorf("cannot apply $pull to non-array field %q", p)
+					}
+					var kept []any
+					condDoc, isCondDoc := f.Value.(Doc)
+					for _, item := range arr {
+						remove := false
+						if isCondDoc {
+							if isOperatorDoc(condDoc) {
+								m, err := matchOperators([]any{item}, true, item, condDoc)
+								if err != nil {
+									return nil, false, err
+								}
+								remove = m
+							} else if itemDoc, ok := item.(Doc); ok {
+								m, err := MatchFilter(itemDoc, condDoc)
+								if err != nil {
+									return nil, false, err
+								}
+								remove = m
+							} else {
+								remove = EqualBSON(item, f.Value)
 							}
-							remove = m
-						} else if itemDoc, ok := item.(Doc); ok {
-							m, err := MatchFilter(itemDoc, condDoc)
-							if err != nil {
-								return nil, false, err
-							}
-							remove = m
 						} else {
 							remove = EqualBSON(item, f.Value)
 						}
-					} else {
-						remove = EqualBSON(item, f.Value)
+						if !remove {
+							kept = append(kept, CloneValue(item))
+						}
 					}
-					if !remove {
-						kept = append(kept, CloneValue(item))
+					if kept == nil {
+						kept = []any{}
 					}
+					setPath(&out, p, kept)
 				}
-				if kept == nil {
-					kept = []any{}
+			}
+
+		case "$pullAll":
+			fields, ok := op.Value.(Doc)
+			if !ok {
+				return nil, false, fmt.Errorf("$pullAll requires a document")
+			}
+			for _, f := range fields {
+				removeVals, ok := f.Value.([]any)
+				if !ok {
+					return nil, false, fmt.Errorf("$pullAll requires an array for %q", f.Key)
 				}
-				setPath(&out, f.Key, kept)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists {
+						continue
+					}
+					arr, isArr := cur.([]any)
+					if !isArr {
+						return nil, false, fmt.Errorf("cannot apply $pullAll to non-array field %q", p)
+					}
+					kept := make([]any, 0, len(arr))
+					for _, item := range arr {
+						remove := false
+						for _, rv := range removeVals {
+							if EqualBSON(item, rv) {
+								remove = true
+								break
+							}
+						}
+						if !remove {
+							kept = append(kept, CloneValue(item))
+						}
+					}
+					setPath(&out, p, kept)
+				}
 			}
 
 		case "$pop":
@@ -1111,19 +1275,25 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 				return nil, false, fmt.Errorf("$pop requires a document")
 			}
 			for _, f := range fields {
-				_, exists, cur := extractFieldValues(out, f.Key)
-				if !exists {
-					continue
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
 				}
-				arr, isArr := cur.([]any)
-				if !isArr || len(arr) == 0 {
-					continue
-				}
-				dir, _ := asInt64(f.Value)
-				if dir < 0 {
-					setPath(&out, f.Key, CloneValue(arr[1:]))
-				} else {
-					setPath(&out, f.Key, CloneValue(arr[:len(arr)-1]))
+				for _, p := range paths {
+					_, exists, cur := extractFieldValues(out, p)
+					if !exists {
+						continue
+					}
+					arr, isArr := cur.([]any)
+					if !isArr || len(arr) == 0 {
+						continue
+					}
+					dir, _ := asInt64(f.Value)
+					if dir < 0 {
+						setPath(&out, p, CloneValue(arr[1:]))
+					} else {
+						setPath(&out, p, CloneValue(arr[:len(arr)-1]))
+					}
 				}
 			}
 
@@ -1134,10 +1304,16 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 			}
 			now := time.Now().UTC()
 			for _, f := range fields {
-				if td, ok := f.Value.(Doc); ok && td.String("$type", "") == "timestamp" {
-					setPath(&out, f.Key, Timestamp{T: uint32(now.Unix()), I: 1})
-				} else {
-					setPath(&out, f.Key, now)
+				paths, err := expandUpdatePaths(orig, f.Key, opts)
+				if err != nil {
+					return nil, false, err
+				}
+				for _, p := range paths {
+					if td, ok := f.Value.(Doc); ok && td.String("$type", "") == "timestamp" {
+						setPath(&out, p, Timestamp{T: uint32(now.Unix()), I: 1})
+					} else {
+						setPath(&out, p, now)
+					}
 				}
 			}
 
@@ -1148,6 +1324,307 @@ func ApplyUpdate(orig Doc, update Doc, isUpsert bool) (Doc, bool, error) {
 
 	changed := !EqualBSON(orig, out)
 	return out, changed, nil
+}
+
+// --- Positional Array Path Expansion ---
+
+func isPositionalSeg(seg string) bool {
+	if seg == "$" || seg == "$[]" {
+		return true
+	}
+	return strings.HasPrefix(seg, "$[") && strings.HasSuffix(seg, "]") && len(seg) > 3
+}
+
+func hasPositionalParts(parts []string) bool {
+	for _, p := range parts {
+		if isPositionalSeg(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func joinPath(prefix, seg string) string {
+	if prefix == "" {
+		return seg
+	}
+	return prefix + "." + seg
+}
+
+func expandUpdatePaths(doc Doc, path string, opts UpdateOptions) ([]string, error) {
+	parts := strings.Split(path, ".")
+	if !hasPositionalParts(parts) {
+		return []string{path}, nil
+	}
+	return expandPositionalParts(doc, parts, "", opts.Filter, opts.ArrayFilters)
+}
+
+func expandPositionalParts(curr any, parts []string, prefix string, filter Doc, arrayFilters []Doc) ([]string, error) {
+	if len(parts) == 0 {
+		return []string{prefix}, nil
+	}
+	seg := parts[0]
+	rest := parts[1:]
+
+	switch {
+	case seg == "$":
+		arr, ok := curr.([]any)
+		if !ok {
+			return nil, fmt.Errorf("cannot apply positional '$' operator to non-array field %q", prefix)
+		}
+		idx, foundClause, err := findPositionalMatchIndex(arr, prefix, filter)
+		if err != nil {
+			return nil, err
+		}
+		if !foundClause || idx < 0 {
+			return nil, fmt.Errorf("the positional operator did not find the match needed from the query")
+		}
+		return expandPositionalParts(arr[idx], rest, joinPath(prefix, strconv.Itoa(idx)), filter, arrayFilters)
+
+	case seg == "$[]":
+		if curr == nil {
+			return nil, nil
+		}
+		arr, ok := curr.([]any)
+		if !ok {
+			return nil, fmt.Errorf("cannot apply '$[]' operator to non-array field %q", prefix)
+		}
+		var out []string
+		for i, elem := range arr {
+			sub, err := expandPositionalParts(elem, rest, joinPath(prefix, strconv.Itoa(i)), filter, arrayFilters)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sub...)
+		}
+		return out, nil
+
+	case strings.HasPrefix(seg, "$[") && strings.HasSuffix(seg, "]") && len(seg) > 3:
+		ident := seg[2 : len(seg)-1]
+		var matchedFilters []Doc
+		for _, af := range arrayFilters {
+			if arrayFilterReferencesIdent(af, ident) {
+				matchedFilters = append(matchedFilters, af)
+			}
+		}
+		if len(matchedFilters) == 0 {
+			return nil, fmt.Errorf("no array filter found for identifier %q in path", ident)
+		}
+		if curr == nil {
+			return nil, nil
+		}
+		arr, ok := curr.([]any)
+		if !ok {
+			return nil, fmt.Errorf("cannot apply '$[%s]' operator to non-array field %q", ident, prefix)
+		}
+		var out []string
+		for i, elem := range arr {
+			wrapped := Doc{{Key: ident, Value: elem}}
+			okAll := true
+			for _, af := range matchedFilters {
+				m, err := MatchFilter(wrapped, af)
+				if err != nil {
+					return nil, err
+				}
+				if !m {
+					okAll = false
+					break
+				}
+			}
+			if okAll {
+				sub, err := expandPositionalParts(elem, rest, joinPath(prefix, strconv.Itoa(i)), filter, arrayFilters)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, sub...)
+			}
+		}
+		return out, nil
+
+	default:
+		nextPrefix := joinPath(prefix, seg)
+		if len(rest) == 0 {
+			return []string{nextPrefix}, nil
+		}
+		switch node := curr.(type) {
+		case Doc:
+			v, exists := node.Get(seg)
+			if !exists {
+				if !hasPositionalParts(rest) {
+					return []string{joinPath(nextPrefix, strings.Join(rest, "."))}, nil
+				}
+				return expandPositionalParts(nil, rest, nextPrefix, filter, arrayFilters)
+			}
+			return expandPositionalParts(v, rest, nextPrefix, filter, arrayFilters)
+		case []any:
+			if idx, err := strconv.Atoi(seg); err == nil && idx >= 0 && idx < len(node) {
+				return expandPositionalParts(node[idx], rest, nextPrefix, filter, arrayFilters)
+			}
+			return nil, nil
+		default:
+			if !hasPositionalParts(rest) {
+				return []string{joinPath(nextPrefix, strings.Join(rest, "."))}, nil
+			}
+			return nil, fmt.Errorf("cannot traverse path %q through non-document value", nextPrefix)
+		}
+	}
+}
+
+func arrayFilterReferencesIdent(af Doc, ident string) bool {
+	prefix := ident + "."
+	for _, e := range af {
+		if e.Key == ident || strings.HasPrefix(e.Key, prefix) {
+			return true
+		}
+		if e.Key == "$and" || e.Key == "$or" || e.Key == "$nor" {
+			if arr, ok := e.Value.([]any); ok {
+				for _, item := range arr {
+					if sub, ok := item.(Doc); ok && arrayFilterReferencesIdent(sub, ident) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func findPositionalMatchIndex(arr []any, arrayPath string, filter Doc) (int, bool, error) {
+	if len(filter) == 0 {
+		return -1, false, nil
+	}
+	var directConds []any
+	var subFilter Doc
+	var orBranches []Doc
+
+	var collect func(f Doc)
+	collect = func(f Doc) {
+		subPrefix := arrayPath + "."
+		for _, e := range f {
+			switch e.Key {
+			case "$and":
+				if list, ok := e.Value.([]any); ok {
+					for _, item := range list {
+						if sub, ok := item.(Doc); ok {
+							collect(sub)
+						}
+					}
+				}
+			case "$or":
+				if list, ok := e.Value.([]any); ok {
+					for _, item := range list {
+						if sub, ok := item.(Doc); ok {
+							orBranches = append(orBranches, sub)
+						}
+					}
+				}
+			case arrayPath:
+				directConds = append(directConds, e.Value)
+			default:
+				if strings.HasPrefix(e.Key, subPrefix) {
+					subFilter = append(subFilter, Elem{Key: e.Key[len(subPrefix):], Value: e.Value})
+				}
+			}
+		}
+	}
+	collect(filter)
+
+	if len(directConds) > 0 || len(subFilter) > 0 {
+		for i, elem := range arr {
+			ok, err := elemMatchesPositionalConds(elem, directConds, subFilter)
+			if err != nil {
+				return -1, true, err
+			}
+			if ok {
+				return i, true, nil
+			}
+		}
+		// Fallback when filter had multiple dotted sub-clauses satisfied by different array elements
+		if len(subFilter) > 1 && len(directConds) == 0 {
+			for i, elem := range arr {
+				if subDoc, ok := elem.(Doc); ok {
+					for _, clause := range subFilter {
+						m, err := MatchFilter(subDoc, Doc{clause})
+						if err != nil {
+							return -1, true, err
+						}
+						if m {
+							return i, true, nil
+						}
+					}
+				}
+			}
+		}
+		return -1, true, nil
+	}
+
+	for _, br := range orBranches {
+		idx, found, err := findPositionalMatchIndex(arr, arrayPath, br)
+		if err != nil {
+			return -1, found, err
+		}
+		if found && idx >= 0 {
+			return idx, true, nil
+		}
+	}
+	return -1, false, nil
+}
+
+func elemMatchesPositionalConds(elem any, directConds []any, subFilter Doc) (bool, error) {
+	for _, cond := range directConds {
+		if condDoc, ok := cond.(Doc); ok && isOperatorDoc(condDoc) {
+			if emVal, hasEM := condDoc.Get("$elemMatch"); hasEM {
+				emDoc, ok := emVal.(Doc)
+				if !ok {
+					return false, fmt.Errorf("$elemMatch requires a document")
+				}
+				if isOperatorDoc(emDoc) {
+					m, err := matchOperators([]any{elem}, true, elem, emDoc)
+					if err != nil || !m {
+						return false, err
+					}
+				} else if subDoc, ok := elem.(Doc); ok {
+					m, err := MatchFilter(subDoc, emDoc)
+					if err != nil || !m {
+						return false, err
+					}
+				} else {
+					return false, nil
+				}
+			}
+			var otherOps Doc
+			for _, op := range condDoc {
+				if op.Key == "$elemMatch" || op.Key == "$size" || op.Key == "$all" {
+					continue
+				}
+				otherOps = append(otherOps, op)
+			}
+			if len(otherOps) > 0 {
+				m, err := matchOperators([]any{elem}, true, elem, otherOps)
+				if err != nil || !m {
+					return false, err
+				}
+			}
+		} else if rx, ok := cond.(Regex); ok {
+			m, err := matchRegexOnValues([]any{elem}, true, rx.Pattern, rx.Options)
+			if err != nil || !m {
+				return false, err
+			}
+		} else {
+			if !matchDirectEqual([]any{elem}, true, cond) {
+				return false, nil
+			}
+		}
+	}
+
+	if len(subFilter) > 0 {
+		subDoc, ok := elem.(Doc)
+		if !ok {
+			return false, nil
+		}
+		return MatchFilter(subDoc, subFilter)
+	}
+	return true, nil
 }
 
 func addNumbers(cur, delta any, deltaF float64) (any, error) {
@@ -1283,9 +1760,8 @@ func setPathParts(doc *Doc, parts []string, val any) {
 		if idx, err := strconv.Atoi(parts[1]); err == nil && idx >= 0 && idx < len(arr) {
 			if len(parts) == 2 {
 				arr[idx] = val
-			} else if sub, ok := arr[idx].(Doc); ok {
-				setPathParts(&sub, parts[2:], val)
-				arr[idx] = sub
+			} else {
+				arr[idx] = setPathValue(arr[idx], parts[2:], val)
 			}
 			doc.Set(key, arr)
 			return
@@ -1294,6 +1770,28 @@ func setPathParts(doc *Doc, parts []string, val any) {
 	sub := Doc{}
 	setPathParts(&sub, parts[1:], val)
 	doc.Set(key, sub)
+}
+
+func setPathValue(curr any, parts []string, val any) any {
+	switch node := curr.(type) {
+	case Doc:
+		cp := node
+		setPathParts(&cp, parts, val)
+		return cp
+	case []any:
+		if idx, err := strconv.Atoi(parts[0]); err == nil && idx >= 0 && idx < len(node) {
+			if len(parts) == 1 {
+				node[idx] = val
+			} else {
+				node[idx] = setPathValue(node[idx], parts[1:], val)
+			}
+		}
+		return node
+	default:
+		sub := Doc{}
+		setPathParts(&sub, parts, val)
+		return sub
+	}
 }
 
 // unsetPath deletes a dot-notation path from doc.
@@ -1314,6 +1812,37 @@ func unsetPathParts(doc *Doc, parts []string) {
 	if sub, ok := cur.(Doc); ok {
 		unsetPathParts(&sub, parts[1:])
 		doc.Set(parts[0], sub)
+		return
+	}
+	if arr, ok := cur.([]any); ok {
+		if idx, err := strconv.Atoi(parts[1]); err == nil && idx >= 0 && idx < len(arr) {
+			if len(parts) == 2 {
+				arr[idx] = nil
+			} else {
+				arr[idx] = unsetPathValue(arr[idx], parts[2:])
+			}
+			doc.Set(parts[0], arr)
+		}
+	}
+}
+
+func unsetPathValue(curr any, parts []string) any {
+	switch node := curr.(type) {
+	case Doc:
+		cp := node
+		unsetPathParts(&cp, parts)
+		return cp
+	case []any:
+		if idx, err := strconv.Atoi(parts[0]); err == nil && idx >= 0 && idx < len(node) {
+			if len(parts) == 1 {
+				node[idx] = nil
+			} else {
+				node[idx] = unsetPathValue(node[idx], parts[1:])
+			}
+		}
+		return node
+	default:
+		return curr
 	}
 }
 

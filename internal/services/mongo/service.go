@@ -185,6 +185,12 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.stopCh = make(chan struct{})
 	s.running.Store(true)
 
+	ttlTickMs := optInt(opts.Options, "ttl_interval_ms", 1000)
+	if ttlTickMs <= 0 {
+		ttlTickMs = 1000
+	}
+	store.StartTTLReaper(time.Duration(ttlTickMs) * time.Millisecond)
+
 	s.wg.Add(2)
 	go s.acceptLoop()
 	go s.backgroundLoop()
@@ -200,6 +206,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	close(s.stopCh)
 	ln := s.listener
+	store := s.store
 	wal := s.wal
 	s.listener = nil
 	s.store = nil
@@ -226,6 +233,9 @@ func (s *Service) Stop(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 
+	if store != nil {
+		store.Close()
+	}
 	if wal != nil {
 		return wal.Close()
 	}
@@ -670,12 +680,16 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		defs := rt.store.ListIndexes(dbName, collName)
 		items := make([]map[string]any, 0, len(defs))
 		for _, d := range defs {
-			items = append(items, map[string]any{
+			item := map[string]any{
 				"name":   d.Name,
 				"key":    DocToExtJSON(d.Key),
 				"unique": d.Unique,
 				"v":      2,
-			})
+			}
+			if d.ExpireAfterSeconds != nil {
+				item["expire_after_seconds"] = *d.ExpireAfterSeconds
+			}
+			items = append(items, item)
 		}
 		return map[string]any{
 			"db":         dbName,
@@ -697,6 +711,10 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			Key:    keyDoc,
 			Unique: optBool(params, "unique", false),
 		}
+		if rawTTL, hasTTL := params["expire_after_seconds"]; hasTTL && rawTTL != nil {
+			ttl := int64(optInt(params, "expire_after_seconds", 0))
+			def.ExpireAfterSeconds = &ttl
+		}
 		if def.Name == "" {
 			def.Name = defaultIndexName(def.Key)
 		}
@@ -705,12 +723,16 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			return nil, err
 		}
 		s.totalOps.Add(1)
-		return map[string]any{
+		out := map[string]any{
 			"name":   def.Name,
 			"before": before,
 			"after":  after,
 			"unique": def.Unique,
-		}, nil
+		}
+		if def.ExpireAfterSeconds != nil {
+			out["expire_after_seconds"] = *def.ExpireAfterSeconds
+		}
+		return out, nil
 
 	case "drop_index":
 		collName := optString(params, "collection", "")

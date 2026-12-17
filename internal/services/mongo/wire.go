@@ -1,11 +1,16 @@
 package mongo
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/klauspost/compress/snappy"
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -13,6 +18,11 @@ const (
 	OpQuery      int32 = 2004
 	OpCompressed int32 = 2012
 	OpMsg        int32 = 2013
+
+	CompressorNoop   uint8 = 0
+	CompressorSnappy uint8 = 1
+	CompressorZlib   uint8 = 2
+	CompressorZstd   uint8 = 3
 
 	opMsgFlagChecksumPresent uint32 = 1 << 0
 	opMsgFlagMoreToCome      uint32 = 1 << 1
@@ -28,11 +38,12 @@ type MsgHeader struct {
 
 // WireRequest represents a decoded incoming OP_MSG or OP_QUERY request.
 type WireRequest struct {
-	Header     MsgHeader
-	DB         string
-	Body       Doc
-	MoreToCome bool
-	IsLegacy   bool // true for OP_QUERY (must reply with OP_REPLY)
+	Header       MsgHeader
+	DB           string
+	Body         Doc
+	MoreToCome   bool
+	IsLegacy     bool  // true for OP_QUERY (must reply with OP_REPLY)
+	CompressorID uint8 // non-zero if received inside OP_COMPRESSED
 }
 
 // ReadWireRequest reads and decodes one MongoDB wire frame from r.
@@ -69,9 +80,170 @@ func ReadWireRequest(r io.Reader, maxMessageBytes int) (*WireRequest, error) {
 		return decodeOpMsg(hdr, payload)
 	case OpQuery:
 		return decodeOpQuery(hdr, payload)
+	case OpCompressed:
+		return decodeOpCompressed(hdr, payload, maxMessageBytes)
 	default:
 		return nil, fmt.Errorf("unsupported mongo opcode %d", hdr.OpCode)
 	}
+}
+
+func decodeOpCompressed(hdr MsgHeader, payload []byte, maxMessageBytes int) (*WireRequest, error) {
+	// int32 originalOpcode + int32 uncompressedSize + uint8 compressorId + compressedMessage
+	if len(payload) < 9 {
+		return nil, errors.New("truncated OP_COMPRESSED payload")
+	}
+	originalOpcode := int32(binary.LittleEndian.Uint32(payload[0:4]))
+	uncompressedSize := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	compressorID := payload[8]
+	compressed := payload[9:]
+
+	if originalOpcode == OpCompressed {
+		return nil, errors.New("nested OP_COMPRESSED is not allowed")
+	}
+	if uncompressedSize < 0 {
+		return nil, fmt.Errorf("invalid OP_COMPRESSED uncompressedSize %d", uncompressedSize)
+	}
+	if maxMessageBytes > 0 && int64(uncompressedSize)+16 > int64(maxMessageBytes) {
+		return nil, fmt.Errorf("mongo uncompressed message length %d exceeds max %d", int64(uncompressedSize)+16, maxMessageBytes)
+	}
+
+	uncompressed, err := decompressWirePayload(compressorID, compressed, int(uncompressedSize))
+	if err != nil {
+		return nil, fmt.Errorf("OP_COMPRESSED decompress (id=%d): %w", compressorID, err)
+	}
+	if len(uncompressed) != int(uncompressedSize) {
+		return nil, fmt.Errorf("OP_COMPRESSED uncompressed length mismatch: got %d want %d", len(uncompressed), uncompressedSize)
+	}
+
+	innerHdr := MsgHeader{
+		MessageLength: int32(16 + len(uncompressed)),
+		RequestID:     hdr.RequestID,
+		ResponseTo:    hdr.ResponseTo,
+		OpCode:        originalOpcode,
+	}
+
+	var req *WireRequest
+	switch originalOpcode {
+	case OpMsg:
+		req, err = decodeOpMsg(innerHdr, uncompressed)
+	case OpQuery:
+		req, err = decodeOpQuery(innerHdr, uncompressed)
+	default:
+		return nil, fmt.Errorf("unsupported OP_COMPRESSED inner opcode %d", originalOpcode)
+	}
+	if err != nil {
+		return nil, err
+	}
+	req.CompressorID = compressorID
+	return req, nil
+}
+
+func decompressWirePayload(compressorID uint8, compressed []byte, expectedSize int) ([]byte, error) {
+	switch compressorID {
+	case CompressorNoop:
+		out := make([]byte, len(compressed))
+		copy(out, compressed)
+		return out, nil
+
+	case CompressorSnappy:
+		decLen, err := snappy.DecodedLen(compressed)
+		if err != nil {
+			return nil, err
+		}
+		if decLen != expectedSize {
+			return nil, fmt.Errorf("snappy decoded length %d != declared %d", decLen, expectedSize)
+		}
+		return snappy.Decode(make([]byte, decLen), compressed)
+
+	case CompressorZlib:
+		zr, err := zlib.NewReader(bytes.NewReader(compressed))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = zr.Close() }()
+		out, err := io.ReadAll(io.LimitReader(zr, int64(expectedSize)+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(out) > expectedSize {
+			return nil, fmt.Errorf("zlib decompressed payload exceeds declared size %d", expectedSize)
+		}
+		return out, nil
+
+	case CompressorZstd:
+		zr, err := zstd.NewReader(bytes.NewReader(compressed), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		out, err := io.ReadAll(io.LimitReader(zr, int64(expectedSize)+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(out) > expectedSize {
+			return nil, fmt.Errorf("zstd decompressed payload exceeds declared size %d", expectedSize)
+		}
+		return out, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported compressor id %d", compressorID)
+	}
+}
+
+func compressWirePayload(compressorID uint8, raw []byte) ([]byte, error) {
+	switch compressorID {
+	case CompressorNoop:
+		out := make([]byte, len(raw))
+		copy(out, raw)
+		return out, nil
+
+	case CompressorSnappy:
+		return snappy.Encode(nil, raw), nil
+
+	case CompressorZlib:
+		var buf bytes.Buffer
+		zw := zlib.NewWriter(&buf)
+		if _, err := zw.Write(raw); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if err := zw.Close(); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+
+	case CompressorZstd:
+		enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = enc.Close() }()
+		return enc.EncodeAll(raw, nil), nil
+
+	default:
+		return nil, fmt.Errorf("unsupported compressor id %d", compressorID)
+	}
+}
+
+// EncodeOpCompressed wraps an uncompressed inner frame payload (excluding its 16-byte header)
+// into an OP_COMPRESSED (2012) wire frame.
+func EncodeOpCompressed(requestID, responseTo, originalOpcode int32, compressorID uint8, uncompressedPayload []byte) ([]byte, error) {
+	compressed, err := compressWirePayload(compressorID, uncompressedPayload)
+	if err != nil {
+		return nil, err
+	}
+	// 16 header + 4 originalOpcode + 4 uncompressedSize + 1 compressorId + compressed
+	totalLen := 16 + 9 + len(compressed)
+	buf := make([]byte, 25, totalLen)
+	binary.LittleEndian.PutUint32(buf[0:4], uint32(totalLen))
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(requestID))
+	binary.LittleEndian.PutUint32(buf[8:12], uint32(responseTo))
+	binary.LittleEndian.PutUint32(buf[12:16], uint32(OpCompressed))
+	binary.LittleEndian.PutUint32(buf[16:20], uint32(originalOpcode))
+	binary.LittleEndian.PutUint32(buf[20:24], uint32(len(uncompressedPayload)))
+	buf[24] = compressorID
+	buf = append(buf, compressed...)
+	return buf, nil
 }
 
 func decodeOpMsg(hdr MsgHeader, payload []byte) (*WireRequest, error) {
