@@ -1,0 +1,176 @@
+import { Database, RefreshCw, RotateCw, SlidersHorizontal } from "lucide-react";
+import { formatBytes } from "@/api/client";
+import type { OverviewResponse, ServiceSnapshot } from "@/api/types";
+import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
+
+interface OverviewPageProps {
+  overview: OverviewResponse | null;
+  activeProject: string;
+  services: ServiceSnapshot[];
+  onRefresh: () => void;
+  onCopy: (text: string) => void;
+  onOpenWorkbench: (type: string) => void;
+  onConfigure: (svc: ServiceSnapshot) => void;
+  onServiceAction: (type: string, action: "start" | "stop" | "restart") => void;
+}
+
+export function OverviewPage({
+  overview,
+  activeProject,
+  services,
+  onRefresh,
+  onCopy,
+  onOpenWorkbench,
+  onConfigure,
+  onServiceAction,
+}: OverviewPageProps) {
+  return (
+    <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-[26px]">
+      <div className="w-full max-w-[1120px] mx-auto flex flex-col gap-5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em]">Control Plane</h1>
+            <span className="text-[11.5px] font-mono px-2.5 py-0.5 rounded-full bg-surface border border-line text-muted shadow-xs">
+              {activeProject}
+            </span>
+          </div>
+          <Button onClick={onRefresh}>
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tnum">
+          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
+            <span className="text-[11.5px] text-muted font-medium">Running</span>
+            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
+              {overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
+            </strong>
+          </div>
+          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
+            <span className="text-[11.5px] text-muted font-medium">Throughput</span>
+            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono flex items-baseline gap-1.5">
+              <span>{overview ? Math.round(overview.ops_per_sec).toLocaleString() : "0"}</span>
+              <span className="text-[11.5px] font-normal text-muted">ops/s</span>
+            </strong>
+          </div>
+          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
+            <span className="text-[11.5px] text-muted font-medium">Connections</span>
+            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
+              {overview ? overview.connections : 0}
+            </strong>
+          </div>
+          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
+            <span className="text-[11.5px] text-muted font-medium">Process Memory</span>
+            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
+              {overview ? `${overview.memory_mb.toFixed(1)} MB` : "0 MB"}
+            </strong>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-3.5">
+          {services.map((s) => {
+            const running = s.state === "running";
+            const addr = `${s.host}:${s.port}`;
+            return (
+              <div
+                key={s.meta.type}
+                className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3.5 shadow-sm transition-all hover:border-line-strong hover:shadow-md"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink">
+                      <Database className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold tracking-[-0.015em] truncate">
+                        {s.meta.display_name}
+                      </div>
+                      <div className="text-[12px] text-muted mt-0.5 truncate">
+                        {s.meta.protocol} · {s.meta.engine}
+                      </div>
+                    </div>
+                  </div>
+                  <StatusPill state={s.state} />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5 bg-subtle border border-line rounded-[8px] px-3 py-2.5 tnum">
+                  <div>
+                    <div className="text-[11px] text-faint">Items</div>
+                    <div className="text-[13.5px] font-semibold font-mono mt-0.5">
+                      {running ? s.metrics.item_count.toLocaleString() : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-faint">Ops/s</div>
+                    <div className="text-[13.5px] font-semibold font-mono mt-0.5">
+                      {running ? Math.round(s.metrics.ops_per_sec).toLocaleString() : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-faint">Storage</div>
+                    <div className="text-[13.5px] font-semibold font-mono mt-0.5">
+                      {formatBytes(s.metrics.storage_bytes)}
+                    </div>
+                  </div>
+                </div>
+
+                {s.last_error && (
+                  <div className="text-[12px] text-err bg-err-soft px-2.5 py-2 rounded-[7px] font-mono break-words">
+                    {s.last_error}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2.5 flex-wrap">
+                  <AddrChip addr={addr} onCopy={onCopy} />
+                  <div className="flex items-center gap-1.5">
+                    <IconButton
+                      subtle
+                      onClick={() => onConfigure(s)}
+                      title="Configure"
+                      aria-label="Configure"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                    </IconButton>
+                    {running && (
+                      <IconButton
+                        subtle
+                        onClick={() => onServiceAction(s.meta.type, "restart")}
+                        title="Restart"
+                        aria-label="Restart"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </IconButton>
+                    )}
+                    {running && (
+                      <Button size="sm" onClick={() => onOpenWorkbench(s.meta.type)}>
+                        Open
+                      </Button>
+                    )}
+                    {running ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => onServiceAction(s.meta.type, "stop")}
+                      >
+                        Stop
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => onServiceAction(s.meta.type, "start")}
+                      >
+                        Start
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

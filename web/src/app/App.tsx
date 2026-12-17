@@ -1,0 +1,305 @@
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "@/api/client";
+import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
+import { Toast } from "@/components/ui";
+import { resolveWorkbench } from "@/workbenches/registry";
+import { CatalogPage } from "./CatalogPage";
+import { CommandPalette, type PaletteItem } from "./CommandPalette";
+import { NewWorkspaceModal, ServiceConfigModal } from "./Modals";
+import { OverviewPage } from "./OverviewPage";
+import { MobileBar, MobileNav, Sidebar } from "./Sidebar";
+
+function readInitialTheme(): "light" | "dark" {
+  try {
+    return localStorage.getItem("midbox-theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+export function App() {
+  const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
+  const [view, setView] = useState<string>("overview");
+
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [activeProject, setActiveProject] = useState<string>("default");
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [services, setServices] = useState<ServiceSnapshot[]>([]);
+
+  const [configTarget, setConfigTarget] = useState<ServiceSnapshot | null>(null);
+  const [newProjOpen, setNewProjOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const [toastState, setToastState] = useState<{ msg: string | null; isError: boolean }>({
+    msg: null,
+    isError: false,
+  });
+  const toastTimerRef = useRef<number | undefined>(undefined);
+
+  const showToast = useCallback((msg: string, isError = false) => {
+    setToastState({ msg, isError });
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastState({ msg: null, isError: false });
+    }, 2600);
+  }, []);
+
+  const copyText = useCallback(
+    async (text: string, label?: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(label || `Copied ${text}`);
+      } catch {
+        showToast(text);
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("midbox-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === "light" ? "dark" : "light"));
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [ov, projRes] = await Promise.all([api.overview(), api.listProjects()]);
+      setOverview(ov);
+      setActiveProject(projRes.active);
+      setProjects(projRes.projects || []);
+      const svcRes = await api.listServices(projRes.active);
+      setServices(svcRes.services || []);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    void refreshAll();
+    const id = window.setInterval(() => {
+      void refreshAll();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [refreshAll]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setNewProjOpen(false);
+        setConfigTarget(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleActivateProject = useCallback(
+    async (name: string) => {
+      try {
+        await api.activateProject(name);
+        await refreshAll();
+        showToast(`Workspace: ${name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [refreshAll, showToast],
+  );
+
+  const handleCreateProject = useCallback(
+    async (name: string, description: string) => {
+      try {
+        await api.createProject({ name, description, activate: true });
+        showToast("Workspace created");
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        throw err;
+      }
+    },
+    [refreshAll, showToast],
+  );
+
+  const handleServiceAction = useCallback(
+    async (type: string, action: "start" | "stop" | "restart") => {
+      try {
+        await api.serviceAction(activeProject, type, action);
+        showToast(`${type}: ${action} ok`);
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [activeProject, refreshAll, showToast],
+  );
+
+  const handleSaveConfig = useCallback(
+    async (
+      type: string,
+      payload: { host: string; port: number; options: Record<string, unknown> },
+    ) => {
+      try {
+        await api.updateServiceConfig(activeProject, type, payload);
+        showToast("Configuration saved");
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        throw err;
+      }
+    },
+    [activeProject, refreshAll, showToast],
+  );
+
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const items: PaletteItem[] = [
+      { id: "v-overview", label: "Go to Overview", hint: "View", run: () => setView("overview") },
+      { id: "v-catalog", label: "Go to Engine Catalog", hint: "View", run: () => setView("catalog") },
+      { id: "a-refresh", label: "Refresh Metrics", hint: "Action", run: () => void refreshAll() },
+      { id: "a-new-ws", label: "New Workspace", hint: "Action", run: () => setNewProjOpen(true) },
+      { id: "a-theme", label: "Toggle Light / Dark Theme", hint: "Theme", run: toggleTheme },
+    ];
+
+    for (const s of services) {
+      const running = s.state === "running";
+      items.push({
+        id: `open-${s.meta.type}`,
+        label: `Open ${s.meta.display_name} Workbench`,
+        hint: "Service",
+        run: () => setView(s.meta.type),
+      });
+      items.push({
+        id: `toggle-${s.meta.type}`,
+        label: `${running ? "Stop" : "Start"} ${s.meta.display_name}`,
+        hint: `:${s.port}`,
+        run: () => void handleServiceAction(s.meta.type, running ? "stop" : "start"),
+      });
+      items.push({
+        id: `cfg-${s.meta.type}`,
+        label: `Configure ${s.meta.display_name}`,
+        hint: "Config",
+        run: () => setConfigTarget(s),
+      });
+    }
+
+    for (const p of projects) {
+      if (p.name !== activeProject) {
+        items.push({
+          id: `ws-${p.name}`,
+          label: `Switch workspace → ${p.name}`,
+          hint: "Workspace",
+          run: () => void handleActivateProject(p.name),
+        });
+      }
+    }
+    return items;
+  }, [activeProject, handleActivateProject, handleServiceAction, projects, refreshAll, services, toggleTheme]);
+
+  const activeService = useMemo(
+    () => services.find((s) => s.meta.type === view) ?? null,
+    [services, view],
+  );
+
+  const ActiveWorkbench = activeService ? resolveWorkbench(activeService) : null;
+
+  return (
+    <div className="grid grid-cols-1 grid-rows-[auto_1fr_auto] md:grid-cols-[216px_1fr] md:grid-rows-1 h-screen overflow-hidden">
+      <Sidebar
+        version={overview?.version || "0.1.0"}
+        activeView={view}
+        activeProject={activeProject}
+        projects={projects}
+        services={services}
+        dataDir={overview?.data_dir || ""}
+        theme={theme}
+        onSelectView={setView}
+        onSelectProject={(n) => void handleActivateProject(n)}
+        onNewProject={() => setNewProjOpen(true)}
+        onCopyDataDir={() => {
+          if (overview?.data_dir) void copyText(overview.data_dir, "Copied data directory");
+        }}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onToggleTheme={toggleTheme}
+      />
+
+      <MobileBar
+        activeProject={activeProject}
+        projects={projects}
+        theme={theme}
+        onSelectProject={(n) => void handleActivateProject(n)}
+        onToggleTheme={toggleTheme}
+      />
+
+      <main className="flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
+        {view === "overview" && (
+          <OverviewPage
+            overview={overview}
+            activeProject={activeProject}
+            services={services}
+            onRefresh={() => void refreshAll()}
+            onCopy={(t) => void copyText(t)}
+            onOpenWorkbench={setView}
+            onConfigure={setConfigTarget}
+            onServiceAction={(t, a) => void handleServiceAction(t, a)}
+          />
+        )}
+
+        {view === "catalog" && (
+          <CatalogPage onError={(msg) => showToast(msg, true)} />
+        )}
+
+        {activeService && ActiveWorkbench && (
+          <Suspense
+            fallback={
+              <div className="flex-1 grid place-items-center text-muted text-[13px]">
+                Loading {activeService.meta.display_name} workbench...
+              </div>
+            }
+          >
+            <ActiveWorkbench
+              project={activeProject}
+              service={activeService}
+              onCopy={(t) => void copyText(t)}
+              onToast={showToast}
+              onRefresh={refreshAll}
+              onServiceAction={handleServiceAction}
+            />
+          </Suspense>
+        )}
+      </main>
+
+      <MobileNav activeView={view} services={services} onSelectView={setView} />
+
+      <ServiceConfigModal
+        service={configTarget}
+        onClose={() => setConfigTarget(null)}
+        onSave={handleSaveConfig}
+      />
+
+      <NewWorkspaceModal
+        open={newProjOpen}
+        onClose={() => setNewProjOpen(false)}
+        onCreate={handleCreateProject}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        items={paletteItems}
+        onClose={() => setPaletteOpen(false)}
+      />
+
+      <Toast message={toastState.msg} isError={toastState.isError} />
+    </div>
+  );
+}

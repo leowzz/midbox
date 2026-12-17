@@ -4,6 +4,11 @@
 /midbox.exe
 *.test
 
+# Frontend dependencies & compiled embed assets
+/web/node_modules/
+/internal/console/dist/*
+!/internal/console/dist/.gitkeep
+
 # Runtime state
 /data/
 /midbox.json

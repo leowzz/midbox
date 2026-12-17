@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"os"
+	"path"
 	"strings"
 	"time"
 
-	"github.com/leo/midbox/internal/console/web"
 	"github.com/leo/midbox/internal/core"
 )
 
@@ -64,16 +65,12 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	mux.HandleFunc("PUT /api/services/{type}/config", s.handleUpdateServiceConfig)
 	mux.HandleFunc("POST /api/services/{type}/inspect", s.handleInspectService)
 
-	// Web UI (local disk dir in dev mode, or embedded single-binary assets by default)
+	// Web UI (local disk dir when --web-dir is set, or embedded React build in internal/console/dist)
 	var webHandler http.Handler
 	if cfg.webDir != "" {
-		fsHandler := http.FileServer(http.Dir(cfg.webDir))
-		webHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			fsHandler.ServeHTTP(w, r)
-		})
-	} else if staticFS, err := fs.Sub(web.Assets, "."); err == nil {
-		webHandler = http.FileServer(http.FS(staticFS))
+		webHandler = spaHandler(os.DirFS(cfg.webDir), true)
+	} else if staticFS, err := fs.Sub(DistFS, "dist"); err == nil {
+		webHandler = spaHandler(staticFS, false)
 	}
 	if webHandler != nil {
 		mux.Handle("/", webHandler)
@@ -263,6 +260,49 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func spaHandler(fsys fs.FS, noStore bool) http.Handler {
+	fileServer := http.FileServer(http.FS(fsys))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
+
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if clean == "" || clean == "." {
+			clean = "index.html"
+		}
+
+		if info, err := fs.Stat(fsys, clean); err == nil && !info.IsDir() {
+			if noStore {
+				w.Header().Set("Cache-Control", "no-store")
+			} else if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if clean == "index.html" {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+
+		// SPA fallback to index.html
+		indexBytes, err := fs.ReadFile(fsys, "index.html")
+		if err != nil {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("MidBox console UI is not built yet. Run `make build-ui` or use `make dev`.\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if noStore {
+			w.Header().Set("Cache-Control", "no-store")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		_, _ = w.Write(indexBytes)
+	})
 }
 
 func withCORS(next http.Handler) http.Handler {

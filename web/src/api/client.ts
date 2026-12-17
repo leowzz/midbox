@@ -1,0 +1,79 @@
+import type {
+  CatalogResponse,
+  OverviewResponse,
+  ProjectsResponse,
+  ServicesResponse,
+} from "./types";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  overview: () => request<OverviewResponse>("/api/overview"),
+
+  catalog: () => request<CatalogResponse>("/api/catalog"),
+
+  listProjects: () => request<ProjectsResponse>("/api/projects"),
+
+  createProject: (body: { name: string; description: string; activate: boolean }) =>
+    request<{ status: string; name: string }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  activateProject: (name: string) =>
+    request<{ active: string }>(`/api/projects/${encodeURIComponent(name)}/activate`, {
+      method: "POST",
+    }),
+
+  listServices: (project: string) =>
+    request<ServicesResponse>(`/api/services?project=${encodeURIComponent(project)}`),
+
+  serviceAction: (project: string, type: string, action: "start" | "stop" | "restart") =>
+    request<{ status: string }>(
+      `/api/services/${encodeURIComponent(type)}/${action}?project=${encodeURIComponent(project)}`,
+      { method: "POST" },
+    ),
+
+  updateServiceConfig: (
+    project: string,
+    type: string,
+    body: { host: string; port: number; options: Record<string, unknown> },
+  ) =>
+    request<{ status: string }>(
+      `/api/services/${encodeURIComponent(type)}/config?project=${encodeURIComponent(project)}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+
+  inspectService: <T = unknown>(
+    project: string,
+    type: string,
+    action: string,
+    params: Record<string, unknown> = {},
+  ) =>
+    request<T>(
+      `/api/services/${encodeURIComponent(type)}/inspect?project=${encodeURIComponent(project)}`,
+      { method: "POST", body: JSON.stringify({ action, params }) },
+    ),
+};
+
+export function formatBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let value = bytes;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx++;
+  }
+  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
