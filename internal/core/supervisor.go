@@ -126,7 +126,7 @@ func (s *Supervisor) Shutdown(ctx context.Context) {
 	s.mu.RUnlock()
 
 	for _, k := range keys {
-		if err := s.StopService(ctx, k.project, k.service); err != nil {
+		if err := s.stopService(ctx, k.project, k.service, false); err != nil {
 			s.logger.Warn("error stopping service during shutdown", "project", k.project, "service", k.service, "err", err)
 		}
 	}
@@ -236,13 +236,19 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 
 // StopService stops a running middleware instance and persists enabled=false.
 func (s *Supervisor) StopService(ctx context.Context, project, serviceType string) error {
+	return s.stopService(ctx, project, serviceType, true)
+}
+
+func (s *Supervisor) stopService(ctx context.Context, project, serviceType string, persistDisable bool) error {
 	key := instanceKey{project: project, service: serviceType}
 
 	s.mu.Lock()
 	inst, exists := s.instances[key]
 	if !exists || inst.state == StateStopped {
 		s.mu.Unlock()
-		_ = s.setEnabled(project, serviceType, false)
+		if persistDisable {
+			_ = s.setEnabled(project, serviceType, false)
+		}
 		return nil
 	}
 	svc := inst.service
@@ -260,7 +266,9 @@ func (s *Supervisor) StopService(ctx context.Context, project, serviceType strin
 	}
 	s.mu.Unlock()
 
-	_ = s.setEnabled(project, serviceType, false)
+	if persistDisable {
+		_ = s.setEnabled(project, serviceType, false)
+	}
 	s.logger.Info("service stopped", "project", project, "service", serviceType)
 	return err
 }

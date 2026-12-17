@@ -83,3 +83,32 @@ func TestSupervisorLifecycleAndProjectIsolation(t *testing.T) {
 		t.Fatalf("stop staging redis: %v", err)
 	}
 }
+
+func TestSupervisorShutdownPreservesEnabled(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "midbox.json")
+	cfgMgr, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(redis.New)
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+
+	port := getFreePort(t)
+	if err := sup.UpdateServiceConfig(context.Background(), "default", "redis", "127.0.0.1", port, nil); err != nil {
+		t.Fatalf("update redis port: %v", err)
+	}
+	if err := sup.StartService(context.Background(), "default", "redis"); err != nil {
+		t.Fatalf("start redis: %v", err)
+	}
+
+	// Process shutdown should stop the running instance without disabling auto-start in config.
+	sup.Shutdown(context.Background())
+
+	snap := cfgMgr.Snapshot()
+	if !snap.Projects["default"].Services["redis"].Enabled {
+		t.Fatalf("expected redis enabled=true to be preserved across Shutdown")
+	}
+}
