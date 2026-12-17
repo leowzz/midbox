@@ -50,12 +50,20 @@ function readInitialTheme(): "light" | "dark" {
   }
 }
 
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem("midbox-sidebar-collapsed") === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [route, setRoute] = useState<RouteState>(parseRouteFromLocation);
   const view = route.view;
   const workbenchTab = route.tab;
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
 
   const navigate = useCallback((nextView: string, tab?: string, replace = false) => {
     const next: RouteState =
@@ -108,12 +116,13 @@ export function App() {
   });
   const toastTimerRef = useRef<number | undefined>(undefined);
 
-  // Proposal A: auto-collapse global sidebar into a 56px rail on service workbenches,
-  // auto-expand on Overview / Catalog; users can still override anytime via ⌘B.
-  const isWorkbenchView = view !== "overview" && view !== "catalog";
   useEffect(() => {
-    setSidebarCollapsed(isWorkbenchView);
-  }, [isWorkbenchView]);
+    try {
+      localStorage.setItem("midbox-sidebar-collapsed", String(sidebarCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarCollapsed]);
 
   const showToast = useCallback((msg: string, isError = false) => {
     setToastState({ msg, isError });
