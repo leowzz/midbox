@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
+import { ArrowUpRight } from "lucide-react";
 import { api } from "@/api/client";
 import type { CatalogResponse } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { StatusPill } from "@/components/ui";
-import { getEngineVisual } from "@/workbenches/theme";
 
-export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
+export function CatalogPage({
+  onError,
+  onOpenService,
+}: {
+  onError: (msg: string) => void;
+  onOpenService: (type: string) => void;
+}) {
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
 
   useEffect(() => {
@@ -37,68 +43,68 @@ export function CatalogPage({ onError }: { onError: (msg: string) => void }) {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-3.5">
-          {registered.map((m) => {
-            const visual = getEngineVisual(m.type);
-            return (
-              <div
-                key={m.type}
-                className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3 shadow-sm"
-              >
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink">
-                      <EngineLogo type={m.type} size={22} />
+          {registered.map((m) => (
+            <button
+              key={m.type}
+              type="button"
+              onClick={() => onOpenService(m.type)}
+              className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3 shadow-sm text-left cursor-pointer transition-all hover:border-line-strong hover:shadow-md group"
+            >
+              <div className="flex items-start justify-between gap-2.5 w-full">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink group-hover:border-line-strong transition-colors">
+                    <EngineLogo type={m.type} size={22} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold text-ink flex items-center gap-2 flex-wrap">
+                      <span>{m.display_name}</span>
+                      <StatusPill state="running" label="built-in" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-[15px] font-semibold flex items-center gap-2 flex-wrap">
-                        <span>{m.display_name}</span>
-                        <StatusPill state="running" label="built-in" />
-                      </div>
-                      <div className="text-[12px] text-muted font-mono mt-0.5">
-                        {m.protocol} · :{m.default_port}
-                      </div>
+                    <div className="text-[12px] text-muted font-mono mt-0.5">
+                      {m.protocol} · :{m.default_port}
                     </div>
                   </div>
                 </div>
-                {m.description && <div className="text-[12.5px] text-muted">{m.description}</div>}
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/70 text-[11px] font-mono text-faint">
-                  <span className="truncate">{m.engine}</span>
-                  <span className="shrink-0 text-muted">{visual.primitiveLabel}</span>
-                </div>
               </div>
-            );
-          })}
+              {m.description && <div className="text-[12.5px] text-muted">{m.description}</div>}
+              <div className="flex items-center justify-between gap-2 pt-2 mt-auto w-full border-t border-line/70 text-[11px] font-mono text-faint">
+                <span className="truncate">{m.engine}</span>
+                <span className="shrink-0 inline-flex items-center gap-1 text-muted group-hover:text-ink transition-colors">
+                  <span>Open</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </span>
+              </div>
+            </button>
+          ))}
 
-          {planned.map((m) => {
-            const visual = getEngineVisual(m.type);
-            return (
-              <div
-                key={m.type}
-                className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3 shadow-sm"
-              >
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-muted">
-                      <EngineLogo type={m.type} size={22} />
+          {planned.map((m) => (
+            <div
+              key={m.type}
+              className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3 shadow-sm opacity-90"
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-muted">
+                    <EngineLogo type={m.type} size={22} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold flex items-center gap-2 flex-wrap">
+                      <span>{m.display_name}</span>
+                      <StatusPill state="neutral" label="roadmap" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-[15px] font-semibold flex items-center gap-2 flex-wrap">
-                        <span>{m.display_name}</span>
-                        <StatusPill state="neutral" label="roadmap" />
-                      </div>
-                      <div className="text-[12px] text-muted font-mono mt-0.5">
-                        {m.protocol} · :{m.default_port}
-                      </div>
+                    <div className="text-[12px] text-muted font-mono mt-0.5">
+                      {m.protocol} · :{m.default_port}
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/70 text-[11px] font-mono text-faint">
-                  <span className="truncate">{m.engine}</span>
-                  <span className="shrink-0 text-muted">{visual.primitiveLabel}</span>
-                </div>
               </div>
-            );
-          })}
+              {m.description && <div className="text-[12.5px] text-muted">{m.description}</div>}
+              <div className="flex items-center justify-between gap-2 pt-2 mt-auto border-t border-line/70 text-[11px] font-mono text-faint">
+                <span className="truncate">{m.engine}</span>
+                <span className="shrink-0 text-faint">Coming soon</span>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>

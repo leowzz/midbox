@@ -403,9 +403,17 @@ export default function RedisWorkbench({
       { key: "error_count", value: String(service.metrics.error_count ?? 0) },
     ];
     for (const [k, v] of Object.entries(service.options ?? {})) {
+      const displayVal =
+        k === "password"
+          ? v
+            ? "••••••••"
+            : "—"
+          : v === "" || v === null || v === undefined
+            ? "—"
+            : String(v);
       rows.push({
         key: `option.${k}`,
-        value: k === "password" && v ? "••••••••" : String(v),
+        value: displayVal,
       });
     }
     for (const [k, v] of Object.entries(service.metrics.extra ?? {})) {
@@ -420,7 +428,7 @@ export default function RedisWorkbench({
   const clientSnippets = useMemo<Record<RedisSnippetLang, { label: string; code: string }>>(() => {
     const addr = `${service.host}:${service.port}`;
     const pwd = String(service.options?.password ?? "");
-    const cliAuth = pwd ? ` -a '${pwd}'` : "";
+    const cliAuth = pwd ? ` -a '${pwd.replace(/'/g, "'\\''")}'` : "";
     const uri = pwd ? `redis://:${encodeURIComponent(pwd)}@${addr}/0` : `redis://${addr}/0`;
     return {
       cli: {
@@ -431,7 +439,8 @@ redis-cli -h ${service.host} -p ${service.port}${cliAuth} GET greeting`,
       },
       go: {
         label: "GO (go-redis)",
-        code: `rdb := redis.NewClient(&redis.Options{
+        code: `// go get github.com/redis/go-redis/v9
+rdb := redis.NewClient(&redis.Options{
 \tAddr:     "${addr}",
 \tPassword: "${pwd}",
 \tDB:       0,
@@ -644,11 +653,22 @@ console.log(await redis.get("greeting"));`,
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="primary" disabled={!running} onClick={() => void handleSeedDemo()}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!running}
+                    title={!running ? "Start Redis first" : undefined}
+                    onClick={() => void handleSeedDemo()}
+                  >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Seed Demo</span>
                   </Button>
-                  <Button size="sm" disabled={!running} onClick={() => void handleCompactAof()}>
+                  <Button
+                    size="sm"
+                    disabled={!running}
+                    title={!running ? "Start Redis first" : undefined}
+                    onClick={() => void handleCompactAof()}
+                  >
                     Compact AOF
                   </Button>
                 </div>

@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import type { ProjectSummary, ServiceMeta, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { Button, IconButton, Modal, SlideDrawer, StatusPill } from "@/components/ui";
+
+const VALID_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
+
+function isSecretOption(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower.includes("password") || lower.includes("secret") || lower.includes("token");
+}
 
 export function ServiceConfigDrawer({
   service,
@@ -19,12 +26,16 @@ export function ServiceConfigDrawer({
   const [host, setHost] = useState("");
   const [port, setPort] = useState(0);
   const [options, setOptions] = useState<Record<string, unknown>>({});
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!service) return;
     setHost(service.host);
     setPort(service.port);
+    setError(null);
+    setRevealedSecrets({});
     const next: Record<string, unknown> = {};
     for (const opt of service.meta.options ?? []) {
       next[opt.key] = service.options?.[opt.key] ?? opt.default ?? "";
@@ -38,10 +49,13 @@ export function ServiceConfigDrawer({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
     setSaving(true);
     try {
       await onSave(service.meta.type, { host: host.trim(), port: Number(port), options });
       onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -64,6 +78,14 @@ export function ServiceConfigDrawer({
       }
     >
       <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4">
+        {error && (
+          <div
+            role="alert"
+            className="text-[12px] text-err bg-err-soft border border-err/25 px-3 py-2 rounded-[8px] font-mono break-words"
+          >
+            {error}
+          </div>
+        )}
         <div className="flex flex-col gap-2.5">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">
             Network Endpoint
@@ -143,20 +165,38 @@ export function ServiceConfigDrawer({
                   </label>
                 );
               }
+              const isSecret = opt.type !== "int" && isSecretOption(opt.key);
+              const revealed = Boolean(revealedSecrets[opt.key]);
               return (
                 <label key={opt.key} className="flex flex-col gap-1">
                   <span className="text-[12px] font-medium text-muted">{opt.label}</span>
-                  <input
-                    type={opt.type === "int" ? "number" : "text"}
-                    value={String(val ?? "")}
-                    onChange={(e) =>
-                      setOptions((o) => ({
-                        ...o,
-                        [opt.key]: opt.type === "int" ? Number(e.target.value) : e.target.value,
-                      }))
-                    }
-                    className="field-input font-mono"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      type={opt.type === "int" ? "number" : isSecret && !revealed ? "password" : "text"}
+                      value={String(val ?? "")}
+                      onChange={(e) => {
+                        setError(null);
+                        setOptions((o) => ({
+                          ...o,
+                          [opt.key]: opt.type === "int" ? Number(e.target.value) : e.target.value,
+                        }));
+                      }}
+                      className={`field-input font-mono w-full ${isSecret ? "pr-9" : ""}`}
+                    />
+                    {isSecret && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedSecrets((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                        }
+                        aria-label={revealed ? `Hide ${opt.label}` : `Show ${opt.label}`}
+                        title={revealed ? "Hide value" : "Show value"}
+                        className="absolute right-2 p-1 rounded text-faint hover:text-ink bg-transparent border-0 cursor-pointer"
+                      >
+                        {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
                   {opt.description && (
                     <span className="text-[11.5px] text-faint">{opt.description}</span>
                   )}
@@ -193,17 +233,22 @@ export function NewWorkspaceModal({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [enabledServices, setEnabledServices] = useState<string[]>(["redis"]);
+  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (open) {
       setName("");
       setDescription("");
+      setError(null);
       setEnabledServices(
         availableServices.some((s) => s.type === "redis") ? ["redis"] : [],
       );
     }
   }, [open, availableServices]);
+
+  const trimmedName = name.trim();
+  const isNameInvalid = trimmedName.length > 0 && !VALID_NAMESPACE_RE.test(trimmedName);
 
   const toggleSvc = (type: string) => {
     setEnabledServices((prev) =>
@@ -213,11 +258,21 @@ export function NewWorkspaceModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!trimmedName) {
+      setError("Namespace name is required.");
+      return;
+    }
+    if (!VALID_NAMESPACE_RE.test(trimmedName)) {
+      setError("Use 1–32 letters, digits, hyphens (-), or underscores (_), starting with a letter or digit.");
+      return;
+    }
+    setError(null);
     setSaving(true);
     try {
-      await onCreate(name.trim(), description.trim(), enabledServices);
+      await onCreate(trimmedName, description.trim(), enabledServices);
       onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -226,6 +281,14 @@ export function NewWorkspaceModal({
   return (
     <Modal open={open} title="New Namespace" onClose={onClose}>
       <form onSubmit={handleSubmit} className="p-[18px] flex flex-col gap-3.5">
+        {error && (
+          <div
+            role="alert"
+            className="text-[12px] text-err bg-err-soft border border-err/25 px-3 py-2 rounded-[8px] break-words"
+          >
+            {error}
+          </div>
+        )}
         <label className="flex flex-col gap-1">
           <span className="text-[12px] font-medium text-muted">Namespace Name</span>
           <input
@@ -234,12 +297,22 @@ export function NewWorkspaceModal({
             required
             placeholder="e.g. staging, demo-ai"
             value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="field-input font-mono"
+            onChange={(e) => {
+              setName(e.target.value);
+              setError(null);
+            }}
+            className={`field-input font-mono ${isNameInvalid ? "!border-err" : ""}`}
           />
-          <span className="text-[11px] text-faint">
-            Saved as standalone config file <code className="font-mono">namespaces/{name.trim() || "<ns>"}.json</code>
-          </span>
+          {isNameInvalid ? (
+            <span className="text-[11px] text-err">
+              Only letters, digits, hyphens (-), and underscores (_) are allowed (max 32 chars).
+            </span>
+          ) : (
+            <span className="text-[11px] text-faint">
+              Saved as standalone config file{" "}
+              <code className="font-mono">namespaces/{trimmedName || "<ns>"}.json</code>
+            </span>
+          )}
         </label>
         <label className="flex flex-col gap-1">
           <span className="text-[12px] font-medium text-muted">Description</span>

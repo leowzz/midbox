@@ -104,13 +104,13 @@ export function Sidebar({
           M
         </button>
 
-        {/* Compact Workspace Popover Trigger */}
+        {/* Compact Namespace Popover Trigger */}
         <div ref={wsPopoverRef} className="relative">
           <button
             type="button"
             onClick={() => setWsPopoverOpen((v) => !v)}
-            title={`Workspace: ${activeProject} (click to switch)`}
-            aria-label={`Switch workspace (${activeProject})`}
+            title={`Namespace: ${activeProject} (click to switch)`}
+            aria-label={`Switch namespace (${activeProject})`}
             className="w-9 h-7 rounded-[7px] border border-line bg-surface text-ink font-mono text-[10.5px] font-semibold tracking-[0.03em] shadow-xs cursor-pointer hover:border-line-strong transition-colors"
           >
             {wsBadge}
@@ -413,7 +413,7 @@ export function MobileBar({
       </div>
       <div className="flex items-center gap-1.5">
         <select
-          aria-label="Workspace"
+          aria-label="Namespace"
           value={activeProject}
           onChange={(e) => onSelectProject(e.target.value)}
           className="field-input w-[116px] h-[29px] !py-0 !px-2 text-[12px]"

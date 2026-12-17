@@ -241,7 +241,6 @@ export function Modal({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (document.querySelector('[data-overlay-layer="modal"]')) return;
         e.stopPropagation();
         onClose();
       }
@@ -310,7 +309,6 @@ export function SlideDrawer({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (document.querySelector('[data-overlay-layer="modal"]')) return;
         e.stopPropagation();
         onClose();
       }
@@ -370,12 +368,12 @@ export function Toast({ message, isError }: { message: string | null; isError: b
     <div
       role="status"
       aria-live="polite"
-      className={`fixed right-5 bottom-16 md:bottom-5 z-[60] px-3.5 py-2.5 rounded-[8px] shadow-md text-[12.5px] font-medium inline-flex items-center gap-2 ${
+      className={`fixed right-5 bottom-16 md:bottom-5 z-[60] max-w-[min(420px,calc(100vw-2.5rem))] px-3.5 py-2.5 rounded-[8px] shadow-md text-[12.5px] font-medium inline-flex items-center gap-2 ${
         isError ? "bg-err text-white" : "bg-accent text-accent-fg"
       }`}
     >
       {!isError && <Check className="w-3.5 h-3.5 shrink-0 opacity-90" />}
-      <span>{message}</span>
+      <span className="truncate">{message}</span>
     </div>
   );
 }

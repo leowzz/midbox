@@ -86,6 +86,7 @@ export interface ServicesResponse {
 export interface PlannedService {
   type: string;
   display_name: string;
+  description?: string;
   category: string;
   engine: string;
   protocol: string;

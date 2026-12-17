@@ -69,12 +69,17 @@ export function CommandPalette({
               execute(filtered[idx]);
             }
           }}
-          placeholder="Jump to view, workspace, or action..."
+          placeholder="Jump to view, namespace, or action..."
           className="flex-1 bg-transparent border-0 outline-none text-[13.5px] text-ink placeholder:text-faint"
         />
-        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-faint">
+        <button
+          type="button"
+          onClick={onClose}
+          title="Close (ESC)"
+          className="font-mono text-[10px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-faint hover:text-ink hover:border-line-strong cursor-pointer transition-colors"
+        >
           ESC
-        </span>
+        </button>
       </div>
 
       <div className="max-h-[290px] overflow-y-auto p-1.5 flex flex-col gap-0.5">

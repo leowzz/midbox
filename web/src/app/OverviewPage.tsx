@@ -1,12 +1,13 @@
 import { FolderCog, Play, RefreshCw, Rocket, RotateCw, SlidersHorizontal, Square } from "lucide-react";
 import { formatBytes } from "@/api/client";
-import type { OverviewResponse, ServiceSnapshot } from "@/api/types";
+import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
 
 interface OverviewPageProps {
   overview: OverviewResponse | null;
   activeProject: string;
+  projects: ProjectSummary[];
   services: ServiceSnapshot[];
   onRefresh: () => void;
   onCopy: (text: string) => void;
@@ -21,6 +22,7 @@ interface OverviewPageProps {
 export function OverviewPage({
   overview,
   activeProject,
+  projects,
   services,
   onRefresh,
   onCopy,
@@ -32,6 +34,9 @@ export function OverviewPage({
   bulkBusy = null,
 }: OverviewPageProps) {
   const runningInNs = services.filter((s) => s.state === "running").length;
+  const otherRunning = projects
+    .filter((p) => p.name !== activeProject)
+    .reduce((sum, p) => sum + (p.running_count || 0), 0);
   const allRunning = services.length > 0 && runningInNs === services.length;
   const noneRunning = runningInNs === 0;
   return (
@@ -83,9 +88,21 @@ export function OverviewPage({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tnum">
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
             <span className="text-[11.5px] text-muted font-medium">Running</span>
-            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
-              {overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
-            </strong>
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
+                {overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
+              </strong>
+              {otherRunning > 0 && (
+                <button
+                  type="button"
+                  onClick={onManageNamespaces}
+                  className="text-[11px] font-mono text-muted hover:text-ink underline decoration-dotted bg-transparent border-0 p-0 cursor-pointer"
+                  title="Running services in other namespaces"
+                >
+                  +{otherRunning} in other ns
+                </button>
+              )}
+            </div>
           </div>
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
             <span className="text-[11.5px] text-muted font-medium">Throughput</span>

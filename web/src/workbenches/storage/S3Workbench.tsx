@@ -224,6 +224,7 @@ export default function S3Workbench({
   // New Bucket drawer
   const [newBucketOpen, setNewBucketOpen] = useState(false);
   const [newBucketName, setNewBucketName] = useState("");
+  const [bucketError, setBucketError] = useState<string | null>(null);
   const [creatingBucket, setCreatingBucket] = useState(false);
 
   // Delete Bucket modal
@@ -428,21 +429,33 @@ export default function S3Workbench({
 
   const handleCreateBucket = async (e: React.FormEvent) => {
     e.preventDefault();
-    const name = newBucketName.trim().toLowerCase();
-    if (!name) return;
+    const rawName = newBucketName.trim();
+    if (!rawName) {
+      setBucketError("Bucket name is required.");
+      return;
+    }
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(rawName)) {
+      setBucketError(
+        "Use 3–63 lowercase letters, digits, hyphens (-), or dots (.), starting and ending with a letter or digit.",
+      );
+      return;
+    }
+    setBucketError(null);
     setCreatingBucket(true);
     try {
-      await inspect("create_bucket", { bucket: name });
-      onToast(`Created bucket ${name}`);
+      await inspect("create_bucket", { bucket: rawName });
+      onToast(`Created bucket ${rawName}`);
       setNewBucketOpen(false);
       setNewBucketName("");
       await onRefresh();
       await loadOverview();
-      setSelectedBucket(name);
+      setSelectedBucket(rawName);
       setPrefix("");
       setActiveTab("objects");
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
+      const msg = err instanceof Error ? err.message : String(err);
+      setBucketError(msg);
+      onToast(msg, true);
     } finally {
       setCreatingBucket(false);
     }
@@ -658,6 +671,7 @@ out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
       python: {
         label: "Python (boto3)",
         code: `import boto3
+from botocore.config import Config
 
 s3 = boto3.client(
     "s3",
@@ -665,6 +679,7 @@ s3 = boto3.client(
     aws_access_key_id="${accessKey}",
     aws_secret_access_key="${secretKey}",
     region_name="${region}",
+    config=Config(signature_version="s3v4"),
 )
 
 print(s3.list_buckets()["Buckets"])
@@ -1185,7 +1200,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Objects</div>
+                  <div className="text-[11.5px] text-muted">Total Objects</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.item_count.toLocaleString()}
                   </div>
@@ -1301,11 +1316,16 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   <div className="text-[13.5px] font-semibold text-ink">
                     Quick Start Snippets
                   </div>
-                  <div className="inline-flex items-center gap-1 p-0.5 rounded-[7px] bg-sidebar border border-line">
+                  <div
+                    role="tablist"
+                    className="inline-flex items-center gap-1 p-0.5 rounded-[7px] bg-sidebar border border-line"
+                  >
                     {(["aws", "mc", "go", "python"] as SnippetKind[]).map((kind) => (
                       <button
                         key={kind}
                         type="button"
+                        role="tab"
+                        aria-selected={snippetKind === kind}
                         onClick={() => setSnippetKind(kind)}
                         className={`px-2.5 h-6 rounded-[5px] text-[11.5px] cursor-pointer border-0 transition-colors ${
                           snippetKind === kind
@@ -1538,10 +1558,20 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
         title="New Bucket"
         subtitle={endpoint}
         size="sm"
-        onClose={() => setNewBucketOpen(false)}
+        onClose={() => {
+          setNewBucketOpen(false);
+          setBucketError(null);
+        }}
         footer={
           <>
-            <Button onClick={() => setNewBucketOpen(false)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setNewBucketOpen(false);
+                setBucketError(null);
+              }}
+            >
+              Cancel
+            </Button>
             <Button
               type="submit"
               form="s3-new-bucket-form"
@@ -1558,19 +1588,27 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           onSubmit={(e) => void handleCreateBucket(e)}
           className="flex flex-col gap-3"
         >
+          {bucketError && (
+            <div
+              role="alert"
+              className="text-[12px] text-err bg-err-soft border border-err/25 px-3 py-2 rounded-[8px] break-words"
+            >
+              {bucketError}
+            </div>
+          )}
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">Bucket Name</span>
             <input
               autoFocus
               type="text"
               required
-              minLength={3}
-              maxLength={63}
-              pattern="[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"
               value={newBucketName}
-              onChange={(e) => setNewBucketName(e.target.value)}
+              onChange={(e) => {
+                setNewBucketName(e.target.value);
+                setBucketError(null);
+              }}
               placeholder="my-app-assets"
-              className="field-input font-mono"
+              className={`field-input font-mono ${bucketError ? "!border-err" : ""}`}
             />
           </label>
           <p className="m-0 text-[12px] text-muted leading-relaxed">

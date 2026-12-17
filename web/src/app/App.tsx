@@ -125,11 +125,13 @@ export function App() {
 
   const copyText = useCallback(
     async (text: string, label?: string) => {
+      const compactLabel =
+        label || (text.length > 64 ? "Copied to clipboard" : `Copied ${text}`);
       try {
         await navigator.clipboard.writeText(text);
-        showToast(label || `Copied ${text}`);
+        showToast(compactLabel);
       } catch {
-        showToast(text);
+        showToast(compactLabel);
       }
     },
     [showToast],
@@ -474,6 +476,7 @@ export function App() {
           <OverviewPage
             overview={overview}
             activeProject={activeProject}
+            projects={projects}
             services={services}
             onRefresh={() => void refreshAll()}
             onCopy={(t) => void copyText(t)}
@@ -487,7 +490,10 @@ export function App() {
         )}
 
         {view === "catalog" && (
-          <CatalogPage onError={(msg) => showToast(msg, true)} />
+          <CatalogPage
+            onError={(msg) => showToast(msg, true)}
+            onOpenService={(type) => openView(type)}
+          />
         )}
 
         {activeService && ActiveWorkbench && (

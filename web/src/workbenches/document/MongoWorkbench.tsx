@@ -747,7 +747,23 @@ export default function MongoWorkbench({
     setHistIdx(-1);
     setDockOpen(true);
     try {
-      JSON.parse(raw);
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error(
+            'Command must be a JSON object, e.g. {"ping": 1} or {"listCollections": 1}.',
+          );
+        }
+      } catch (parseErr) {
+        if (/^(db\.|show\s+|use\s+)/i.test(raw)) {
+          throw new Error(
+            'This console accepts MongoDB runCommand JSON (not mongosh JS). Try {"listCollections": 1}, {"find": "users", "filter": {}}, or {"ping": 1}.',
+          );
+        }
+        throw new Error(
+          `Invalid JSON command (${parseErr instanceof Error ? parseErr.message : String(parseErr)}). Expected e.g. {"ping": 1}.`,
+        );
+      }
       const res = await inspect<MongoCommandResult>("command", { command: raw });
       setCmdLog((prev) => [
         ...prev.slice(-40),
