@@ -8,8 +8,8 @@
 | :--- | :--- |
 | CPU | Apple M4（10 核，arm64） |
 | 操作系统 | macOS 15.8.1（darwin/arm64） |
-| Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 1 个纯 Go 依赖 `gopher-lua`） |
-| 单文件体积（`dist/midbox`） | **10 MB**（含 6 款中间件引擎 + Lua 5.1 VM + 内嵌 React 19 控制台） |
+| Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 3 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`） |
+| 单文件体积（`dist/midbox`） | **11.3 MB**（`11,833,874 bytes`，含 6 款中间件引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd 编解码 + 内嵌 React 19 控制台） |
 | 复现命令 | `make build`、`make bench`（`go test -bench=. -benchmem ./internal/services/...`） |
 
 ---
