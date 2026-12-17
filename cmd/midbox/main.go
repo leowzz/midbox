@@ -45,9 +45,15 @@ func main() {
 	dataDir := fs.String("data", "", "Override root data directory")
 	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis)")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
+	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
+	debug := fs.Bool("debug", false, "Enable debug level logging")
 	_ = fs.Parse(os.Args[1:])
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logLevel := slog.LevelInfo
+	if *debug {
+		logLevel = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 
 	cfgMgr, err := config.Load(*configPath)
 	if err != nil {
@@ -93,7 +99,23 @@ func main() {
 		supervisor.StartEnabled(ctx)
 	}
 
-	srv := console.NewServer(addr, supervisor)
+	var srvOpts []console.ServerOption
+	if *webDir != "" {
+		absWeb, err := filepath.Abs(*webDir)
+		if err != nil {
+			logger.Error("invalid web dir", "err", err)
+			os.Exit(1)
+		}
+		info, err := os.Stat(absWeb)
+		if err != nil || !info.IsDir() {
+			logger.Error("web dir does not exist or is not a directory", "path", absWeb)
+			os.Exit(1)
+		}
+		srvOpts = append(srvOpts, console.WithWebDir(absWeb))
+		logger.Info("console dev mode: serving web assets from disk", "web_dir", absWeb)
+	}
+
+	srv := console.NewServer(addr, supervisor, srvOpts...)
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("midbox control plane ready",

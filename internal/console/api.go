@@ -18,8 +18,30 @@ type Server struct {
 	httpServer *http.Server
 }
 
+// ServerOption configures optional behavior on the console Server.
+type ServerOption func(*serverConfig)
+
+type serverConfig struct {
+	webDir string
+}
+
+// WithWebDir serves console static assets directly from dir with no-store caching
+// instead of the embedded filesystem, enabling instant UI refresh during development.
+func WithWebDir(dir string) ServerOption {
+	return func(c *serverConfig) {
+		c.webDir = strings.TrimSpace(dir)
+	}
+}
+
 // NewServer constructs the console HTTP server bound to addr.
-func NewServer(addr string, sup *core.Supervisor) *Server {
+func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server {
+	var cfg serverConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	s := &Server{supervisor: sup}
 	mux := http.NewServeMux()
 
@@ -42,11 +64,19 @@ func NewServer(addr string, sup *core.Supervisor) *Server {
 	mux.HandleFunc("PUT /api/services/{type}/config", s.handleUpdateServiceConfig)
 	mux.HandleFunc("POST /api/services/{type}/inspect", s.handleInspectService)
 
-	// Embedded Web UI
-	staticFS, err := fs.Sub(web.Assets, ".")
-	if err == nil {
-		fileServer := http.FileServer(http.FS(staticFS))
-		mux.Handle("/", fileServer)
+	// Web UI (local disk dir in dev mode, or embedded single-binary assets by default)
+	var webHandler http.Handler
+	if cfg.webDir != "" {
+		fsHandler := http.FileServer(http.Dir(cfg.webDir))
+		webHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			fsHandler.ServeHTTP(w, r)
+		})
+	} else if staticFS, err := fs.Sub(web.Assets, "."); err == nil {
+		webHandler = http.FileServer(http.FS(staticFS))
+	}
+	if webHandler != nil {
+		mux.Handle("/", webHandler)
 	}
 
 	s.httpServer = &http.Server{

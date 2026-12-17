@@ -1,14 +1,20 @@
 APP := midbox
 VERSION ?= 0.1.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
+DEV_ADDR ?= 127.0.0.1:8080
+DEV_WEB_DIR ?= internal/console/web
+DEV_ARGS ?=
 
-.PHONY: build run test bench release clean
+.PHONY: build run dev test bench release clean
 
 build:
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/$(APP) ./cmd/midbox
 
 run:
 	go run ./cmd/midbox serve
+
+dev:
+	go run -race ./cmd/midbox serve --debug --addr "$(DEV_ADDR)" --web-dir "$(DEV_WEB_DIR)" $(DEV_ARGS)
 
 test:
 	go test -race -v ./...
