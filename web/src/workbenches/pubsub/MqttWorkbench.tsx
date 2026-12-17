@@ -655,7 +655,7 @@ export default function MqttWorkbench({
       ? `client.username_pw_set("${configuredUser}", "<password>")\n`
       : "";
     const authOptsGo = configuredUser
-      ? `opts.SetUsername("${configuredUser}")\nopts.SetPassword("<password>")\n`
+      ? `\topts.SetUsername("${configuredUser}")\n\topts.SetPassword("<password>")\n`
       : "";
 
     switch (snippetLang) {

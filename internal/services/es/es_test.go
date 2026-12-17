@@ -978,5 +978,42 @@ func BenchmarkSearchAggs(b *testing.B) {
 	}
 }
 
+func TestUpdateAndOverwriteNoGhostDocsInMatchAll(t *testing.T) {
+	dir := t.TempDir()
+	eng, err := OpenEngine(dir, "ghost-test", true, 10, "no")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	for i := 1; i <= 3; i++ {
+		if _, _, _, _, _, err := eng.IndexDoc("nodes", fmt.Sprintf("n-%d", i), []byte(fmt.Sprintf(`{"latency":%d}`, i*10)), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Overwrite n-1 and partial-update n-2 multiple times; idToDoc must not leak stale internal IDs.
+	for step := 0; step < 3; step++ {
+		if _, _, _, _, _, err := eng.IndexDoc("nodes", "n-1", []byte(fmt.Sprintf(`{"latency":%d}`, 100+step)), false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, _, err := eng.UpdateDoc("nodes", "n-2", map[string]any{"latency": 200 + step}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, _, _, err := eng.DeleteDoc("nodes", "n-3"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := eng.Search("nodes", SearchRequest{Query: map[string]any{"match_all": map[string]any{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hitsObj := res["hits"].(map[string]any)
+	total := hitsObj["total"].(map[string]any)["value"].(int)
+	if total != 2 {
+		t.Fatalf("match_all total = %d, want 2 (stale internal IDs leaked into idToDoc)", total)
+	}
+}
+
 // Keep unused time import check satisfied if needed.
 var _ = time.Second

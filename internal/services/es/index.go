@@ -194,6 +194,7 @@ func (idx *Index) indexDocParsedLocked(id string, source map[string]any, srcCopy
 
 	if exists {
 		idx.removeDocLocked(existing)
+		delete(idx.idToDoc, existing.InternalID)
 		idx.totalBytes -= int64(len(existing.SourceBytes))
 		if idx.totalBytes < 0 {
 			idx.totalBytes = 0

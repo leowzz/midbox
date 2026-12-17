@@ -566,7 +566,8 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 	w.Header().Set("Last-Modified", meta.LastModified.UTC().Format(http.TimeFormat))
 	w.Header().Set("Accept-Ranges", "bytes")
 	for k, v := range meta.Metadata {
-		w.Header().Set("x-amz-meta-"+k, v)
+		// Preserve lowercase x-amz-meta-* wire header names per AWS S3 spec (boto3/SDKs read key case verbatim).
+		w.Header()["x-amz-meta-"+strings.ToLower(k)] = []string{v}
 	}
 
 	if headOnly {
