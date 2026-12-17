@@ -143,9 +143,14 @@ func analyzeText(text string, forIndex bool) ([]Token, int) {
 	return tokens, pos
 }
 
-// editDistance computes the Levenshtein edit distance between two strings (in runes),
+// editDistance computes the Damerau-Levenshtein edit distance between two strings (in runes),
 // returning maxDist+1 early if the distance exceeds maxDist.
 func editDistance(a, b string, maxDist int) int {
+	return editDistanceOpt(a, b, maxDist, true)
+}
+
+// editDistanceOpt computes Levenshtein (or Damerau-Levenshtein when transpositions is true) edit distance.
+func editDistanceOpt(a, b string, maxDist int, transpositions bool) int {
 	if a == b {
 		return 0
 	}
@@ -169,6 +174,7 @@ func editDistance(a, b string, maxDist int) int {
 		return la
 	}
 
+	prevPrev := make([]int, lb+1)
 	prev := make([]int, lb+1)
 	curr := make([]int, lb+1)
 	for j := 0; j <= lb; j++ {
@@ -192,9 +198,10 @@ func editDistance(a, b string, maxDist int) int {
 			if sub < v {
 				v = sub
 			}
-			// Damerau transposition for adjacent swapped chars
-			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
-				// Standard Levenshtein is sufficient; keep simple & fast.
+			if transpositions && i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				if t := prevPrev[j-2] + 1; t < v {
+					v = t
+				}
 			}
 			curr[j] = v
 			if v < rowMin {
@@ -204,9 +211,43 @@ func editDistance(a, b string, maxDist int) int {
 		if rowMin > maxDist {
 			return maxDist + 1
 		}
-		prev, curr = curr, prev
+		prevPrev, prev, curr = prev, curr, prevPrev
 	}
 	return prev[lb]
+}
+
+// AnalyzeWhitespace tokenizes text by splitting on Unicode whitespace while preserving byte offsets.
+func AnalyzeWhitespace(text string) []Token {
+	if len(text) == 0 {
+		return nil
+	}
+	var tokens []Token
+	pos := 0
+	i := 0
+	n := len(text)
+	for i < n {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if unicode.IsSpace(r) {
+			i += size
+			continue
+		}
+		start := i
+		for i < n {
+			cr, csize := utf8.DecodeRuneInString(text[i:])
+			if unicode.IsSpace(cr) {
+				break
+			}
+			i += csize
+		}
+		tokens = append(tokens, Token{
+			Term:  text[start:i],
+			Pos:   pos,
+			Start: start,
+			End:   i,
+		})
+		pos++
+	}
+	return tokens
 }
 
 // resolveFuzziness resolves ES fuzziness setting ("AUTO", "0", "1", "2", or int) for a given term.

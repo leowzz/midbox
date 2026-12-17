@@ -357,59 +357,127 @@ func parseDateValue(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// parseDateMath parses either an ISO date string, epoch millis, or simple ES date math like "now", "now-7d", "now+1h".
+// parseDateMath parses either an ISO date string, epoch millis, or ES date math like
+// "now", "now-7d", "now+1M/d", "2026-03-01T00:00:00Z||+7d/d".
 func parseDateMath(v any) (time.Time, bool) {
 	switch val := v.(type) {
 	case float64:
 		return time.UnixMilli(int64(val)).UTC(), true
 	case int64:
 		return time.UnixMilli(val).UTC(), true
+	case int:
+		return time.UnixMilli(int64(val)).UTC(), true
 	case json.Number:
 		if iv, err := val.Int64(); err == nil {
 			return time.UnixMilli(iv).UTC(), true
 		}
 	case string:
 		s := strings.TrimSpace(val)
-		if s == "now" {
-			return time.Now().UTC(), true
+		if s == "" {
+			return time.Time{}, false
 		}
-		if strings.HasPrefix(s, "now") && len(s) >= 5 {
-			sign := s[3]
-			if sign == '-' || sign == '+' {
-				rest := s[4:]
-				if idx := strings.IndexByte(rest, '/'); idx >= 0 {
-					rest = rest[:idx]
-				}
-				if len(rest) >= 2 {
-					unit := rest[len(rest)-1]
-					num, err := strconv.Atoi(rest[:len(rest)-1])
-					if err == nil {
-						var d time.Duration
-						switch unit {
-						case 's':
-							d = time.Duration(num) * time.Second
-						case 'm':
-							d = time.Duration(num) * time.Minute
-						case 'h':
-							d = time.Duration(num) * time.Hour
-						case 'd':
-							d = time.Duration(num) * 24 * time.Hour
-						case 'w':
-							d = time.Duration(num) * 7 * 24 * time.Hour
-						}
-						if d > 0 {
-							if sign == '-' {
-								return time.Now().UTC().Add(-d), true
-							}
-							return time.Now().UTC().Add(d), true
-						}
-					}
-				}
+		if strings.HasPrefix(s, "now") {
+			base := time.Now().UTC()
+			rest := s[3:]
+			if rest == "" {
+				return base, true
 			}
+			return applyDateMathExpr(base, rest)
+		}
+		if sep := strings.Index(s, "||"); sep >= 0 {
+			base, ok := parseDateValue(strings.TrimSpace(s[:sep]))
+			if !ok {
+				return time.Time{}, false
+			}
+			rest := strings.TrimSpace(s[sep+2:])
+			if rest == "" {
+				return base, true
+			}
+			return applyDateMathExpr(base, rest)
 		}
 		return parseDateValue(s)
 	}
 	return time.Time{}, false
+}
+
+func applyDateMathExpr(base time.Time, expr string) (time.Time, bool) {
+	t := base.UTC()
+	i := 0
+	n := len(expr)
+	for i < n {
+		op := expr[i]
+		i++
+		switch op {
+		case '+', '-':
+			numStart := i
+			for i < n && expr[i] >= '0' && expr[i] <= '9' {
+				i++
+			}
+			num := 1
+			if i > numStart {
+				parsed, err := strconv.Atoi(expr[numStart:i])
+				if err != nil {
+					return time.Time{}, false
+				}
+				num = parsed
+			}
+			if i >= n {
+				return time.Time{}, false
+			}
+			unit := expr[i]
+			i++
+			sign := 1
+			if op == '-' {
+				sign = -1
+			}
+			switch unit {
+			case 's':
+				t = t.Add(time.Duration(sign*num) * time.Second)
+			case 'm':
+				t = t.Add(time.Duration(sign*num) * time.Minute)
+			case 'h':
+				t = t.Add(time.Duration(sign*num) * time.Hour)
+			case 'd':
+				t = t.Add(time.Duration(sign*num) * 24 * time.Hour)
+			case 'w':
+				t = t.Add(time.Duration(sign*num) * 7 * 24 * time.Hour)
+			case 'M':
+				t = t.AddDate(0, sign*num, 0)
+			case 'y':
+				t = t.AddDate(sign*num, 0, 0)
+			default:
+				return time.Time{}, false
+			}
+		case '/':
+			if i >= n {
+				return time.Time{}, false
+			}
+			unit := expr[i]
+			i++
+			switch unit {
+			case 's':
+				t = t.Truncate(time.Second)
+			case 'm':
+				t = t.Truncate(time.Minute)
+			case 'h':
+				t = t.Truncate(time.Hour)
+			case 'd':
+				t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+			case 'w':
+				daysSinceMon := (int(t.Weekday()) + 6) % 7
+				t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -daysSinceMon)
+			case 'M':
+				t = time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+			case 'y':
+				t = time.Date(t.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+			default:
+				return time.Time{}, false
+			}
+		default:
+			return time.Time{}, false
+		}
+	}
+	return t, true
 }
 
 func toFloat64(v any) (float64, bool) {

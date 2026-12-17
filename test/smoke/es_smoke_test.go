@@ -2,6 +2,7 @@ package smoke
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -196,6 +197,182 @@ func TestSmokeES(t *testing.T) {
 		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/catalog/_delete_by_query", `{"query":{"term":{"category":"deprecated"}}}`)
 		if st != http.StatusOK || int(m["deleted"].(float64)) != 1 {
 			t.Fatalf("_delete_by_query failed: %d %s", st, raw)
+		}
+	})
+
+	t.Run("protocol/advanced_aggs_endpoints_and_dsl", func(t *testing.T) {
+		// Seed time-series + nested order documents for advanced smoke checks.
+		st, _, _, raw := esHTTP(t, client, http.MethodPut, base+"/orders", `{
+			"mappings": {
+				"properties": {
+					"status": {"type": "keyword"},
+					"total": {"type": "double"},
+					"created_at": {"type": "date"},
+					"note": {"type": "text"},
+					"items": {
+						"type": "nested",
+						"properties": {
+							"color": {"type": "keyword"},
+							"size": {"type": "keyword"}
+						}
+					}
+				}
+			}
+		}`)
+		if st != http.StatusOK {
+			t.Fatalf("PUT /orders failed: %d %s", st, raw)
+		}
+		ndjson := strings.Join([]string{
+			`{"index":{"_id":"o1"}}`, `{"status":"paid","total":100,"created_at":"2026-03-01T09:00:00Z","note":"Fast keyboard delivery","items":[{"color":"red","size":"S"},{"color":"blue","size":"L"}]}`,
+			`{"index":{"_id":"o2"}}`, `{"status":"paid","total":200,"created_at":"2026-03-01T15:00:00Z","note":"Mechanical keyboard express","items":[{"color":"red","size":"L"}]}`,
+			`{"index":{"_id":"o3"}}`, `{"status":"pending","total":300,"created_at":"2026-03-03T11:00:00Z","note":"Wireless silent mouse","items":[{"color":"green","size":"M"}]}`,
+			`{"index":{"_id":"o4"}}`, `{"status":"paid","total":400,"created_at":"2026-03-03T18:00:00Z","note":"Studio headphones express","items":[{"color":"blue","size":"S"}]}`,
+			"",
+		}, "\n")
+		st, _, m, raw := esHTTP(t, client, http.MethodPost, base+"/orders/_bulk", ndjson)
+		if st != http.StatusOK || m["errors"] != false {
+			t.Fatalf("bulk /orders failed: %d %s", st, raw)
+		}
+
+		// 1. date_histogram, top_hits, filter, percentiles
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", `{
+			"size": 0,
+			"aggs": {
+				"daily": {
+					"date_histogram": {"field": "created_at", "calendar_interval": "1d", "format": "yyyy-MM-dd", "min_doc_count": 0},
+					"aggs": {
+						"top_order": {"top_hits": {"size": 1, "sort": [{"total": "desc"}], "_source": ["status", "total"]}}
+					}
+				},
+				"paid_only": {
+					"filter": {"term": {"status": "paid"}},
+					"aggs": {
+						"total_pct": {"percentiles": {"field": "total", "percents": [50, 95]}}
+					}
+				}
+			}
+		}`)
+		if st != http.StatusOK {
+			t.Fatalf("advanced aggs failed: %d %s", st, raw)
+		}
+		aggs := m["aggregations"].(map[string]any)
+		daily := aggs["daily"].(map[string]any)["buckets"].([]any)
+		if len(daily) != 3 || daily[0].(map[string]any)["key_as_string"] != "2026-03-01" || int(daily[1].(map[string]any)["doc_count"].(float64)) != 0 {
+			t.Fatalf("unexpected date_histogram buckets: %+v", daily)
+		}
+		topDay0 := daily[0].(map[string]any)["top_order"].(map[string]any)["hits"].(map[string]any)["hits"].([]any)
+		if len(topDay0) != 1 || topDay0[0].(map[string]any)["_id"] != "o2" {
+			t.Fatalf("unexpected top_hits in day 0: %+v", topDay0)
+		}
+		paid := aggs["paid_only"].(map[string]any)
+		if int(paid["doc_count"].(float64)) != 3 {
+			t.Fatalf("expected filter paid_only doc_count=3, got %+v", paid)
+		}
+		pcts := paid["total_pct"].(map[string]any)["values"].(map[string]any)
+		if pcts["50.0"].(float64) != 200 {
+			t.Fatalf("expected p50=200 for [100,200,400], got %+v", pcts)
+		}
+
+		// 2. Unknown agg MUST return 400 parsing_exception
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", `{"size":0,"aggs":{"bad":{"unknown_agg_xyz":{"field":"total"}}}}`)
+		if st != http.StatusBadRequest || m["error"].(map[string]any)["type"] != "parsing_exception" {
+			t.Fatalf("expected 400 parsing_exception for unknown agg, got %d %s", st, raw)
+		}
+
+		// 3. _msearch
+		msearchReq := "{}\n{\"query\":{\"term\":{\"status\":\"paid\"}}}\n{}\n{\"query\":{\"term\":{\"status\":\"pending\"}}}\n"
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_msearch", msearchReq)
+		if st != http.StatusOK {
+			t.Fatalf("_msearch failed: %d %s", st, raw)
+		}
+		resps := m["responses"].([]any)
+		if len(resps) != 2 || int(resps[0].(map[string]any)["hits"].(map[string]any)["total"].(map[string]any)["value"].(float64)) != 3 {
+			t.Fatalf("unexpected _msearch responses: %s", raw)
+		}
+
+		// 4. search_after pagination
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", `{"size":2,"sort":[{"total":"asc"},{"_id":"asc"}]}`)
+		if st != http.StatusOK {
+			t.Fatalf("search_after page 1 failed: %d %s", st, raw)
+		}
+		p1 := m["hits"].(map[string]any)["hits"].([]any)
+		lastSort := p1[len(p1)-1].(map[string]any)["sort"].([]any)
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", fmt.Sprintf(`{"size":2,"sort":[{"total":"asc"},{"_id":"asc"}],"search_after":[%v,%q]}`, lastSort[0], lastSort[1]))
+		if st != http.StatusOK {
+			t.Fatalf("search_after page 2 failed: %d %s", st, raw)
+		}
+		p2 := m["hits"].(map[string]any)["hits"].([]any)
+		if len(p2) != 2 || p2[0].(map[string]any)["_id"] != "o3" || p2[1].(map[string]any)["_id"] != "o4" {
+			t.Fatalf("unexpected search_after page 2: %+v", p2)
+		}
+
+		// 5. _scroll init -> next -> clear
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search?scroll=1m", `{"size":2,"sort":[{"total":"asc"}]}`)
+		if st != http.StatusOK || m["_scroll_id"] == nil {
+			t.Fatalf("scroll init failed: %d %s", st, raw)
+		}
+		sid := m["_scroll_id"].(string)
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/_search/scroll", fmt.Sprintf(`{"scroll":"1m","scroll_id":%q}`, sid))
+		if st != http.StatusOK || len(m["hits"].(map[string]any)["hits"].([]any)) != 2 {
+			t.Fatalf("scroll next failed: %d %s", st, raw)
+		}
+		st, _, m, raw = esHTTP(t, client, http.MethodDelete, base+"/_search/scroll/"+sid, "")
+		if st != http.StatusOK || m["succeeded"] != true {
+			t.Fatalf("scroll delete failed: %d %s", st, raw)
+		}
+
+		// 6. _reindex
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/_reindex", `{
+			"source": {"index": "orders", "query": {"term": {"status": "paid"}}},
+			"dest": {"index": "orders_paid", "op_type": "create"}
+		}`)
+		if st != http.StatusOK || int(m["created"].(float64)) != 3 {
+			t.Fatalf("_reindex failed: %d %s", st, raw)
+		}
+
+		// 7. _analyze
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/_analyze", `{"text":"Mechanical Keyboard 搜索引擎"}`)
+		if st != http.StatusOK || len(m["tokens"].([]any)) < 4 {
+			t.Fatalf("_analyze failed: %d %s", st, raw)
+		}
+
+		// 8. nested query (o1 has red+S and blue+L; ONLY o2 has red+L)
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", `{
+			"query": {
+				"nested": {
+					"path": "items",
+					"query": {"bool": {"must": [{"term": {"items.color": "red"}}, {"term": {"items.size": "L"}}]}}
+				}
+			}
+		}`)
+		if st != http.StatusOK {
+			t.Fatalf("nested search failed: %d %s", st, raw)
+		}
+		nhits := m["hits"].(map[string]any)["hits"].([]any)
+		if len(nhits) != 1 || nhits[0].(map[string]any)["_id"] != "o2" {
+			t.Fatalf("expected only o2 from nested query, got %+v", nhits)
+		}
+
+		// 9. simple_query_string & fuzzy
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", `{
+			"query": {"simple_query_string": {"query": "+key* -delivery", "fields": ["note"]}}
+		}`)
+		if st != http.StatusOK {
+			t.Fatalf("simple_query_string failed: %d %s", st, raw)
+		}
+		sqHits := m["hits"].(map[string]any)["hits"].([]any)
+		if len(sqHits) != 1 || sqHits[0].(map[string]any)["_id"] != "o2" {
+			t.Fatalf("expected only o2 from simple_query_string, got %+v", sqHits)
+		}
+
+		st, _, m, raw = esHTTP(t, client, http.MethodPost, base+"/orders/_search", `{
+			"query": {"fuzzy": {"note": {"value": "keybord", "fuzziness": "AUTO"}}}
+		}`)
+		if st != http.StatusOK {
+			t.Fatalf("fuzzy search failed: %d %s", st, raw)
+		}
+		if len(m["hits"].(map[string]any)["hits"].([]any)) != 2 {
+			t.Fatalf("expected 2 fuzzy hits (o1, o2), got %s", raw)
 		}
 	})
 

@@ -18,6 +18,7 @@ var (
 	ErrDocNotFound      = errors.New("document_missing_exception")
 	ErrIndexNotFound    = errors.New("index_not_found_exception")
 	ErrIndexExists      = errors.New("resource_already_exists_exception")
+	ErrScrollNotFound   = errors.New("search_context_missing_exception")
 )
 
 type fieldTermRef struct {
@@ -327,6 +328,89 @@ func (idx *Index) GetSettings() map[string]any {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	return deepCloneMap(idx.settings)
+}
+
+// PutSettings merges updated settings into idx.settings["index"] and returns a cloned snapshot.
+func (idx *Index) PutSettings(raw map[string]any) map[string]any {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if idx.settings == nil {
+		idx.settings = defaultIndexSettings(idx.name, idx.uuid, idx.createdAt)
+	}
+	inner, ok := idx.settings["index"].(map[string]any)
+	if !ok || inner == nil {
+		inner = make(map[string]any)
+		idx.settings["index"] = inner
+	}
+	mergeSettingsPayload(inner, raw)
+	return deepCloneMap(idx.settings)
+}
+
+func mergeSettingsPayload(dst map[string]any, raw map[string]any) {
+	for k, v := range raw {
+		if k == "index" {
+			if sub, ok := v.(map[string]any); ok {
+				deepMergeMap(dst, sub)
+				continue
+			}
+		}
+		if strings.HasPrefix(k, "index.") {
+			setDottedSetting(dst, strings.TrimPrefix(k, "index."), v)
+			continue
+		}
+		if strings.Contains(k, ".") {
+			setDottedSetting(dst, k, v)
+			continue
+		}
+		if sub, ok := v.(map[string]any); ok {
+			if existing, ok2 := dst[k].(map[string]any); ok2 {
+				deepMergeMap(existing, sub)
+				continue
+			}
+		}
+		dst[k] = deepCloneAny(v)
+	}
+}
+
+func setDottedSetting(dst map[string]any, dotted string, val any) {
+	parts := strings.Split(dotted, ".")
+	cur := dst
+	for i := 0; i < len(parts)-1; i++ {
+		p := parts[i]
+		next, ok := cur[p].(map[string]any)
+		if !ok || next == nil {
+			next = make(map[string]any)
+			cur[p] = next
+		}
+		cur = next
+	}
+	last := parts[len(parts)-1]
+	if sub, ok := val.(map[string]any); ok {
+		if existing, ok2 := cur[last].(map[string]any); ok2 {
+			deepMergeMap(existing, sub)
+			return
+		}
+	}
+	cur[last] = deepCloneAny(val)
+}
+
+// indexDocNoInferLocked inserts a synthetic document into an ephemeral index without mutating idx.mapping.
+func (idx *Index) indexDocNoInferLocked(id string, source map[string]any) uint32 {
+	idx.nextInternalID++
+	internalID := idx.nextInternalID
+	flattened := flattenDocument(source)
+	doc := &StoredDoc{
+		InternalID: internalID,
+		ID:         id,
+		Version:    1,
+		Source:     source,
+		Fields:     flattened,
+		DocLens:    make(map[string]int),
+	}
+	idx.indexDocLocked(doc)
+	idx.docs[id] = doc
+	idx.idToDoc[internalID] = doc
+	return internalID
 }
 
 func (idx *Index) SampleDocs(limit int) []map[string]any {

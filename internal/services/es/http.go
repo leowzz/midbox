@@ -112,8 +112,12 @@ func (h *httpHandler) routeGlobal(w http.ResponseWriter, r *http.Request, parts 
 			return
 		}
 	case "_settings":
-		if r.Method == http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
 			h.handleGetSettings(w, "")
+			return
+		case http.MethodPut:
+			h.handlePutSettings(w, r, "")
 			return
 		}
 	case "_refresh":
@@ -123,8 +127,41 @@ func (h *httpHandler) routeGlobal(w http.ResponseWriter, r *http.Request, parts 
 		h.handleCount(w, r, "")
 		return
 	case "_search":
+		if len(parts) >= 2 && parts[1] == "scroll" {
+			switch r.Method {
+			case http.MethodPost, http.MethodGet:
+				if len(parts) == 2 {
+					h.handleScrollNext(w, r)
+					return
+				}
+			case http.MethodDelete:
+				scrollIDParam := ""
+				if len(parts) >= 3 {
+					scrollIDParam = strings.Join(parts[2:], "/")
+				}
+				h.handleClearScroll(w, r, scrollIDParam)
+				return
+			}
+			h.writeESError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
+		}
 		h.handleSearch(w, r, "")
 		return
+	case "_msearch":
+		if r.Method == http.MethodPost || r.Method == http.MethodGet {
+			h.handleMSearch(w, r, "")
+			return
+		}
+	case "_reindex":
+		if r.Method == http.MethodPost {
+			h.handleReindex(w, r)
+			return
+		}
+	case "_analyze":
+		if r.Method == http.MethodGet || r.Method == http.MethodPost {
+			h.handleAnalyze(w, r, "")
+			return
+		}
 	case "_bulk":
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			h.handleBulk(w, r, "")
@@ -170,8 +207,12 @@ func (h *httpHandler) routeIndex(w http.ResponseWriter, r *http.Request, parts [
 			h.writeESError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		}
 	case "_settings":
-		if r.Method == http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
 			h.handleGetSettings(w, index)
+			return
+		case http.MethodPut:
+			h.handlePutSettings(w, r, index)
 			return
 		}
 		h.writeESError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
@@ -187,6 +228,24 @@ func (h *httpHandler) routeIndex(w http.ResponseWriter, r *http.Request, parts [
 		h.handleCount(w, r, index)
 	case "_search":
 		h.handleSearch(w, r, index)
+	case "_msearch":
+		if r.Method == http.MethodPost || r.Method == http.MethodGet {
+			h.handleMSearch(w, r, index)
+			return
+		}
+		h.writeESError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+	case "_analyze":
+		if r.Method == http.MethodGet || r.Method == http.MethodPost {
+			h.handleAnalyze(w, r, index)
+			return
+		}
+		h.writeESError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+	case "_update_by_query":
+		if r.Method == http.MethodPost {
+			h.handleUpdateByQuery(w, r, index)
+			return
+		}
+		h.writeESError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	case "_delete_by_query":
 		if r.Method == http.MethodPost {
 			h.handleDeleteByQuery(w, r, index)
@@ -495,6 +554,21 @@ func (h *httpHandler) handleGetSettings(w http.ResponseWriter, pattern string) {
 		}
 	}
 	h.writeJSON(w, http.StatusOK, out)
+}
+
+func (h *httpHandler) handlePutSettings(w http.ResponseWriter, r *http.Request, pattern string) {
+	body, err := readOptionalJSONBody(r)
+	if err != nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
+		return
+	}
+	if err := h.engine.PutSettings(pattern, body); err != nil {
+		h.writeEngineError(w, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"acknowledged": true,
+	})
 }
 
 func (h *httpHandler) handleGetAliases(w http.ResponseWriter, pattern string) {
@@ -1065,12 +1139,353 @@ func (h *httpHandler) handleSearch(w http.ResponseWriter, r *http.Request, patte
 		}
 	}
 
+	if scrollParam := q.Get("scroll"); scrollParam != "" {
+		ttl, err := parseESDuration(scrollParam)
+		if err != nil {
+			h.writeEngineError(w, err)
+			return
+		}
+		resp, err := h.engine.SearchScrollInit(pattern, req, ttl)
+		if err != nil {
+			h.writeEngineError(w, err)
+			return
+		}
+		h.writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
 	resp, err := h.engine.Search(pattern, req)
 	if err != nil {
 		h.writeEngineError(w, err)
 		return
 	}
 	h.writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *httpHandler) handleMSearch(w http.ResponseWriter, r *http.Request, defaultIndex string) {
+	start := time.Now()
+	if r.Body == nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", "msearch request body is required")
+		return
+	}
+	scanner := bufio.NewScanner(io.LimitReader(r.Body, 32*1024*1024))
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+
+	responses := make([]map[string]any, 0)
+	for scanner.Scan() {
+		headerLine := bytes.TrimSpace(scanner.Bytes())
+		if len(headerLine) == 0 {
+			continue
+		}
+		header, err := decodeJSONObject(headerLine)
+		if err != nil {
+			h.writeESError(w, http.StatusBadRequest, "parsing_exception", "malformed msearch header line: "+err.Error())
+			return
+		}
+		if !scanner.Scan() {
+			if serr := scanner.Err(); serr != nil {
+				h.writeESError(w, http.StatusBadRequest, "parsing_exception", "failed to read msearch body: "+serr.Error())
+				return
+			}
+			h.writeESError(w, http.StatusBadRequest, "parsing_exception", "missing search body line after msearch header")
+			return
+		}
+		bodyLine := bytes.TrimSpace(scanner.Bytes())
+
+		targetIdx := defaultIndex
+		if idxVal, ok := header["index"]; ok && idxVal != nil {
+			switch v := idxVal.(type) {
+			case string:
+				if v != "" {
+					targetIdx = v
+				}
+			case []any:
+				if sl := toStringSlice(v); len(sl) > 0 {
+					targetIdx = strings.Join(sl, ",")
+				}
+			}
+		} else if idxsVal, ok := header["indices"]; ok && idxsVal != nil {
+			if sl := toStringSlice(idxsVal); len(sl) > 0 {
+				targetIdx = strings.Join(sl, ",")
+			}
+		}
+
+		var req SearchRequest
+		if len(bodyLine) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(bodyLine))
+			dec.UseNumber()
+			if err := dec.Decode(&req); err != nil {
+				responses = append(responses, map[string]any{
+					"error": map[string]any{
+						"root_cause": []map[string]any{{"type": "parsing_exception", "reason": err.Error()}},
+						"type":       "parsing_exception",
+						"reason":     err.Error(),
+					},
+					"status": http.StatusBadRequest,
+				})
+				continue
+			}
+		}
+
+		resp, serr := h.engine.Search(targetIdx, req)
+		if serr != nil {
+			st, et := classifyError(serr)
+			responses = append(responses, map[string]any{
+				"error": map[string]any{
+					"root_cause": []map[string]any{{"type": et, "reason": serr.Error()}},
+					"type":       et,
+					"reason":     serr.Error(),
+				},
+				"status": st,
+			})
+			continue
+		}
+		resp["status"] = http.StatusOK
+		responses = append(responses, resp)
+	}
+
+	if err := scanner.Err(); err != nil {
+		st := http.StatusBadRequest
+		if errors.Is(err, bufio.ErrTooLong) {
+			st = http.StatusRequestEntityTooLarge
+		}
+		h.writeESError(w, st, "parsing_exception", "failed to read msearch request: "+err.Error())
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"took":      time.Since(start).Milliseconds(),
+		"responses": responses,
+	})
+}
+
+func (h *httpHandler) handleScrollNext(w http.ResponseWriter, r *http.Request) {
+	body, err := readOptionalJSONBody(r)
+	if err != nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
+		return
+	}
+	scrollID, _ := body["scroll_id"].(string)
+	if scrollID == "" {
+		scrollID = r.URL.Query().Get("scroll_id")
+	}
+	scrollParam, _ := body["scroll"].(string)
+	if scrollParam == "" {
+		scrollParam = r.URL.Query().Get("scroll")
+	}
+	var ttl time.Duration
+	if scrollParam != "" {
+		var derr error
+		ttl, derr = parseESDuration(scrollParam)
+		if derr != nil {
+			h.writeEngineError(w, derr)
+			return
+		}
+	}
+	resp, err := h.engine.SearchScrollNext(scrollID, ttl)
+	if err != nil {
+		h.writeEngineError(w, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *httpHandler) handleClearScroll(w http.ResponseWriter, r *http.Request, pathID string) {
+	body, err := readOptionalJSONBody(r)
+	if err != nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
+		return
+	}
+	clearAll := false
+	var ids []string
+	if pathID != "" {
+		if pathID == "_all" {
+			clearAll = true
+		} else {
+			ids = append(ids, strings.Split(pathID, ",")...)
+		}
+	}
+	if rawIDs, exists := body["scroll_id"]; exists && rawIDs != nil {
+		switch v := rawIDs.(type) {
+		case string:
+			if v == "_all" {
+				clearAll = true
+			} else if v != "" {
+				ids = append(ids, strings.Split(v, ",")...)
+			}
+		case []any:
+			for _, s := range toStringSlice(v) {
+				if s == "_all" {
+					clearAll = true
+				} else if s != "" {
+					ids = append(ids, s)
+				}
+			}
+		}
+	}
+	if !clearAll && len(ids) == 0 {
+		h.writeESError(w, http.StatusBadRequest, "illegal_argument_exception", "missing [scroll_id] to clear")
+		return
+	}
+	freed := h.engine.ClearScroll(ids, clearAll)
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"succeeded": true,
+		"num_freed": freed,
+	})
+}
+
+func (h *httpHandler) handleUpdateByQuery(w http.ResponseWriter, r *http.Request, pattern string) {
+	start := time.Now()
+	body, err := readOptionalJSONBody(r)
+	if err != nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
+		return
+	}
+	if scriptVal, hasScript := body["script"]; hasScript && scriptVal != nil {
+		h.writeESError(w, http.StatusBadRequest, "illegal_argument_exception", "scripts are not supported in _update_by_query; pass a [doc] object for partial merge updates")
+		return
+	}
+	query, _ := body["query"].(map[string]any)
+	if len(query) == 0 {
+		if qParam := r.URL.Query().Get("q"); qParam != "" {
+			query = map[string]any{"query_string": map[string]any{"query": qParam}}
+		}
+	}
+	var partialDoc map[string]any
+	if rawDoc, hasDoc := body["doc"]; hasDoc && rawDoc != nil {
+		dm, ok := rawDoc.(map[string]any)
+		if !ok {
+			h.writeESError(w, http.StatusBadRequest, "parsing_exception", "[doc] in _update_by_query must be an object")
+			return
+		}
+		partialDoc = dm
+	}
+	maxDocs := 0
+	if md, ok := toFloat64(body["max_docs"]); ok && md > 0 {
+		maxDocs = int(md)
+	} else if sz, ok := toFloat64(body["size"]); ok && sz > 0 {
+		maxDocs = int(sz)
+	}
+
+	total, updated, err := h.engine.UpdateByQuery(pattern, query, partialDoc, maxDocs)
+	if err != nil {
+		h.writeEngineError(w, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"took":              time.Since(start).Milliseconds(),
+		"timed_out":         false,
+		"total":             total,
+		"updated":           updated,
+		"deleted":           0,
+		"batches":           1,
+		"version_conflicts": 0,
+		"noops":             0,
+		"failures":          []any{},
+	})
+}
+
+func (h *httpHandler) handleReindex(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	body, err := readOptionalJSONBody(r)
+	if err != nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
+		return
+	}
+	if scriptVal, hasScript := body["script"]; hasScript && scriptVal != nil {
+		h.writeESError(w, http.StatusBadRequest, "illegal_argument_exception", "scripts are not supported in _reindex")
+		return
+	}
+	source, ok := body["source"].(map[string]any)
+	if !ok {
+		h.writeESError(w, http.StatusBadRequest, "illegal_argument_exception", "reindex requires [source] object")
+		return
+	}
+	dest, ok := body["dest"].(map[string]any)
+	if !ok {
+		h.writeESError(w, http.StatusBadRequest, "illegal_argument_exception", "reindex requires [dest] object")
+		return
+	}
+
+	var srcPattern string
+	switch sv := source["index"].(type) {
+	case string:
+		srcPattern = sv
+	case []any:
+		srcPattern = strings.Join(toStringSlice(sv), ",")
+	}
+	srcQuery, _ := source["query"].(map[string]any)
+	srcFilter := source["_source"]
+
+	maxDocs := 0
+	if md, ok := toFloat64(body["max_docs"]); ok && md > 0 {
+		maxDocs = int(md)
+	} else if sz, ok := toFloat64(body["size"]); ok && sz > 0 {
+		maxDocs = int(sz)
+	} else if ssz, ok := toFloat64(source["size"]); ok && ssz > 0 {
+		maxDocs = int(ssz)
+	}
+
+	destIndex, _ := dest["index"].(string)
+	opType, _ := dest["op_type"].(string)
+	conflicts, _ := body["conflicts"].(string)
+
+	res, err := h.engine.Reindex(srcPattern, srcQuery, srcFilter, destIndex, opType, maxDocs, conflicts)
+	if err != nil {
+		h.writeEngineError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if res.Aborted {
+		status = http.StatusConflict
+	}
+	h.writeJSON(w, status, map[string]any{
+		"took":              time.Since(start).Milliseconds(),
+		"timed_out":         false,
+		"total":             res.Total,
+		"updated":           res.Updated,
+		"created":           res.Created,
+		"deleted":           0,
+		"batches":           1,
+		"version_conflicts": res.VersionConflicts,
+		"noops":             0,
+		"failures":          res.Failures,
+	})
+}
+
+func (h *httpHandler) handleAnalyze(w http.ResponseWriter, r *http.Request, pattern string) {
+	body, err := readOptionalJSONBody(r)
+	if err != nil {
+		h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
+		return
+	}
+	var texts []string
+	if rawText, exists := body["text"]; exists && rawText != nil {
+		switch tv := rawText.(type) {
+		case string:
+			texts = []string{tv}
+		case []any:
+			texts = toStringSlice(tv)
+		default:
+			texts = []string{scalarToString(tv)}
+		}
+	} else if qText := r.URL.Query().Get("text"); qText != "" {
+		texts = []string{qText}
+	}
+
+	analyzerName, _ := body["analyzer"].(string)
+	if analyzerName == "" {
+		analyzerName = r.URL.Query().Get("analyzer")
+	}
+
+	tokens, err := h.engine.Analyze(pattern, texts, analyzerName)
+	if err != nil {
+		h.writeEngineError(w, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"tokens": tokens,
+	})
 }
 
 func (h *httpHandler) handleDeleteByQuery(w http.ResponseWriter, r *http.Request, pattern string) {
@@ -1151,6 +1566,8 @@ func classifyError(err error) (int, string) {
 		return http.StatusConflict, "version_conflict_engine_exception"
 	case errors.Is(err, ErrDocNotFound):
 		return http.StatusNotFound, "document_missing_exception"
+	case errors.Is(err, ErrScrollNotFound):
+		return http.StatusNotFound, "search_context_missing_exception"
 	default:
 		msg := err.Error()
 		if strings.HasPrefix(msg, "invalid_index_name_exception") {

@@ -14,7 +14,7 @@ import (
 
 // walRecord is a single append-only mutation record stored in wal.jsonl.
 type walRecord struct {
-	Op       string              `json:"op"` // create_index | delete_index | put_mapping | index_doc | delete_doc | set_aliases
+	Op       string              `json:"op"` // create_index | delete_index | put_mapping | put_settings | index_doc | delete_doc | set_aliases
 	Index    string              `json:"index,omitempty"`
 	UUID     string              `json:"uuid,omitempty"`
 	DocID    string              `json:"doc_id,omitempty"`

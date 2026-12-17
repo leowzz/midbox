@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -22,6 +23,7 @@ type SearchRequest struct {
 	From           int            `json:"from,omitempty"`
 	Size           *int           `json:"size,omitempty"`
 	Sort           any            `json:"sort,omitempty"`
+	SearchAfter    []any          `json:"search_after,omitempty"`
 	Source         any            `json:"_source,omitempty"`
 	Highlight      map[string]any `json:"highlight,omitempty"`
 	Aggs           map[string]any `json:"aggs,omitempty"`
@@ -37,8 +39,26 @@ type matchedDoc struct {
 
 type scoredSet map[uint32]float64
 
+type searchExecutionResult struct {
+	response  map[string]any
+	allHits   []map[string]any
+	batchSize int
+	totalHits int
+	relation  string
+	maxScore  any
+	shards    int
+}
+
 // ExecuteSearch executes a search request across one or more indices.
 func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[string]any, error) {
+	res, err := executeSearchCore(indices, req, defaultSize, false)
+	if err != nil {
+		return nil, err
+	}
+	return res.response, nil
+}
+
+func executeSearchCore(indices []*Index, req SearchRequest, defaultSize int, materializeAll bool) (*searchExecutionResult, error) {
 	start := time.Now()
 
 	size := defaultSize
@@ -56,14 +76,44 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 		from = 0
 	}
 
+	// Validate search_after constraints upfront.
+	var sortSpecs []sortSpec
+	if req.Sort != nil {
+		sortSpecs = parseSortSpecs(req.Sort)
+	}
+	if len(req.SearchAfter) > 0 {
+		if req.From > 0 {
+			return nil, fmt.Errorf("illegal_argument_exception: [from] parameter cannot be used in conjunction with [search_after]")
+		}
+		if req.Sort == nil || len(sortSpecs) == 0 {
+			return nil, fmt.Errorf("illegal_argument_exception: [search_after] requires [sort] to be specified")
+		}
+		if len(req.SearchAfter) != len(sortSpecs) {
+			return nil, fmt.Errorf("illegal_argument_exception: [search_after] has %d values but [sort] has %d fields", len(req.SearchAfter), len(sortSpecs))
+		}
+	}
+
+	// Validate aggregation definitions upfront (catches unknown aggs even when totalHits == 0).
+	aggSpecs := req.Aggs
+	if len(aggSpecs) == 0 {
+		aggSpecs = req.Aggregations
+	}
+	if len(aggSpecs) > 0 {
+		if err := validateAggSpecs(aggSpecs); err != nil {
+			return nil, err
+		}
+	}
+
 	query := req.Query
 	if len(query) == 0 {
 		query = map[string]any{"match_all": map[string]any{}}
 	}
 
+	idxMap := make(map[string]*Index, len(indices))
 	var allMatches []matchedDoc
 	isSimpleMatchAll := isPlainMatchAll(query)
 	for _, idx := range indices {
+		idxMap[idx.name] = idx
 		idx.mu.RLock()
 		if isSimpleMatchAll {
 			if allMatches == nil {
@@ -115,27 +165,14 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 		}
 	}
 
-	// Execute aggregations over all matched documents before pagination.
-	aggSpecs := req.Aggs
-	if len(aggSpecs) == 0 {
-		aggSpecs = req.Aggregations
-	}
+	// Execute aggregations over all matched documents before pagination/search_after.
 	var aggResults map[string]any
 	if len(aggSpecs) > 0 {
-		aggResults = executeAggs(allMatches, aggSpecs)
-	}
-
-	// Sort and slice only when hits are requested.
-	var sortSpecs []sortSpec
-	var page []matchedDoc
-	if size > 0 && from < len(allMatches) {
-		sortSpecs = parseSortSpecs(req.Sort)
-		sortMatches(allMatches, sortSpecs)
-		end := from + size
-		if end > len(allMatches) {
-			end = len(allMatches)
+		var err error
+		aggResults, err = executeAggs(allMatches, aggSpecs, idxMap)
+		if err != nil {
+			return nil, err
 		}
-		page = allMatches[from:end]
 	}
 
 	// Prepare highlight terms if requested.
@@ -144,9 +181,8 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 		hlSpec = parseHighlightConfig(req.Highlight, query)
 	}
 
-	// Build hits array.
-	hitsList := make([]map[string]any, 0, len(page))
-	for _, m := range page {
+	emitSort := req.Sort != nil
+	buildHit := func(m matchedDoc) map[string]any {
 		hit := map[string]any{
 			"_index": m.indexName,
 			"_id":    m.doc.ID,
@@ -160,14 +196,68 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 				hit["highlight"] = hl
 			}
 		}
-		if len(sortSpecs) > 0 && !(len(sortSpecs) == 1 && sortSpecs[0].field == "_score") {
+		if emitSort && len(sortSpecs) > 0 {
 			sortVals := make([]any, len(sortSpecs))
 			for i, sp := range sortSpecs {
 				sortVals[i] = extractSortDisplayValue(m, sp)
 			}
 			hit["sort"] = sortVals
 		}
-		hitsList = append(hitsList, hit)
+		return hit
+	}
+
+	// Sort and slice when hits are requested or when materializing all hits for scroll.
+	var hitsList []map[string]any
+	var allHits []map[string]any
+	if (size > 0 || materializeAll) && len(allMatches) > 0 {
+		if len(sortSpecs) == 0 {
+			sortSpecs = parseSortSpecs(req.Sort)
+		}
+		sortMatches(allMatches, sortSpecs)
+
+		candidates := allMatches
+		if len(req.SearchAfter) > 0 {
+			after := make([]matchedDoc, 0, len(candidates))
+			for _, m := range candidates {
+				if compareMatchToSearchAfter(m, sortSpecs, req.SearchAfter) > 0 {
+					after = append(after, m)
+				}
+			}
+			candidates = after
+		}
+
+		if materializeAll {
+			if from < len(candidates) {
+				rem := candidates[from:]
+				allHits = make([]map[string]any, len(rem))
+				for i, m := range rem {
+					allHits[i] = buildHit(m)
+				}
+			} else {
+				allHits = []map[string]any{}
+			}
+			end := size
+			if end > len(allHits) {
+				end = len(allHits)
+			}
+			hitsList = allHits[:end]
+		} else if size > 0 && from < len(candidates) {
+			end := from + size
+			if end > len(candidates) {
+				end = len(candidates)
+			}
+			page := candidates[from:end]
+			hitsList = make([]map[string]any, len(page))
+			for i, m := range page {
+				hitsList[i] = buildHit(m)
+			}
+		}
+	}
+	if hitsList == nil {
+		hitsList = []map[string]any{}
+	}
+	if materializeAll && allHits == nil {
+		allHits = []map[string]any{}
 	}
 
 	relation := "eq"
@@ -180,12 +270,13 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 		relation = "gte"
 	}
 
+	shards := max(1, len(indices))
 	resp := map[string]any{
 		"took":      time.Since(start).Milliseconds(),
 		"timed_out": false,
 		"_shards": map[string]any{
-			"total":      max(1, len(indices)),
-			"successful": max(1, len(indices)),
+			"total":      shards,
+			"successful": shards,
 			"skipped":    0,
 			"failed":     0,
 		},
@@ -201,7 +292,15 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 	if len(aggResults) > 0 {
 		resp["aggregations"] = aggResults
 	}
-	return resp, nil
+	return &searchExecutionResult{
+		response:  resp,
+		allHits:   allHits,
+		batchSize: size,
+		totalHits: reportedTotal,
+		relation:  relation,
+		maxScore:  maxScore,
+		shards:    shards,
+	}, nil
 }
 
 func isPlainMatchAll(q map[string]any) bool {
@@ -284,6 +383,15 @@ func evalQueryLocked(idx *Index, q map[string]any) (scoredSet, error) {
 
 		case "query_string":
 			return evalQueryStringLocked(idx, rawBody)
+
+		case "simple_query_string":
+			return evalSimpleQueryStringLocked(idx, rawBody)
+
+		case "fuzzy":
+			return evalFuzzyLocked(idx, rawBody)
+
+		case "nested":
+			return evalNestedLocked(idx, rawBody)
 
 		case "bool":
 			return evalBoolLocked(idx, rawBody)
@@ -1862,6 +1970,712 @@ func tokenizeQueryString(input string) []string {
 	return tokens
 }
 
+// --- Top-level Fuzzy Query ---
+
+func evalFuzzyLocked(idx *Index, rawBody any) (scoredSet, error) {
+	body, ok := rawBody.(map[string]any)
+	if !ok || len(body) == 0 {
+		return nil, fmt.Errorf("parsing_exception: fuzzy query requires a field object")
+	}
+	for field, val := range body {
+		var target string
+		var fuzz any = "AUTO"
+		boost := 1.0
+		prefixLen := 0
+		maxExpansions := 50
+		transpositions := true
+
+		switch v := val.(type) {
+		case map[string]any:
+			rawVal, hasVal := v["value"]
+			if !hasVal {
+				return nil, fmt.Errorf("parsing_exception: fuzzy query for [%s] requires [value]", field)
+			}
+			target = scalarToString(rawVal)
+			if f, exists := v["fuzziness"]; exists && f != nil {
+				fuzz = f
+			}
+			if b, ok2 := toFloat64(v["boost"]); ok2 {
+				boost = b
+			}
+			if pl, ok2 := toFloat64(v["prefix_length"]); ok2 && pl > 0 {
+				prefixLen = int(pl)
+			}
+			if me, ok2 := toFloat64(v["max_expansions"]); ok2 && me > 0 {
+				maxExpansions = int(me)
+			}
+			if tr, ok2 := v["transpositions"].(bool); ok2 {
+				transpositions = tr
+			}
+		default:
+			target = scalarToString(v)
+		}
+
+		out := make(scoredSet)
+		if target == "" {
+			return out, nil
+		}
+
+		maxDist := resolveFuzziness(fuzz, target)
+		targetRunes := []rune(target)
+		lowerTarget := strings.ToLower(target)
+		lowerRunes := []rune(lowerTarget)
+
+		matchesPrefix := func(candRunes, tgtRunes []rune) bool {
+			if prefixLen <= 0 {
+				return true
+			}
+			if len(candRunes) < prefixLen || len(tgtRunes) < prefixLen {
+				return false
+			}
+			for i := 0; i < prefixLen; i++ {
+				if candRunes[i] != tgtRunes[i] {
+					return false
+				}
+			}
+			return true
+		}
+
+		// 1. Check keyword index if present for this field.
+		if fm := idx.keywordIndex[field]; fm != nil {
+			expansions := 0
+			for k, set := range fm {
+				if !matchesPrefix([]rune(k), targetRunes) {
+					continue
+				}
+				dist := editDistanceOpt(target, k, maxDist, transpositions)
+				if dist <= maxDist {
+					sc := boost / float64(dist+1)
+					for docID := range set {
+						if sc > out[docID] {
+							out[docID] = sc
+						}
+					}
+					expansions++
+					if expansions >= maxExpansions {
+						break
+					}
+				}
+			}
+		}
+
+		// 2. Check inverted index terms (lowercased).
+		if tm := idx.inverted[field]; tm != nil {
+			expansions := 0
+			if pl := tm[lowerTarget]; pl != nil {
+				bp := newBM25Params(idx, field, len(pl.Postings), boost)
+				for docID, p := range pl.Postings {
+					sc := bp.score(idx, field, docID, p.Freq)
+					if sc > out[docID] {
+						out[docID] = sc
+					}
+				}
+				expansions++
+			}
+			if maxDist > 0 && expansions < maxExpansions {
+				for candTerm, pl := range tm {
+					if candTerm == lowerTarget {
+						continue
+					}
+					if !matchesPrefix([]rune(candTerm), lowerRunes) {
+						continue
+					}
+					dist := editDistanceOpt(lowerTarget, candTerm, maxDist, transpositions)
+					if dist <= maxDist {
+						bp := newBM25Params(idx, field, len(pl.Postings), boost/float64(dist+1))
+						for docID, p := range pl.Postings {
+							sc := bp.score(idx, field, docID, p.Freq)
+							if sc > out[docID] {
+								out[docID] = sc
+							}
+						}
+						expansions++
+						if expansions >= maxExpansions {
+							break
+						}
+					}
+				}
+			}
+		}
+		return out, nil
+	}
+	return make(scoredSet), nil
+}
+
+// --- simple_query_string ---
+
+type sqsTokenKind uint8
+
+const (
+	sqsTokTerm sqsTokenKind = iota
+	sqsTokPhrase
+	sqsTokPrefix
+	sqsTokOr
+	sqsTokAnd
+	sqsTokLParen
+	sqsTokRParen
+)
+
+type sqsToken struct {
+	kind      sqsTokenKind
+	text      string
+	unaryPlus bool
+	unaryNot  bool
+}
+
+func tokenizeSimpleQueryString(input string) []sqsToken {
+	var tokens []sqsToken
+	i := 0
+	n := len(input)
+
+	peekIsOpBreak := func(pos int) bool {
+		if pos >= n {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(input[pos:])
+		return unicode.IsSpace(r) || r == '|' || r == ')'
+	}
+
+	for i < n {
+		// Skip whitespace (decoding full UTF-8 runes so CJK continuation bytes like 0xA0/0x85 are never corrupted).
+		for i < n {
+			r, sz := utf8.DecodeRuneInString(input[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += sz
+		}
+		if i >= n {
+			break
+		}
+
+		ch := input[i]
+		if ch == '|' {
+			tokens = append(tokens, sqsToken{kind: sqsTokOr})
+			i++
+			continue
+		}
+		if ch == ')' {
+			tokens = append(tokens, sqsToken{kind: sqsTokRParen})
+			i++
+			continue
+		}
+		if ch == '(' {
+			tokens = append(tokens, sqsToken{kind: sqsTokLParen})
+			i++
+			continue
+		}
+
+		// Check standalone binary '+' vs unary prefix '+' / '-'
+		unaryPlus := false
+		unaryNot := false
+		if ch == '+' {
+			if peekIsOpBreak(i + 1) {
+				tokens = append(tokens, sqsToken{kind: sqsTokAnd})
+				i++
+				continue
+			}
+			unaryPlus = true
+			i++
+		} else if ch == '-' {
+			if peekIsOpBreak(i + 1) {
+				// Standalone '-' is ignored in simple_query_string.
+				i++
+				continue
+			}
+			unaryNot = true
+			i++
+		}
+
+		if i >= n {
+			break
+		}
+
+		// Group with optional prefix modifier: +( ... ) or -( ... )
+		if input[i] == '(' {
+			tokens = append(tokens, sqsToken{kind: sqsTokLParen, unaryPlus: unaryPlus, unaryNot: unaryNot})
+			i++
+			continue
+		}
+
+		// Quoted phrase: "..."
+		if input[i] == '"' {
+			i++
+			start := i
+			for i < n && input[i] != '"' {
+				i++
+			}
+			phrase := input[start:i]
+			if i < n && input[i] == '"' {
+				i++
+			}
+			if strings.TrimSpace(phrase) != "" {
+				tokens = append(tokens, sqsToken{
+					kind:      sqsTokPhrase,
+					text:      phrase,
+					unaryPlus: unaryPlus,
+					unaryNot:  unaryNot,
+				})
+			}
+			continue
+		}
+
+		// Word or prefix* (decoding full UTF-8 runes).
+		start := i
+		for i < n {
+			r, sz := utf8.DecodeRuneInString(input[i:])
+			if unicode.IsSpace(r) || r == '|' || r == '(' || r == ')' || r == '"' {
+				break
+			}
+			i += sz
+		}
+		word := input[start:i]
+		if word == "" {
+			continue
+		}
+		if strings.HasSuffix(word, "*") && len(word) > 1 {
+			pfx := strings.TrimRight(word, "*")
+			if pfx != "" {
+				tokens = append(tokens, sqsToken{
+					kind:      sqsTokPrefix,
+					text:      pfx,
+					unaryPlus: unaryPlus,
+					unaryNot:  unaryNot,
+				})
+				continue
+			}
+		}
+		tokens = append(tokens, sqsToken{
+			kind:      sqsTokTerm,
+			text:      word,
+			unaryPlus: unaryPlus,
+			unaryNot:  unaryNot,
+		})
+	}
+	return tokens
+}
+
+func resolveAllSearchableFieldsLocked(idx *Index, rawFields []string) []fieldBoost {
+	if len(rawFields) > 0 {
+		return resolveFieldPatterns(idx, rawFields)
+	}
+	seen := make(map[string]struct{}, len(idx.inverted)+len(idx.keywordIndex))
+	var out []fieldBoost
+	for f := range idx.inverted {
+		seen[f] = struct{}{}
+		out = append(out, fieldBoost{field: f, boost: 1.0})
+	}
+	for f := range idx.keywordIndex {
+		if _, ok := seen[f]; !ok {
+			seen[f] = struct{}{}
+			out = append(out, fieldBoost{field: f, boost: 1.0})
+		}
+	}
+	return out
+}
+
+func parseSimpleQueryStringToDSL(input string, rawFields []string, prefixFields []fieldBoost, defaultOp string) map[string]any {
+	tokens := tokenizeSimpleQueryString(input)
+	if len(tokens) == 0 {
+		return map[string]any{"match_all": map[string]any{}}
+	}
+
+	buildAtom := func(tok sqsToken) map[string]any {
+		switch tok.kind {
+		case sqsTokPhrase:
+			mm := map[string]any{"query": tok.text, "type": "phrase"}
+			if len(rawFields) > 0 {
+				fs := make([]any, len(rawFields))
+				for i, f := range rawFields {
+					fs[i] = f
+				}
+				mm["fields"] = fs
+			}
+			return map[string]any{"multi_match": mm}
+
+		case sqsTokPrefix:
+			if len(prefixFields) == 0 {
+				return map[string]any{"match_none": map[string]any{}}
+			}
+			if len(prefixFields) == 1 {
+				fb := prefixFields[0]
+				return map[string]any{
+					"prefix": map[string]any{
+						fb.field: map[string]any{"value": tok.text, "case_insensitive": true, "boost": fb.boost},
+					},
+				}
+			}
+			shoulds := make([]any, 0, len(prefixFields))
+			for _, fb := range prefixFields {
+				shoulds = append(shoulds, map[string]any{
+					"prefix": map[string]any{
+						fb.field: map[string]any{"value": tok.text, "case_insensitive": true, "boost": fb.boost},
+					},
+				})
+			}
+			return map[string]any{"bool": map[string]any{"should": shoulds}}
+
+		default:
+			if tok.text == "*" {
+				return map[string]any{"match_all": map[string]any{}}
+			}
+			mm := map[string]any{"query": tok.text}
+			if len(rawFields) > 0 {
+				fs := make([]any, len(rawFields))
+				for i, f := range rawFields {
+					fs[i] = f
+				}
+				mm["fields"] = fs
+			}
+			return map[string]any{"multi_match": mm}
+		}
+	}
+
+	type sqsItem struct {
+		clause    map[string]any
+		unaryPlus bool
+		unaryNot  bool
+		andBefore bool // preceded by standalone binary '+'
+	}
+
+	buildAndBranch := func(items []sqsItem) map[string]any {
+		if len(items) == 0 {
+			return nil
+		}
+
+		// Group consecutive binary-'+' linked positive items into AND conjunctions so
+		// `a + b c` (default OR) becomes `(a AND b) OR c`, and `a + b` becomes `a AND b`.
+		var must []any
+		var should []any
+		var mustNot []any
+
+		for i := 0; i < len(items); {
+			it := items[i]
+			if it.unaryNot {
+				mustNot = append(mustNot, it.clause)
+				i++
+				continue
+			}
+
+			// Collect any binary-'+' chain starting at i (e.g. a + b + c).
+			if i+1 < len(items) && items[i+1].andBefore && !items[i+1].unaryNot {
+				conj := []any{it.clause}
+				hasUnaryPlus := it.unaryPlus
+				j := i + 1
+				for j < len(items) && items[j].andBefore && !items[j].unaryNot {
+					conj = append(conj, items[j].clause)
+					if items[j].unaryPlus {
+						hasUnaryPlus = true
+					}
+					j++
+				}
+				conjClause := map[string]any{"bool": map[string]any{"must": conj}}
+				if hasUnaryPlus || defaultOp == "AND" {
+					must = append(must, conjClause)
+				} else {
+					should = append(should, conjClause)
+				}
+				i = j
+				continue
+			}
+
+			if it.unaryPlus || defaultOp == "AND" {
+				must = append(must, it.clause)
+			} else {
+				should = append(should, it.clause)
+			}
+			i++
+		}
+
+		if len(must) == 0 && len(should) == 0 && len(mustNot) == 0 {
+			return nil
+		}
+		if len(must) == 1 && len(should) == 0 && len(mustNot) == 0 {
+			return must[0].(map[string]any)
+		}
+		if len(should) == 1 && len(must) == 0 && len(mustNot) == 0 {
+			return should[0].(map[string]any)
+		}
+		boolMap := make(map[string]any)
+		if len(must) > 0 {
+			boolMap["must"] = must
+		}
+		if len(should) > 0 {
+			boolMap["should"] = should
+		}
+		if len(mustNot) > 0 {
+			boolMap["must_not"] = mustNot
+		}
+		return map[string]any{"bool": boolMap}
+	}
+
+	pos := 0
+	var parseGroup func(stopAtRParen bool) map[string]any
+	parseGroup = func(stopAtRParen bool) map[string]any {
+		// Split on lowest-precedence '|' (OR) into AND-branches.
+		var branches [][]sqsItem
+		var curBranch []sqsItem
+		pendingAnd := false
+
+		for pos < len(tokens) {
+			tok := tokens[pos]
+			if tok.kind == sqsTokRParen {
+				pos++
+				if stopAtRParen {
+					break
+				}
+				continue
+			}
+			if tok.kind == sqsTokOr {
+				pos++
+				if len(curBranch) > 0 {
+					branches = append(branches, curBranch)
+					curBranch = nil
+				}
+				pendingAnd = false
+				continue
+			}
+			if tok.kind == sqsTokAnd {
+				pos++
+				if len(curBranch) > 0 {
+					pendingAnd = true
+				}
+				continue
+			}
+
+			var clause map[string]any
+			unaryPlus := tok.unaryPlus
+			unaryNot := tok.unaryNot
+			if tok.kind == sqsTokLParen {
+				pos++
+				clause = parseGroup(true)
+			} else {
+				pos++
+				clause = buildAtom(tok)
+			}
+			if clause == nil {
+				pendingAnd = false
+				continue
+			}
+			curBranch = append(curBranch, sqsItem{
+				clause:    clause,
+				unaryPlus: unaryPlus,
+				unaryNot:  unaryNot,
+				andBefore: pendingAnd,
+			})
+			pendingAnd = false
+		}
+		if len(curBranch) > 0 {
+			branches = append(branches, curBranch)
+		}
+
+		branchClauses := make([]any, 0, len(branches))
+		for _, br := range branches {
+			if cl := buildAndBranch(br); cl != nil {
+				branchClauses = append(branchClauses, cl)
+			}
+		}
+		if len(branchClauses) == 0 {
+			return nil
+		}
+		if len(branchClauses) == 1 {
+			return branchClauses[0].(map[string]any)
+		}
+		return map[string]any{"bool": map[string]any{"should": branchClauses}}
+	}
+
+	res := parseGroup(false)
+	if res == nil {
+		return map[string]any{"match_all": map[string]any{}}
+	}
+	return res
+}
+
+func evalSimpleQueryStringLocked(idx *Index, rawBody any) (scoredSet, error) {
+	body, ok := rawBody.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("parsing_exception: simple_query_string must be an object")
+	}
+	qStr, _ := body["query"].(string)
+	qStr = strings.TrimSpace(qStr)
+	if qStr == "" {
+		return make(scoredSet), nil
+	}
+	if qStr == "*" {
+		return evalMatchAllLocked(idx, 1.0), nil
+	}
+
+	rawFields := toStringSlice(body["fields"])
+	defaultOp := "OR"
+	if op, ok := body["default_operator"].(string); ok && strings.EqualFold(op, "AND") {
+		defaultOp = "AND"
+	}
+	boost := 1.0
+	if b, ok := toFloat64(body["boost"]); ok {
+		boost = b
+	}
+
+	prefixFields := resolveAllSearchableFieldsLocked(idx, rawFields)
+	built := parseSimpleQueryStringToDSL(qStr, rawFields, prefixFields, defaultOp)
+	res, err := evalQueryLocked(idx, built)
+	if err != nil {
+		return nil, err
+	}
+	if boost != 1.0 {
+		for docID, sc := range res {
+			res[docID] = sc * boost
+		}
+	}
+	return res, nil
+}
+
+// --- Lightweight Nested Query ---
+
+func extractNestedObjects(src map[string]any, pathParts []string) []map[string]any {
+	if len(pathParts) == 0 || src == nil {
+		return nil
+	}
+	var cur []any = []any{src}
+	for _, seg := range pathParts {
+		var next []any
+		for _, item := range cur {
+			switch v := item.(type) {
+			case map[string]any:
+				if child, exists := v[seg]; exists && child != nil {
+					if arr, isArr := child.([]any); isArr {
+						next = append(next, arr...)
+					} else {
+						next = append(next, child)
+					}
+				}
+			case []any:
+				for _, elem := range v {
+					if m, ok := elem.(map[string]any); ok {
+						if child, exists := m[seg]; exists && child != nil {
+							if arr, isArr := child.([]any); isArr {
+								next = append(next, arr...)
+							} else {
+								next = append(next, child)
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(next) == 0 {
+			return nil
+		}
+		cur = next
+	}
+	var out []map[string]any
+	for _, item := range cur {
+		if m, ok := item.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func wrapAtPath(pathParts []string, elem map[string]any) map[string]any {
+	cur := elem
+	for i := len(pathParts) - 1; i >= 0; i-- {
+		cur = map[string]any{pathParts[i]: cur}
+	}
+	return cur
+}
+
+func evalNestedLocked(idx *Index, rawBody any) (scoredSet, error) {
+	body, ok := rawBody.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("parsing_exception: nested query must be an object")
+	}
+	path, _ := body["path"].(string)
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("parsing_exception: nested query requires [path]")
+	}
+	innerQuery, ok := body["query"].(map[string]any)
+	if !ok || len(innerQuery) == 0 {
+		return nil, fmt.Errorf("parsing_exception: nested query requires [query]")
+	}
+	scoreMode, _ := body["score_mode"].(string)
+	if scoreMode == "" {
+		scoreMode = "avg"
+	}
+	boost := 1.0
+	if b, ok2 := toFloat64(body["boost"]); ok2 {
+		boost = b
+	}
+
+	pathParts := strings.Split(path, ".")
+
+	// Build an ephemeral index sharing the parent mapping (read-only; never mutated under RLock).
+	nestedIdx := newIndex("_nested", "nested", time.Time{}, nil, idx.mapping)
+	childToParent := make(map[uint32]uint32)
+
+	seq := 0
+	for parentID, doc := range idx.idToDoc {
+		objs := extractNestedObjects(doc.Source, pathParts)
+		for _, elem := range objs {
+			seq++
+			wrapped := wrapAtPath(pathParts, elem)
+			childID := nestedIdx.indexDocNoInferLocked(strconv.Itoa(seq), wrapped)
+			childToParent[childID] = parentID
+		}
+	}
+
+	// Still evaluate innerQuery even if nestedIdx has 0 docs so invalid inner queries error cleanly.
+	subScores, err := evalQueryLocked(nestedIdx, innerQuery)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(scoredSet)
+	if len(subScores) == 0 {
+		return out, nil
+	}
+
+	switch strings.ToLower(scoreMode) {
+	case "none":
+		for childID := range subScores {
+			parentID := childToParent[childID]
+			out[parentID] = 0
+		}
+	case "sum":
+		for childID, sc := range subScores {
+			parentID := childToParent[childID]
+			out[parentID] += sc * boost
+		}
+	case "max":
+		for childID, sc := range subScores {
+			parentID := childToParent[childID]
+			val := sc * boost
+			if prev, exists := out[parentID]; !exists || val > prev {
+				out[parentID] = val
+			}
+		}
+	case "min":
+		for childID, sc := range subScores {
+			parentID := childToParent[childID]
+			val := sc * boost
+			if prev, exists := out[parentID]; !exists || val < prev {
+				out[parentID] = val
+			}
+		}
+	default: // "avg"
+		counts := make(map[uint32]int)
+		for childID, sc := range subScores {
+			parentID := childToParent[childID]
+			out[parentID] += sc
+			counts[parentID]++
+		}
+		for parentID, sum := range out {
+			out[parentID] = (sum / float64(counts[parentID])) * boost
+		}
+	}
+	return out, nil
+}
+
 // --- Sorting ---
 
 type sortSpec struct {
@@ -1928,14 +2742,16 @@ func sortMatches(matches []matchedDoc, specs []sortSpec) {
 func compareMatchField(a, b matchedDoc, sp sortSpec) int {
 	switch sp.field {
 	case "_score":
-		if a.score != b.score {
+		sa := roundScore(a.score)
+		sb := roundScore(b.score)
+		if sa != sb {
 			if sp.desc {
-				if a.score > b.score {
+				if sa > sb {
 					return -1
 				}
 				return 1
 			}
-			if a.score < b.score {
+			if sa < sb {
 				return -1
 			}
 			return 1
@@ -2018,6 +2834,76 @@ func extractSortDisplayValue(m matchedDoc, sp sortSpec) any {
 		return v
 	}
 	return nil
+}
+
+// compareMatchToSearchAfter returns > 0 if m comes strictly after the given search_after sort values,
+// 0 if equal, and < 0 if before, according to specs.
+func compareMatchToSearchAfter(m matchedDoc, specs []sortSpec, after []any) int {
+	for i, sp := range specs {
+		target := after[i]
+		var cmp int
+		switch sp.field {
+		case "_score":
+			mv := roundScore(m.score)
+			if tv, ok := toFloat64(target); ok {
+				if mv < tv {
+					cmp = -1
+				} else if mv > tv {
+					cmp = 1
+				}
+			} else {
+				cmp = compareScalars(mv, target)
+			}
+			if sp.desc {
+				cmp = -cmp
+			}
+		case "_id":
+			cmp = strings.Compare(m.doc.ID, scalarToString(target))
+			if sp.desc {
+				cmp = -cmp
+			}
+		case "_doc":
+			mv := float64(m.doc.InternalID)
+			if tv, ok := toFloat64(target); ok {
+				if mv < tv {
+					cmp = -1
+				} else if mv > tv {
+					cmp = 1
+				}
+			} else {
+				cmp = compareScalars(mv, target)
+			}
+			if sp.desc {
+				cmp = -cmp
+			}
+		default:
+			mv, hasVal := firstFieldValue(m.doc, sp.baseField)
+			if !hasVal && target == nil {
+				cmp = 0
+			} else if !hasVal {
+				if sp.missing == "_first" {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
+			} else if target == nil {
+				if sp.missing == "_first" {
+					cmp = 1
+				} else {
+					cmp = -1
+				}
+			} else {
+				cmp = compareScalars(mv, target)
+				if sp.desc {
+					cmp = -cmp
+				}
+			}
+		}
+		if cmp != 0 {
+			return cmp
+		}
+	}
+	return 0
 }
 
 func compareScalars(a, b any) int {
@@ -2233,7 +3119,7 @@ func collectQueryTerms(q map[string]any, byField map[string]map[string]struct{},
 					}
 				}
 			}
-		case "term":
+		case "term", "fuzzy":
 			if obj, ok := raw.(map[string]any); ok {
 				for f, v := range obj {
 					if m, ok2 := v.(map[string]any); ok2 {
@@ -2255,6 +3141,34 @@ func collectQueryTerms(q map[string]any, byField map[string]map[string]struct{},
 				}
 				dsl := parseQueryStringToDSL(qs, fields, "OR")
 				collectQueryTerms(dsl, byField, wild)
+			}
+		case "simple_query_string":
+			if obj, ok := raw.(map[string]any); ok {
+				qs, _ := obj["query"].(string)
+				fields := toStringSlice(obj["fields"])
+				toks := tokenizeSimpleQueryString(qs)
+				for _, tok := range toks {
+					if tok.unaryNot || tok.text == "" {
+						continue
+					}
+					if len(fields) == 0 {
+						addTerms("*", tok.text)
+					} else {
+						for _, spec := range fields {
+							f := spec
+							if caret := strings.IndexByte(f, '^'); caret >= 0 {
+								f = f[:caret]
+							}
+							addTerms(f, tok.text)
+						}
+					}
+				}
+			}
+		case "nested":
+			if obj, ok := raw.(map[string]any); ok {
+				if inner, ok2 := obj["query"].(map[string]any); ok2 {
+					collectQueryTerms(inner, byField, wild)
+				}
 			}
 		case "bool":
 			if obj, ok := raw.(map[string]any); ok {
@@ -2374,50 +3288,136 @@ func buildHighlight(doc *StoredDoc, cfg *highlightConfig) map[string][]string {
 
 // --- Aggregations ---
 
-func executeAggs(docs []matchedDoc, specs map[string]any) map[string]any {
+var knownAggTypes = map[string]struct{}{
+	"terms":          {},
+	"avg":            {},
+	"sum":            {},
+	"min":            {},
+	"max":            {},
+	"stats":          {},
+	"extended_stats": {},
+	"percentiles":    {},
+	"cardinality":    {},
+	"histogram":      {},
+	"date_histogram": {},
+	"range":          {},
+	"date_range":     {},
+	"top_hits":       {},
+	"filter":         {},
+	"filters":        {},
+}
+
+func validateAggSpecs(specs map[string]any) error {
+	for name, rawSpec := range specs {
+		spec, ok := rawSpec.(map[string]any)
+		if !ok {
+			return fmt.Errorf("parsing_exception: invalid aggregation definition for [%s]", name)
+		}
+		aggCount := 0
+		for aggType, rawBody := range spec {
+			if aggType == "aggs" || aggType == "aggregations" || aggType == "meta" {
+				continue
+			}
+			if _, known := knownAggTypes[aggType]; !known {
+				return fmt.Errorf("parsing_exception: unknown aggregation [%s]", aggType)
+			}
+			if _, ok := rawBody.(map[string]any); !ok {
+				return fmt.Errorf("parsing_exception: aggregation [%s] body must be an object", aggType)
+			}
+			aggCount++
+		}
+		if aggCount == 0 {
+			return fmt.Errorf("parsing_exception: missing aggregation type for [%s]", name)
+		}
+		if aggCount > 1 {
+			return fmt.Errorf("parsing_exception: aggregation [%s] must define a single aggregation type", name)
+		}
+		subSpecs, _ := spec["aggs"].(map[string]any)
+		if len(subSpecs) == 0 {
+			subSpecs, _ = spec["aggregations"].(map[string]any)
+		}
+		if len(subSpecs) > 0 {
+			if err := validateAggSpecs(subSpecs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func executeAggs(docs []matchedDoc, specs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
 	out := make(map[string]any, len(specs))
 	for name, rawSpec := range specs {
 		spec, ok := rawSpec.(map[string]any)
 		if !ok {
-			continue
+			return nil, fmt.Errorf("parsing_exception: invalid aggregation definition for [%s]", name)
 		}
 		subSpecs, _ := spec["aggs"].(map[string]any)
 		if len(subSpecs) == 0 {
 			subSpecs, _ = spec["aggregations"].(map[string]any)
 		}
 
+		foundType := false
 		for aggType, rawBody := range spec {
 			if aggType == "aggs" || aggType == "aggregations" || aggType == "meta" {
 				continue
 			}
 			body, ok := rawBody.(map[string]any)
 			if !ok {
-				continue
+				return nil, fmt.Errorf("parsing_exception: aggregation [%s] body must be an object", aggType)
 			}
+			foundType = true
+			var (
+				res map[string]any
+				err error
+			)
 			switch aggType {
 			case "terms":
-				out[name] = aggTerms(docs, body, subSpecs)
+				res, err = aggTerms(docs, body, subSpecs, idxMap)
 			case "avg":
-				out[name] = aggAvg(docs, body)
+				res = aggAvg(docs, body)
 			case "sum":
-				out[name] = aggSum(docs, body)
+				res = aggSum(docs, body)
 			case "min":
-				out[name] = aggMin(docs, body)
+				res = aggMin(docs, body)
 			case "max":
-				out[name] = aggMax(docs, body)
+				res = aggMax(docs, body)
 			case "stats":
-				out[name] = aggStats(docs, body)
+				res = aggStats(docs, body)
+			case "extended_stats":
+				res = aggExtendedStats(docs, body)
+			case "percentiles":
+				res = aggPercentiles(docs, body)
 			case "cardinality":
-				out[name] = aggCardinality(docs, body)
+				res = aggCardinality(docs, body)
 			case "histogram":
-				out[name] = aggHistogram(docs, body, subSpecs)
+				res, err = aggHistogram(docs, body, subSpecs, idxMap)
+			case "date_histogram":
+				res, err = aggDateHistogram(docs, body, subSpecs, idxMap)
 			case "range":
-				out[name] = aggRange(docs, body, subSpecs)
+				res, err = aggRange(docs, body, subSpecs, idxMap)
+			case "date_range":
+				res, err = aggDateRange(docs, body, subSpecs, idxMap)
+			case "top_hits":
+				res = aggTopHits(docs, body)
+			case "filter":
+				res, err = aggFilter(docs, body, subSpecs, idxMap)
+			case "filters":
+				res, err = aggFilters(docs, body, subSpecs, idxMap)
+			default:
+				return nil, fmt.Errorf("parsing_exception: unknown aggregation [%s]", aggType)
 			}
+			if err != nil {
+				return nil, err
+			}
+			out[name] = res
 			break
 		}
+		if !foundType {
+			return nil, fmt.Errorf("parsing_exception: missing aggregation type for [%s]", name)
+		}
 	}
-	return out
+	return out, nil
 }
 
 func aggFieldValues(doc *StoredDoc, field string) []any {
@@ -2438,7 +3438,7 @@ func aggFieldValuesBase(doc *StoredDoc, field, base string) []any {
 	return nil
 }
 
-func aggTerms(docs []matchedDoc, body map[string]any, subSpecs map[string]any) map[string]any {
+func aggTerms(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
 	field, _ := body["field"].(string)
 	baseField := strings.TrimSuffix(field, ".keyword")
 	size := 10
@@ -2559,7 +3559,11 @@ func aggTerms(docs []matchedDoc, body map[string]any, subSpecs map[string]any) m
 			"doc_count": b.count,
 		}
 		if needDocs {
-			for k, v := range executeAggs(b.docs, subSpecs) {
+			subRes, err := executeAggs(b.docs, subSpecs, idxMap)
+			if err != nil {
+				return nil, err
+			}
+			for k, v := range subRes {
 				entry[k] = v
 			}
 		}
@@ -2570,7 +3574,7 @@ func aggTerms(docs []matchedDoc, body map[string]any, subSpecs map[string]any) m
 		"doc_count_error_upper_bound": 0,
 		"sum_other_doc_count":         sumOther,
 		"buckets":                     resBuckets,
-	}
+	}, nil
 }
 
 func streamNumericStats(docs []matchedDoc, field string) (count int, minVal, maxVal, sum float64) {
@@ -2597,6 +3601,19 @@ func streamNumericStats(docs []matchedDoc, field string) (count int, minVal, max
 		}
 	}
 	return count, minVal, maxVal, sum
+}
+
+func collectNumericValues(docs []matchedDoc, field string) []float64 {
+	base := strings.TrimSuffix(field, ".keyword")
+	vals := make([]float64, 0, len(docs))
+	for _, m := range docs {
+		for _, v := range aggFieldValuesBase(m.doc, field, base) {
+			if f, ok := toFloat64(v); ok {
+				vals = append(vals, f)
+			}
+		}
+	}
+	return vals
 }
 
 func aggAvg(docs []matchedDoc, body map[string]any) map[string]any {
@@ -2653,6 +3670,137 @@ func aggStats(docs []matchedDoc, body map[string]any) map[string]any {
 	}
 }
 
+func aggExtendedStats(docs []matchedDoc, body map[string]any) map[string]any {
+	field, _ := body["field"].(string)
+	sigma := 2.0
+	if s, ok := toFloat64(body["sigma"]); ok && s >= 0 {
+		sigma = s
+	}
+	vals := collectNumericValues(docs, field)
+	cnt := len(vals)
+	if cnt == 0 {
+		return map[string]any{
+			"count":          0,
+			"min":            nil,
+			"max":            nil,
+			"avg":            nil,
+			"sum":            0.0,
+			"sum_of_squares": nil,
+			"variance":       nil,
+			"std_deviation":  nil,
+			"std_deviation_bounds": map[string]any{
+				"upper": nil,
+				"lower": nil,
+			},
+		}
+	}
+	mn, mx := vals[0], vals[0]
+	var sum, sumSq float64
+	for _, f := range vals {
+		if f < mn {
+			mn = f
+		}
+		if f > mx {
+			mx = f
+		}
+		sum += f
+		sumSq += f * f
+	}
+	avg := sum / float64(cnt)
+	var sqDiffSum float64
+	for _, f := range vals {
+		d := f - avg
+		sqDiffSum += d * d
+	}
+	variance := sqDiffSum / float64(cnt)
+	if variance < 0 {
+		variance = 0
+	}
+	stdDev := math.Sqrt(variance)
+	return map[string]any{
+		"count":          cnt,
+		"min":            mn,
+		"max":            mx,
+		"avg":            avg,
+		"sum":            sum,
+		"sum_of_squares": sumSq,
+		"variance":       variance,
+		"std_deviation":  stdDev,
+		"std_deviation_bounds": map[string]any{
+			"upper": avg + sigma*stdDev,
+			"lower": avg - sigma*stdDev,
+		},
+	}
+}
+
+func formatPercentKey(p float64) string {
+	if math.Trunc(p) == p {
+		return fmt.Sprintf("%.1f", p)
+	}
+	return strconv.FormatFloat(p, 'f', -1, 64)
+}
+
+func aggPercentiles(docs []matchedDoc, body map[string]any) map[string]any {
+	field, _ := body["field"].(string)
+	percents := []float64{1, 5, 25, 50, 75, 95, 99}
+	if rawP, ok := body["percents"].([]any); ok && len(rawP) > 0 {
+		parsed := make([]float64, 0, len(rawP))
+		for _, item := range rawP {
+			if f, ok2 := toFloat64(item); ok2 && f >= 0 && f <= 100 {
+				parsed = append(parsed, f)
+			}
+		}
+		if len(parsed) > 0 {
+			percents = parsed
+		}
+	}
+	keyed := true
+	if k, ok := body["keyed"].(bool); ok {
+		keyed = k
+	}
+
+	vals := collectNumericValues(docs, field)
+	sort.Float64s(vals)
+
+	computePct := func(p float64) any {
+		n := len(vals)
+		if n == 0 {
+			return nil
+		}
+		if n == 1 {
+			return vals[0]
+		}
+		rank := (p / 100.0) * float64(n-1)
+		lo := int(math.Floor(rank))
+		hi := int(math.Ceil(rank))
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= n {
+			hi = n - 1
+		}
+		frac := rank - float64(lo)
+		return vals[lo] + frac*(vals[hi]-vals[lo])
+	}
+
+	if !keyed {
+		arr := make([]map[string]any, 0, len(percents))
+		for _, p := range percents {
+			arr = append(arr, map[string]any{
+				"key":   p,
+				"value": computePct(p),
+			})
+		}
+		return map[string]any{"values": arr}
+	}
+
+	res := make(map[string]any, len(percents))
+	for _, p := range percents {
+		res[formatPercentKey(p)] = computePct(p)
+	}
+	return map[string]any{"values": res}
+}
+
 func aggCardinality(docs []matchedDoc, body map[string]any) map[string]any {
 	field, _ := body["field"].(string)
 	seen := make(map[string]struct{})
@@ -2664,11 +3812,11 @@ func aggCardinality(docs []matchedDoc, body map[string]any) map[string]any {
 	return map[string]any{"value": len(seen)}
 }
 
-func aggHistogram(docs []matchedDoc, body map[string]any, subSpecs map[string]any) map[string]any {
+func aggHistogram(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
 	field, _ := body["field"].(string)
 	interval, ok := toFloat64(body["interval"])
 	if !ok || interval <= 0 {
-		return map[string]any{"buckets": []any{}}
+		return map[string]any{"buckets": []any{}}, nil
 	}
 	minDocCount := 0
 	if mdc, ok := toFloat64(body["min_doc_count"]); ok && mdc > 0 {
@@ -2703,13 +3851,12 @@ func aggHistogram(docs []matchedDoc, body map[string]any, subSpecs map[string]an
 	}
 
 	if !hasAny {
-		return map[string]any{"buckets": []any{}}
+		return map[string]any{"buckets": []any{}}, nil
 	}
 
 	var keys []float64
 	if minDocCount == 0 && (maxKey-minKey)/interval <= 1000 {
 		for k := minKey; k <= maxKey+interval*1e-9; k += interval {
-			// Normalize floating rounding error.
 			rk := math.Round(k*1e9) / 1e9
 			keys = append(keys, rk)
 		}
@@ -2731,21 +3878,746 @@ func aggHistogram(docs []matchedDoc, body map[string]any, subSpecs map[string]an
 			"doc_count": len(bdocs),
 		}
 		if len(subSpecs) > 0 && len(bdocs) > 0 {
-			for sk, sv := range executeAggs(bdocs, subSpecs) {
+			subRes, err := executeAggs(bdocs, subSpecs, idxMap)
+			if err != nil {
+				return nil, err
+			}
+			for sk, sv := range subRes {
 				entry[sk] = sv
 			}
 		}
 		resBuckets = append(resBuckets, entry)
 	}
 
-	return map[string]any{"buckets": resBuckets}
+	return map[string]any{"buckets": resBuckets}, nil
 }
 
-func aggRange(docs []matchedDoc, body map[string]any, subSpecs map[string]any) map[string]any {
+// --- date_histogram ---
+
+type dateIntervalKind uint8
+
+const (
+	dateIntervalFixed dateIntervalKind = iota
+	dateIntervalWeek
+	dateIntervalMonth
+	dateIntervalYear
+)
+
+type dateInterval struct {
+	kind dateIntervalKind
+	dur  time.Duration
+	step int
+}
+
+func parseDateInterval(spec string, isFixed bool) (dateInterval, error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return dateInterval{}, fmt.Errorf("parsing_exception: date_histogram requires [calendar_interval], [fixed_interval], or [interval]")
+	}
+	switch strings.ToLower(s) {
+	case "second":
+		return dateInterval{kind: dateIntervalFixed, dur: time.Second}, nil
+	case "minute":
+		return dateInterval{kind: dateIntervalFixed, dur: time.Minute}, nil
+	case "hour":
+		return dateInterval{kind: dateIntervalFixed, dur: time.Hour}, nil
+	case "day":
+		return dateInterval{kind: dateIntervalFixed, dur: 24 * time.Hour}, nil
+	case "week":
+		return dateInterval{kind: dateIntervalWeek, step: 1}, nil
+	case "month":
+		return dateInterval{kind: dateIntervalMonth, step: 1}, nil
+	case "quarter":
+		return dateInterval{kind: dateIntervalMonth, step: 3}, nil
+	case "year":
+		return dateInterval{kind: dateIntervalYear, step: 1}, nil
+	}
+
+	// Parse <N><unit> (case-sensitive for m=minute vs M=month).
+	if strings.HasSuffix(s, "ms") {
+		num, err := strconv.Atoi(s[:len(s)-2])
+		if err != nil || num <= 0 {
+			return dateInterval{}, fmt.Errorf("parsing_exception: invalid date_histogram interval [%s]", spec)
+		}
+		return dateInterval{kind: dateIntervalFixed, dur: time.Duration(num) * time.Millisecond}, nil
+	}
+
+	unit := s[len(s)-1]
+	numStr := s[:len(s)-1]
+	num := 1
+	if numStr != "" {
+		parsed, err := strconv.Atoi(numStr)
+		if err != nil || parsed <= 0 {
+			return dateInterval{}, fmt.Errorf("parsing_exception: invalid date_histogram interval [%s]", spec)
+		}
+		num = parsed
+	}
+	switch unit {
+	case 's':
+		return dateInterval{kind: dateIntervalFixed, dur: time.Duration(num) * time.Second}, nil
+	case 'm':
+		return dateInterval{kind: dateIntervalFixed, dur: time.Duration(num) * time.Minute}, nil
+	case 'h':
+		return dateInterval{kind: dateIntervalFixed, dur: time.Duration(num) * time.Hour}, nil
+	case 'd':
+		return dateInterval{kind: dateIntervalFixed, dur: time.Duration(num) * 24 * time.Hour}, nil
+	case 'w':
+		if isFixed {
+			return dateInterval{kind: dateIntervalFixed, dur: time.Duration(num) * 7 * 24 * time.Hour}, nil
+		}
+		return dateInterval{kind: dateIntervalWeek, step: num}, nil
+	case 'M':
+		return dateInterval{kind: dateIntervalMonth, step: num}, nil
+	case 'q', 'Q':
+		return dateInterval{kind: dateIntervalMonth, step: num * 3}, nil
+	case 'y':
+		return dateInterval{kind: dateIntervalYear, step: num}, nil
+	default:
+		return dateInterval{}, fmt.Errorf("parsing_exception: invalid date_histogram interval [%s]", spec)
+	}
+}
+
+func floorDivInt64(a, b int64) int64 {
+	q := a / b
+	r := a % b
+	if r != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
+}
+
+func (di dateInterval) floor(t time.Time) time.Time {
+	u := t.UTC()
+	switch di.kind {
+	case dateIntervalFixed:
+		stepMs := di.dur.Milliseconds()
+		if stepMs <= 0 {
+			return u
+		}
+		ms := u.UnixMilli()
+		floored := floorDivInt64(ms, stepMs) * stepMs
+		return time.UnixMilli(floored).UTC()
+	case dateIntervalWeek:
+		daysSinceMon := (int(u.Weekday()) + 6) % 7
+		monday := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -daysSinceMon)
+		if di.step <= 1 {
+			return monday
+		}
+		// Align multi-week calendar intervals to epoch Monday (1969-12-29).
+		epochMon := time.Date(1969, 12, 29, 0, 0, 0, 0, time.UTC)
+		weeks := floorDivInt64(int64(monday.Sub(epochMon)/(24*time.Hour)), int64(7*di.step))
+		return epochMon.AddDate(0, 0, int(weeks)*7*di.step)
+	case dateIntervalMonth:
+		if di.step <= 1 {
+			return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
+		}
+		mIdx := ((int(u.Month()) - 1) / di.step) * di.step
+		return time.Date(u.Year(), time.Month(mIdx+1), 1, 0, 0, 0, 0, time.UTC)
+	case dateIntervalYear:
+		yr := u.Year()
+		if di.step > 1 {
+			yr = (yr / di.step) * di.step
+		}
+		return time.Date(yr, time.January, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return u
+}
+
+func (di dateInterval) next(t time.Time) time.Time {
+	u := t.UTC()
+	switch di.kind {
+	case dateIntervalFixed:
+		return u.Add(di.dur)
+	case dateIntervalWeek:
+		return u.AddDate(0, 0, 7*di.step)
+	case dateIntervalMonth:
+		return u.AddDate(0, di.step, 0)
+	case dateIntervalYear:
+		return u.AddDate(di.step, 0, 0)
+	}
+	return u.Add(time.Second)
+}
+
+func formatESDate(t time.Time, format string) string {
+	u := t.UTC()
+	switch format {
+	case "", "strict_date_optional_time", "date_optional_time":
+		return u.Format("2006-01-02T15:04:05.000Z")
+	case "epoch_millis":
+		return strconv.FormatInt(u.UnixMilli(), 10)
+	case "epoch_second":
+		return strconv.FormatInt(u.Unix(), 10)
+	case "basic_date":
+		return u.Format("20060102")
+	case "date", "strict_date":
+		return u.Format("2006-01-02")
+	}
+
+	// Convert common Java/ES date pattern tokens to Go time layout.
+	var sb strings.Builder
+	i := 0
+	n := len(format)
+	for i < n {
+		if format[i] == '\'' {
+			i++
+			for i < n && format[i] != '\'' {
+				sb.WriteByte(format[i])
+				i++
+			}
+			if i < n {
+				i++
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(format[i:], "yyyy"):
+			sb.WriteString("2006")
+			i += 4
+		case strings.HasPrefix(format[i:], "yy"):
+			sb.WriteString("06")
+			i += 2
+		case strings.HasPrefix(format[i:], "MM"):
+			sb.WriteString("01")
+			i += 2
+		case strings.HasPrefix(format[i:], "dd"):
+			sb.WriteString("02")
+			i += 2
+		case strings.HasPrefix(format[i:], "HH"):
+			sb.WriteString("15")
+			i += 2
+		case strings.HasPrefix(format[i:], "mm"):
+			sb.WriteString("04")
+			i += 2
+		case strings.HasPrefix(format[i:], "ss"):
+			sb.WriteString("05")
+			i += 2
+		case strings.HasPrefix(format[i:], "SSS"):
+			sb.WriteString("000")
+			i += 3
+		case strings.HasPrefix(format[i:], "XXX"):
+			sb.WriteString("Z07:00")
+			i += 3
+		case strings.HasPrefix(format[i:], "XX"):
+			sb.WriteString("Z0700")
+			i += 2
+		case format[i] == 'Z':
+			sb.WriteString("Z0700")
+			i++
+		default:
+			sb.WriteByte(format[i])
+			i++
+		}
+	}
+	return u.Format(sb.String())
+}
+
+func aggDateHistogram(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
+	field, _ := body["field"].(string)
+	if field == "" {
+		return nil, fmt.Errorf("parsing_exception: date_histogram requires [field]")
+	}
+
+	var intervalSpec string
+	isFixed := false
+	if v, ok := body["calendar_interval"].(string); ok && v != "" {
+		intervalSpec = v
+	} else if v, ok := body["fixed_interval"].(string); ok && v != "" {
+		intervalSpec = v
+		isFixed = true
+	} else if v, ok := body["interval"].(string); ok && v != "" {
+		intervalSpec = v
+	}
+	di, err := parseDateInterval(intervalSpec, isFixed)
+	if err != nil {
+		return nil, err
+	}
+
+	minDocCount := 0
+	if mdc, ok := toFloat64(body["min_doc_count"]); ok && mdc >= 0 {
+		minDocCount = int(mdc)
+	}
+	format, _ := body["format"].(string)
+
+	bucketsMap := make(map[int64][]matchedDoc)
+	bucketTimes := make(map[int64]time.Time)
+	var minKey, maxKey int64
+	var minTime, maxTime time.Time
+	hasAny := false
+
+	for _, m := range docs {
+		seen := make(map[int64]struct{})
+		for _, v := range aggFieldValues(m.doc, field) {
+			dt, ok := parseDateMath(v)
+			if !ok {
+				continue
+			}
+			bt := di.floor(dt)
+			keyMs := bt.UnixMilli()
+			if _, dup := seen[keyMs]; dup {
+				continue
+			}
+			seen[keyMs] = struct{}{}
+			bucketsMap[keyMs] = append(bucketsMap[keyMs], m)
+			bucketTimes[keyMs] = bt
+			if !hasAny || keyMs < minKey {
+				minKey = keyMs
+				minTime = bt
+			}
+			if !hasAny || keyMs > maxKey {
+				maxKey = keyMs
+				maxTime = bt
+			}
+			hasAny = true
+		}
+	}
+
+	if !hasAny {
+		return map[string]any{"buckets": []any{}}, nil
+	}
+
+	var orderedTimes []time.Time
+	if minDocCount == 0 {
+		// Generate contiguous buckets from minTime to maxTime (capped safely at 10000).
+		cur := minTime
+		const maxFillBuckets = 10000
+		filled := make([]time.Time, 0)
+		exceeded := false
+		for !cur.After(maxTime) {
+			filled = append(filled, cur)
+			if len(filled) > maxFillBuckets {
+				exceeded = true
+				break
+			}
+			next := di.next(cur)
+			if !next.After(cur) {
+				break
+			}
+			cur = next
+		}
+		if !exceeded {
+			orderedTimes = filled
+		}
+	}
+	if orderedTimes == nil {
+		keys := make([]int64, 0, len(bucketsMap))
+		for k := range bucketsMap {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+		orderedTimes = make([]time.Time, len(keys))
+		for i, k := range keys {
+			orderedTimes[i] = bucketTimes[k]
+		}
+	}
+
+	resBuckets := make([]map[string]any, 0, len(orderedTimes))
+	for _, bt := range orderedTimes {
+		keyMs := bt.UnixMilli()
+		bdocs := bucketsMap[keyMs]
+		if len(bdocs) < minDocCount {
+			continue
+		}
+		entry := map[string]any{
+			"key_as_string": formatESDate(bt, format),
+			"key":           keyMs,
+			"doc_count":     len(bdocs),
+		}
+		if len(subSpecs) > 0 {
+			subRes, err := executeAggs(bdocs, subSpecs, idxMap)
+			if err != nil {
+				return nil, err
+			}
+			for sk, sv := range subRes {
+				entry[sk] = sv
+			}
+		}
+		resBuckets = append(resBuckets, entry)
+	}
+
+	return map[string]any{"buckets": resBuckets}, nil
+}
+
+// --- date_range ---
+
+func aggDateRange(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
+	field, _ := body["field"].(string)
+	if field == "" {
+		return nil, fmt.Errorf("parsing_exception: date_range requires [field]")
+	}
+	rawRanges, ok := body["ranges"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("parsing_exception: date_range requires [ranges] array")
+	}
+	format, _ := body["format"].(string)
+	keyed, _ := body["keyed"].(bool)
+
+	resBuckets := make([]map[string]any, 0, len(rawRanges))
+	keyedBuckets := make(map[string]any, len(rawRanges))
+
+	for _, rr := range rawRanges {
+		rm, ok := rr.(map[string]any)
+		if !ok {
+			continue
+		}
+		var fromT, toT time.Time
+		hasFrom, hasTo := false, false
+		if rawFrom, exists := rm["from"]; exists && rawFrom != nil {
+			t, ok := parseDateMath(rawFrom)
+			if !ok {
+				return nil, fmt.Errorf("parsing_exception: invalid date_range [from] value [%v]", rawFrom)
+			}
+			fromT = t
+			hasFrom = true
+		}
+		if rawTo, exists := rm["to"]; exists && rawTo != nil {
+			t, ok := parseDateMath(rawTo)
+			if !ok {
+				return nil, fmt.Errorf("parsing_exception: invalid date_range [to] value [%v]", rawTo)
+			}
+			toT = t
+			hasTo = true
+		}
+
+		var bdocs []matchedDoc
+		for _, m := range docs {
+			matched := false
+			for _, v := range aggFieldValues(m.doc, field) {
+				dt, ok := parseDateMath(v)
+				if !ok {
+					continue
+				}
+				if hasFrom && dt.Before(fromT) {
+					continue
+				}
+				if hasTo && !dt.Before(toT) {
+					continue
+				}
+				matched = true
+				break
+			}
+			if matched {
+				bdocs = append(bdocs, m)
+			}
+		}
+
+		fromStr := "*"
+		if hasFrom {
+			fromStr = formatESDate(fromT, format)
+		}
+		toStr := "*"
+		if hasTo {
+			toStr = formatESDate(toT, format)
+		}
+
+		key, _ := rm["key"].(string)
+		if key == "" {
+			key = fromStr + "-" + toStr
+		}
+
+		entry := map[string]any{
+			"doc_count": len(bdocs),
+		}
+		if !keyed {
+			entry["key"] = key
+		}
+		if hasFrom {
+			entry["from"] = fromT.UnixMilli()
+			entry["from_as_string"] = fromStr
+		}
+		if hasTo {
+			entry["to"] = toT.UnixMilli()
+			entry["to_as_string"] = toStr
+		}
+		if len(subSpecs) > 0 {
+			subRes, err := executeAggs(bdocs, subSpecs, idxMap)
+			if err != nil {
+				return nil, err
+			}
+			for sk, sv := range subRes {
+				entry[sk] = sv
+			}
+		}
+		if keyed {
+			keyedBuckets[key] = entry
+		} else {
+			resBuckets = append(resBuckets, entry)
+		}
+	}
+
+	if keyed {
+		return map[string]any{"buckets": keyedBuckets}, nil
+	}
+	return map[string]any{"buckets": resBuckets}, nil
+}
+
+// --- top_hits ---
+
+func aggTopHits(docs []matchedDoc, body map[string]any) map[string]any {
+	size := 3
+	if s, ok := toFloat64(body["size"]); ok {
+		size = int(s)
+		if size < 0 {
+			size = 0
+		}
+	}
+	from := 0
+	if f, ok := toFloat64(body["from"]); ok && f > 0 {
+		from = int(f)
+	}
+	rawSort := body["sort"]
+	sourceFilter := body["_source"]
+
+	total := len(docs)
+	var maxScore any
+	if total > 0 {
+		ms := docs[0].score
+		for _, m := range docs[1:] {
+			if m.score > ms {
+				ms = m.score
+			}
+		}
+		maxScore = roundScore(ms)
+	}
+
+	hitsList := make([]map[string]any, 0)
+	if size > 0 && from < total {
+		cloned := make([]matchedDoc, total)
+		copy(cloned, docs)
+		sortSpecs := parseSortSpecs(rawSort)
+		sortMatches(cloned, sortSpecs)
+
+		end := from + size
+		if end > len(cloned) {
+			end = len(cloned)
+		}
+		page := cloned[from:end]
+		hitsList = make([]map[string]any, 0, len(page))
+		for _, m := range page {
+			hit := map[string]any{
+				"_index": m.indexName,
+				"_id":    m.doc.ID,
+				"_score": roundScore(m.score),
+			}
+			if src, include := applySourceFilter(m.doc.Source, sourceFilter); include {
+				hit["_source"] = src
+			}
+			if rawSort != nil && len(sortSpecs) > 0 {
+				sortVals := make([]any, len(sortSpecs))
+				for i, sp := range sortSpecs {
+					sortVals[i] = extractSortDisplayValue(m, sp)
+				}
+				hit["sort"] = sortVals
+			}
+			hitsList = append(hitsList, hit)
+		}
+	}
+
+	return map[string]any{
+		"hits": map[string]any{
+			"total": map[string]any{
+				"value":    total,
+				"relation": "eq",
+			},
+			"max_score": maxScore,
+			"hits":      hitsList,
+		},
+	}
+}
+
+// --- filter & filters ---
+
+func filterMatchedDocs(docs []matchedDoc, idxMap map[string]*Index, query map[string]any) ([]matchedDoc, error) {
+	if len(query) == 0 {
+		out := make([]matchedDoc, len(docs))
+		copy(out, docs)
+		return out, nil
+	}
+	if len(docs) == 0 {
+		// Validate query syntax even when input bucket is empty.
+		dummy := newIndex("_filter_validate", "fv", time.Time{}, nil, nil)
+		if _, err := evalQueryLocked(dummy, query); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
+	// Group docs by index so we evaluate the filter query once per distinct index under idx.mu.RLock.
+	byIndex := make(map[string]struct{})
+	for _, m := range docs {
+		byIndex[m.indexName] = struct{}{}
+	}
+	matchedByIdx := make(map[string]scoredSet, len(byIndex))
+	for idxName := range byIndex {
+		idx, ok := idxMap[idxName]
+		if !ok || idx == nil {
+			continue
+		}
+		idx.mu.RLock()
+		res, err := evalQueryLocked(idx, query)
+		idx.mu.RUnlock()
+		if err != nil {
+			return nil, err
+		}
+		matchedByIdx[idxName] = res
+	}
+
+	filtered := make([]matchedDoc, 0)
+	for _, m := range docs {
+		if set := matchedByIdx[m.indexName]; set != nil {
+			if _, ok := set[m.doc.InternalID]; ok {
+				filtered = append(filtered, m)
+			}
+		}
+	}
+	return filtered, nil
+}
+
+func aggFilter(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
+	filtered, err := filterMatchedDocs(docs, idxMap, body)
+	if err != nil {
+		return nil, err
+	}
+	entry := map[string]any{
+		"doc_count": len(filtered),
+	}
+	if len(subSpecs) > 0 {
+		subRes, err := executeAggs(filtered, subSpecs, idxMap)
+		if err != nil {
+			return nil, err
+		}
+		for sk, sv := range subRes {
+			entry[sk] = sv
+		}
+	}
+	return entry, nil
+}
+
+func aggFilters(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
+	rawFilters, exists := body["filters"]
+	if !exists || rawFilters == nil {
+		return nil, fmt.Errorf("parsing_exception: filters aggregation requires [filters]")
+	}
+	otherBucket, _ := body["other_bucket"].(bool)
+	otherKey, _ := body["other_bucket_key"].(string)
+	if otherKey == "" {
+		otherKey = "_other_"
+	}
+
+	type docKey struct {
+		idx string
+		id  uint32
+	}
+	matchedAny := make(map[docKey]struct{})
+
+	switch rf := rawFilters.(type) {
+	case map[string]any:
+		buckets := make(map[string]any, len(rf))
+		for fname, rawQ := range rf {
+			qMap, ok := rawQ.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("parsing_exception: filter [%s] must be a query object", fname)
+			}
+			filtered, err := filterMatchedDocs(docs, idxMap, qMap)
+			if err != nil {
+				return nil, err
+			}
+			if otherBucket {
+				for _, m := range filtered {
+					matchedAny[docKey{idx: m.indexName, id: m.doc.InternalID}] = struct{}{}
+				}
+			}
+			entry := map[string]any{"doc_count": len(filtered)}
+			if len(subSpecs) > 0 {
+				subRes, err := executeAggs(filtered, subSpecs, idxMap)
+				if err != nil {
+					return nil, err
+				}
+				for sk, sv := range subRes {
+					entry[sk] = sv
+				}
+			}
+			buckets[fname] = entry
+		}
+		if otherBucket {
+			var others []matchedDoc
+			for _, m := range docs {
+				if _, ok := matchedAny[docKey{idx: m.indexName, id: m.doc.InternalID}]; !ok {
+					others = append(others, m)
+				}
+			}
+			entry := map[string]any{"doc_count": len(others)}
+			if len(subSpecs) > 0 {
+				subRes, err := executeAggs(others, subSpecs, idxMap)
+				if err != nil {
+					return nil, err
+				}
+				for sk, sv := range subRes {
+					entry[sk] = sv
+				}
+			}
+			buckets[otherKey] = entry
+		}
+		return map[string]any{"buckets": buckets}, nil
+
+	case []any:
+		buckets := make([]map[string]any, 0, len(rf))
+		for i, rawQ := range rf {
+			qMap, ok := rawQ.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("parsing_exception: filter at index %d must be a query object", i)
+			}
+			filtered, err := filterMatchedDocs(docs, idxMap, qMap)
+			if err != nil {
+				return nil, err
+			}
+			if otherBucket {
+				for _, m := range filtered {
+					matchedAny[docKey{idx: m.indexName, id: m.doc.InternalID}] = struct{}{}
+				}
+			}
+			entry := map[string]any{"doc_count": len(filtered)}
+			if len(subSpecs) > 0 {
+				subRes, err := executeAggs(filtered, subSpecs, idxMap)
+				if err != nil {
+					return nil, err
+				}
+				for sk, sv := range subRes {
+					entry[sk] = sv
+				}
+			}
+			buckets = append(buckets, entry)
+		}
+		if otherBucket {
+			var others []matchedDoc
+			for _, m := range docs {
+				if _, ok := matchedAny[docKey{idx: m.indexName, id: m.doc.InternalID}]; !ok {
+					others = append(others, m)
+				}
+			}
+			entry := map[string]any{"doc_count": len(others)}
+			if len(subSpecs) > 0 {
+				subRes, err := executeAggs(others, subSpecs, idxMap)
+				if err != nil {
+					return nil, err
+				}
+				for sk, sv := range subRes {
+					entry[sk] = sv
+				}
+			}
+			buckets = append(buckets, entry)
+		}
+		return map[string]any{"buckets": buckets}, nil
+
+	default:
+		return nil, fmt.Errorf("parsing_exception: filters aggregation [filters] must be an object or array")
+	}
+}
+
+func aggRange(docs []matchedDoc, body map[string]any, subSpecs map[string]any, idxMap map[string]*Index) (map[string]any, error) {
 	field, _ := body["field"].(string)
 	rawRanges, ok := body["ranges"].([]any)
 	if !ok {
-		return map[string]any{"buckets": []any{}}
+		return map[string]any{"buckets": []any{}}, nil
 	}
 
 	resBuckets := make([]map[string]any, 0, len(rawRanges))
@@ -2803,12 +4675,16 @@ func aggRange(docs []matchedDoc, body map[string]any, subSpecs map[string]any) m
 			entry["to"] = toVal
 		}
 		if len(subSpecs) > 0 {
-			for sk, sv := range executeAggs(bdocs, subSpecs) {
+			subRes, err := executeAggs(bdocs, subSpecs, idxMap)
+			if err != nil {
+				return nil, err
+			}
+			for sk, sv := range subRes {
 				entry[sk] = sv
 			}
 		}
 		resBuckets = append(resBuckets, entry)
 	}
 
-	return map[string]any{"buckets": resBuckets}
+	return map[string]any{"buckets": resBuckets}, nil
 }
