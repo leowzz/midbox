@@ -74,12 +74,13 @@ internal/services/es/       嵌入式 Elasticsearch (ES HTTP JSON / Inverted Ind
 internal/services/mongo/    嵌入式 MongoDB (OP_MSG / BSON / Secondary Index / Aggregation)
 web/src/workbenches/        按引擎懒加载的统一 Web 控制台工作台 (React 19 + Vite)
 test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 6 款中间件)
-docs/                       功能与兼容边界清单、冒烟测试规范
+docs/                       功能与兼容边界清单、冒烟测试规范、性能与资源占用基准
 ```
 
 ## 文档
 
 - [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：6 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
+- [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：9.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 6 款引擎微基准及真实协议压测数据（6 引擎全开静默仅 12.2 MB RSS、约 8 ms 启动）。
 - [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
 
 ## 测试与压测
