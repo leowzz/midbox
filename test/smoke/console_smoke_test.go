@@ -161,4 +161,45 @@ func TestSmokeConsole(t *testing.T) {
 			t.Fatalf("expected running_count=0 after stop, got %v", ovStopped["running_count"])
 		}
 	})
+
+	t.Run("services/start_all_and_stop_all", func(t *testing.T) {
+		for _, svc := range []string{"redis", "kafka", "es", "mongo", "s3", "mqtt"} {
+			p := allocFreePort(t)
+			env.ports[svc] = p
+			status, _ := env.apiPut(t, "/api/services/"+svc+"/config", map[string]any{
+				"host": "127.0.0.1",
+				"port": p,
+			})
+			if status != http.StatusOK {
+				t.Fatalf("assign free port for %s: status=%d", svc, status)
+			}
+		}
+
+		status, startAll := env.apiPost(t, "/api/services/start-all", nil)
+		if status != http.StatusOK {
+			t.Fatalf("start-all status=%d body=%+v", status, startAll)
+		}
+		if errs, _ := startAll["errors"].(map[string]any); len(errs) > 0 {
+			t.Fatalf("start-all had errors: %+v", errs)
+		}
+		if started, _ := startAll["started"].([]any); len(started) != 6 {
+			t.Fatalf("expected 6 started services, got %+v", startAll["started"])
+		}
+		_, ovRunning := env.apiGet(t, "/api/overview")
+		if int(ovRunning["running_count"].(float64)) != 6 {
+			t.Fatalf("expected running_count=6 after start-all, got %v", ovRunning["running_count"])
+		}
+
+		status, stopAll := env.apiPost(t, "/api/services/stop-all", nil)
+		if status != http.StatusOK {
+			t.Fatalf("stop-all status=%d body=%+v", status, stopAll)
+		}
+		if stopped, _ := stopAll["stopped"].([]any); len(stopped) != 6 {
+			t.Fatalf("expected 6 stopped services, got %+v", stopAll["stopped"])
+		}
+		_, ovStopped := env.apiGet(t, "/api/overview")
+		if int(ovStopped["running_count"].(float64)) != 0 {
+			t.Fatalf("expected running_count=0 after stop-all, got %v", ovStopped["running_count"])
+		}
+	})
 }

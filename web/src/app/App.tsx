@@ -100,6 +100,7 @@ export function App() {
   const [newProjOpen, setNewProjOpen] = useState(false);
   const [nsManagerOpen, setNsManagerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState<"start-all" | "stop-all" | null>(null);
 
   const [toastState, setToastState] = useState<{ msg: string | null; isError: boolean }>({
     msg: null,
@@ -262,6 +263,40 @@ export function App() {
     [activeProject, refreshAll, showToast],
   );
 
+  const handleBulkServiceAction = useCallback(
+    async (action: "start-all" | "stop-all") => {
+      setBulkBusy(action);
+      try {
+        const res = await api.bulkServiceAction(activeProject, action);
+        const errEntries = Object.entries(res.errors ?? {});
+        if (action === "start-all") {
+          const count = res.started?.length ?? 0;
+          if (errEntries.length > 0) {
+            showToast(
+              `Started ${count}, ${errEntries.length} failed (${errEntries.map(([k]) => k).join(", ")})`,
+              true,
+            );
+          } else {
+            showToast(count > 0 ? `Started ${count} services` : "All services already running");
+          }
+        } else {
+          const count = res.stopped?.length ?? 0;
+          if (errEntries.length > 0) {
+            showToast(`Stopped ${count}, ${errEntries.length} failed`, true);
+          } else {
+            showToast(count > 0 ? `Stopped ${count} services` : "No running services");
+          }
+        }
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setBulkBusy(null);
+      }
+    },
+    [activeProject, refreshAll, showToast],
+  );
+
   const handleSaveConfig = useCallback(
     async (
       type: string,
@@ -295,6 +330,18 @@ export function App() {
         run: toggleSidebar,
       },
       { id: "a-refresh", label: "Refresh Metrics", hint: "Action", run: () => void refreshAll() },
+      {
+        id: "a-start-all",
+        label: `Start All Services (${activeProject})`,
+        hint: "Bulk",
+        run: () => void handleBulkServiceAction("start-all"),
+      },
+      {
+        id: "a-stop-all",
+        label: `Stop All Services (${activeProject})`,
+        hint: "Bulk",
+        run: () => void handleBulkServiceAction("stop-all"),
+      },
       {
         id: "a-manage-ns",
         label: "Manage Namespaces",
@@ -352,6 +399,7 @@ export function App() {
   }, [
     activeProject,
     handleActivateProject,
+    handleBulkServiceAction,
     handleServiceAction,
     openView,
     projects,
@@ -433,6 +481,8 @@ export function App() {
             onManageNamespaces={() => setNsManagerOpen(true)}
             onConfigure={setConfigTarget}
             onServiceAction={(t, a) => void handleServiceAction(t, a)}
+            onBulkAction={(a) => void handleBulkServiceAction(a)}
+            bulkBusy={bulkBusy}
           />
         )}
 

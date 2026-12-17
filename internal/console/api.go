@@ -60,6 +60,8 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 
 	// Services lifecycle & inspection
 	mux.HandleFunc("GET /api/services", s.handleListServices)
+	mux.HandleFunc("POST /api/services/start-all", s.handleStartAllServices)
+	mux.HandleFunc("POST /api/services/stop-all", s.handleStopAllServices)
 	mux.HandleFunc("POST /api/services/{type}/start", s.handleStartService)
 	mux.HandleFunc("POST /api/services/{type}/stop", s.handleStopService)
 	mux.HandleFunc("POST /api/services/{type}/restart", s.handleRestartService)
@@ -202,6 +204,36 @@ func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":  project,
 		"services": list,
+	})
+}
+
+func (s *Server) handleStartAllServices(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r)
+	started, errs, err := s.supervisor.StartAllServices(r.Context(), project)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"project": project,
+		"started": started,
+		"errors":  errs,
+	})
+}
+
+func (s *Server) handleStopAllServices(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r)
+	stopped, errs, err := s.supervisor.StopAllServices(r.Context(), project)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"project": project,
+		"stopped": stopped,
+		"errors":  errs,
 	})
 }
 

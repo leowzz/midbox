@@ -1,4 +1,4 @@
-import { FolderCog, RefreshCw, Rocket, RotateCw, SlidersHorizontal } from "lucide-react";
+import { FolderCog, Play, RefreshCw, Rocket, RotateCw, SlidersHorizontal, Square } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import type { OverviewResponse, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
@@ -14,6 +14,8 @@ interface OverviewPageProps {
   onManageNamespaces: () => void;
   onConfigure: (svc: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => void;
+  onBulkAction: (action: "start-all" | "stop-all") => void;
+  bulkBusy?: "start-all" | "stop-all" | null;
 }
 
 export function OverviewPage({
@@ -26,7 +28,12 @@ export function OverviewPage({
   onManageNamespaces,
   onConfigure,
   onServiceAction,
+  onBulkAction,
+  bulkBusy = null,
 }: OverviewPageProps) {
+  const runningInNs = services.filter((s) => s.state === "running").length;
+  const allRunning = services.length > 0 && runningInNs === services.length;
+  const noneRunning = runningInNs === 0;
   return (
     <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-[26px]">
       <div className="w-full max-w-[1120px] mx-auto flex flex-col gap-5">
@@ -47,10 +54,30 @@ export function OverviewPage({
               <span>ns:{activeProject}</span>
             </button>
           </div>
-          <Button onClick={onRefresh}>
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh</span>
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant="primary"
+              disabled={bulkBusy !== null || allRunning || services.length === 0}
+              onClick={() => onBulkAction("start-all")}
+              title={`Start all middlewares in ${activeProject}`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{bulkBusy === "start-all" ? "Starting..." : "Start All"}</span>
+            </Button>
+            <Button
+              variant="danger"
+              disabled={bulkBusy !== null || noneRunning}
+              onClick={() => onBulkAction("stop-all")}
+              title={`Stop all running middlewares in ${activeProject}`}
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>{bulkBusy === "stop-all" ? "Stopping..." : "Stop All"}</span>
+            </Button>
+            <Button onClick={onRefresh}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tnum">

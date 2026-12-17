@@ -310,6 +310,66 @@ func (s *Supervisor) RestartService(ctx context.Context, project, serviceType st
 	return s.StartService(ctx, project, serviceType)
 }
 
+// StartAllServices starts every registered middleware in project that is not already running.
+func (s *Supervisor) StartAllServices(ctx context.Context, project string) ([]string, map[string]string, error) {
+	cfg := s.cfgMgr.Snapshot()
+	if project == "" {
+		project = cfg.ActiveProject
+	}
+	if _, ok := cfg.Projects[project]; !ok {
+		return nil, nil, fmt.Errorf("project %q does not exist", project)
+	}
+
+	metas := s.registry.List()
+	started := make([]string, 0, len(metas))
+	errs := make(map[string]string)
+	for _, m := range metas {
+		s.mu.RLock()
+		inst, exists := s.instances[instanceKey{project: project, service: m.Type}]
+		running := exists && inst.state == StateRunning
+		s.mu.RUnlock()
+		if running {
+			continue
+		}
+		if err := s.StartService(ctx, project, m.Type); err != nil {
+			errs[m.Type] = err.Error()
+		} else {
+			started = append(started, m.Type)
+		}
+	}
+	return started, errs, nil
+}
+
+// StopAllServices stops every running middleware in project and persists enabled=false.
+func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]string, map[string]string, error) {
+	cfg := s.cfgMgr.Snapshot()
+	if project == "" {
+		project = cfg.ActiveProject
+	}
+	if _, ok := cfg.Projects[project]; !ok {
+		return nil, nil, fmt.Errorf("project %q does not exist", project)
+	}
+
+	metas := s.registry.List()
+	stopped := make([]string, 0, len(metas))
+	errs := make(map[string]string)
+	for _, m := range metas {
+		s.mu.RLock()
+		inst, exists := s.instances[instanceKey{project: project, service: m.Type}]
+		running := exists && (inst.state == StateRunning || inst.state == StateStarting)
+		s.mu.RUnlock()
+		if !running {
+			continue
+		}
+		if err := s.StopService(ctx, project, m.Type); err != nil {
+			errs[m.Type] = err.Error()
+		} else {
+			stopped = append(stopped, m.Type)
+		}
+	}
+	return stopped, errs, nil
+}
+
 // UpdateServiceConfig updates host/port/options for a service, restarting it if currently running.
 func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) error {
 	meta, ok := s.registry.Meta(serviceType)

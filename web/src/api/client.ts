@@ -64,6 +64,17 @@ export const api = {
       { method: "POST" },
     ),
 
+  bulkServiceAction: (project: string, action: "start-all" | "stop-all") =>
+    request<{
+      status: string;
+      project: string;
+      started?: string[];
+      stopped?: string[];
+      errors?: Record<string, string>;
+    }>(`/api/services/${action}?project=${encodeURIComponent(project)}`, {
+      method: "POST",
+    }),
+
   updateServiceConfig: (
     project: string,
     type: string,
