@@ -24,11 +24,12 @@ const (
 
 // Frame size limits.
 const (
-	DefaultFrameMax   uint32 = 131072           // 128 KiB
-	MinFrameMax       uint32 = 4096             // AMQP 0-9-1 minimum frame-max
-	HardMaxFrameBytes uint32 = 16 * 1024 * 1024 // 16 MiB safety cap
-	DefaultChannelMax uint16 = 2047
-	DefaultHeartbeat  uint16 = 60
+	DefaultFrameMax      uint32 = 131072           // 128 KiB
+	MinFrameMax          uint32 = 4096             // AMQP 0-9-1 minimum frame-max
+	HardMaxFrameBytes    uint32 = 16 * 1024 * 1024 // 16 MiB safety cap
+	DefaultChannelMax    uint16 = 2047
+	DefaultHeartbeat     uint16 = 60
+	maxFieldNestingDepth int    = 32
 )
 
 // Class IDs.
@@ -389,8 +390,9 @@ func (w *Writer) FieldValue(v any) error {
 
 // Reader decodes AMQP binary payloads with bounds checking.
 type Reader struct {
-	b   []byte
-	pos int
+	b     []byte
+	pos   int
+	depth int
 }
 
 func NewReader(b []byte) *Reader { return &Reader{b: b} }
@@ -516,6 +518,9 @@ func (r *Reader) LongBytes() ([]byte, error) {
 }
 
 func (r *Reader) Table() (FieldTable, error) {
+	if r.depth >= maxFieldNestingDepth {
+		return nil, newConnectionError(ReplyFrameError, "field table nesting depth exceeded", 0, 0)
+	}
 	size, err := r.U32()
 	if err != nil {
 		return nil, err
@@ -529,7 +534,7 @@ func (r *Reader) Table() (FieldTable, error) {
 	if err := r.need(int(size)); err != nil {
 		return nil, err
 	}
-	sub := NewReader(r.b[r.pos : r.pos+int(size)])
+	sub := &Reader{b: r.b[r.pos : r.pos+int(size)], depth: r.depth + 1}
 	r.pos += int(size)
 
 	table := make(FieldTable)
@@ -548,6 +553,9 @@ func (r *Reader) Table() (FieldTable, error) {
 }
 
 func (r *Reader) Array() ([]any, error) {
+	if r.depth >= maxFieldNestingDepth {
+		return nil, newConnectionError(ReplyFrameError, "field array nesting depth exceeded", 0, 0)
+	}
 	size, err := r.U32()
 	if err != nil {
 		return nil, err
@@ -561,7 +569,7 @@ func (r *Reader) Array() ([]any, error) {
 	if err := r.need(int(size)); err != nil {
 		return nil, err
 	}
-	sub := NewReader(r.b[r.pos : r.pos+int(size)])
+	sub := &Reader{b: r.b[r.pos : r.pos+int(size)], depth: r.depth + 1}
 	r.pos += int(size)
 
 	var out []any

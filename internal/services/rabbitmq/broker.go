@@ -177,6 +177,7 @@ type Consumer struct {
 	Channel      *amqpChannel
 	NoAck        bool
 	Exclusive    bool
+	Active       bool
 	UnackedCount int
 }
 
@@ -392,14 +393,13 @@ func (b *Broker) SyncWAL() {
 
 func (b *Broker) SweepExpired() {
 	b.mu.Lock()
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	now := time.Now()
 	for _, q := range b.queues {
-		dlxDeliveries := b.expireQueueHeadLocked(q, now)
-		deliveries = append(deliveries, dlxDeliveries...)
+		notify = append(notify, b.expireQueueHeadLocked(q, now)...)
 	}
 	b.mu.Unlock()
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 }
 
 func (b *Broker) registerConn(c *amqpConn) uint64 {
@@ -441,10 +441,10 @@ func (b *Broker) unregisterConn(c *amqpConn) {
 	}
 
 	// 3. Dispatch requeued messages to remaining active consumers on affected queues.
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	for _, q := range affectedQueues {
 		if cur, ok := b.queues[q.Name]; ok {
-			deliveries = append(deliveries, b.collectDeliveriesLocked(cur)...)
+			notify = append(notify, b.collectDeliveriesLocked(cur)...)
 		}
 	}
 	if topoChanged {
@@ -453,7 +453,7 @@ func (b *Broker) unregisterConn(c *amqpConn) {
 	b.mu.Unlock()
 
 	b.connectedConns.Add(-1)
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 }
 
 func (b *Broker) CloseAllConns() {
@@ -942,24 +942,24 @@ func (b *Broker) deleteQueueInternalLocked(queueName string) {
 // Publish routes a message through the specified exchange and dispatches to eligible consumers.
 // Returns routedCount (number of queues that received the message) and any protocol error.
 func (b *Broker) Publish(exchangeName, routingKey string, body []byte, props BasicProperties, clientLabel string) (int, error) {
-	routed, deliveries, err := b.PublishCollect(exchangeName, routingKey, body, props, clientLabel)
+	routed, notify, err := b.PublishCollect(exchangeName, routingKey, body, props, clientLabel)
 	if err != nil {
 		return 0, err
 	}
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 	return routed, nil
 }
 
-// PublishCollect routes a message and returns pending deliveries without writing them yet,
-// allowing the caller to emit Basic.Return / publisher confirm Basic.Ack before Basic.Deliver.
-func (b *Broker) PublishCollect(exchangeName, routingKey string, body []byte, props BasicProperties, clientLabel string) (int, []pendingDelivery, error) {
+// PublishCollect routes a message and returns affected connections without flushing yet,
+// allowing the caller to emit Basic.Return / publisher confirm Basic.Ack before flushing Basic.Deliver.
+func (b *Broker) PublishCollect(exchangeName, routingKey string, body []byte, props BasicProperties, clientLabel string) (int, []*amqpConn, error) {
 	b.mu.Lock()
-	routed, deliveries, err := b.publishLocked(exchangeName, routingKey, body, props, 0, clientLabel)
+	routed, notify, err := b.publishLocked(exchangeName, routingKey, body, props, 0, clientLabel)
 	b.mu.Unlock()
-	return routed, deliveries, err
+	return routed, notify, err
 }
 
-func (b *Broker) publishLocked(exchangeName, routingKey string, body []byte, props BasicProperties, deathDepth int, clientLabel string) (int, []pendingDelivery, error) {
+func (b *Broker) publishLocked(exchangeName, routingKey string, body []byte, props BasicProperties, deathDepth int, clientLabel string) (int, []*amqpConn, error) {
 	ex, ok := b.exchanges[exchangeName]
 	if !ok {
 		return 0, nil, newChannelError(ReplyNotFound, fmt.Sprintf("no exchange %q in vhost %q", exchangeName, b.cfg.VHost), ClassBasic, MethodBasicPublish)
@@ -1021,7 +1021,7 @@ func (b *Broker) publishLocked(exchangeName, routingKey string, body []byte, pro
 		return 0, nil, nil
 	}
 
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	for _, q := range matchedQueues {
 		b.nextMsgID++
 		msg := &Message{
@@ -1050,9 +1050,9 @@ func (b *Broker) publishLocked(exchangeName, routingKey string, body []byte, pro
 				_ = b.compactLocked()
 			}
 		}
-		deliveries = append(deliveries, b.collectDeliveriesLocked(q)...)
+		notify = append(notify, b.collectDeliveriesLocked(q)...)
 	}
-	return len(matchedQueues), deliveries, nil
+	return len(matchedQueues), notify, nil
 }
 
 func computeExpiresAt(now time.Time, queueTTLMs int64, msgExpStr string) time.Time {
@@ -1075,7 +1075,7 @@ func computeExpiresAt(now time.Time, queueTTLMs int64, msgExpStr string) time.Ti
 	return now.Add(time.Duration(minTTL) * time.Millisecond)
 }
 
-func (b *Broker) deadLetterLocked(q *Queue, msg *Message, reason string) []pendingDelivery {
+func (b *Broker) deadLetterLocked(q *Queue, msg *Message, reason string) []*amqpConn {
 	if !q.HasDLX || msg.DeathCount >= maxDLXDepth {
 		return nil
 	}
@@ -1091,9 +1091,11 @@ func (b *Broker) deadLetterLocked(q *Queue, msg *Message, reason string) []pendi
 	if props.Headers == nil {
 		props.Headers = make(FieldTable)
 	}
-	props.Headers["x-first-death-exchange"] = msg.Exchange
-	props.Headers["x-first-death-queue"] = q.Name
-	props.Headers["x-first-death-reason"] = reason
+	if _, exists := props.Headers["x-first-death-reason"]; !exists {
+		props.Headers["x-first-death-exchange"] = msg.Exchange
+		props.Headers["x-first-death-queue"] = q.Name
+		props.Headers["x-first-death-reason"] = reason
+	}
 	deathEntry := FieldTable{
 		"queue":        q.Name,
 		"reason":       reason,
@@ -1109,12 +1111,12 @@ func (b *Broker) deadLetterLocked(q *Queue, msg *Message, reason string) []pendi
 	}
 
 	b.dlxTotal.Add(1)
-	_, deliveries, _ := b.publishLocked(q.DeadLetterExchange, rk, msg.Body, props, msg.DeathCount+1, "dlx:"+q.Name)
-	return deliveries
+	_, notify, _ := b.publishLocked(q.DeadLetterExchange, rk, msg.Body, props, msg.DeathCount+1, "dlx:"+q.Name)
+	return notify
 }
 
-func (b *Broker) expireQueueHeadLocked(q *Queue, now time.Time) []pendingDelivery {
-	var deliveries []pendingDelivery
+func (b *Broker) expireQueueHeadLocked(q *Queue, now time.Time) []*amqpConn {
+	var notify []*amqpConn
 	for len(q.Ready) > 0 && q.Ready[0].isExpired(now) {
 		expired := q.Ready[0]
 		q.Ready = q.Ready[1:]
@@ -1123,14 +1125,14 @@ func (b *Broker) expireQueueHeadLocked(q *Queue, now time.Time) []pendingDeliver
 				_ = b.compactLocked()
 			}
 		}
-		deliveries = append(deliveries, b.deadLetterLocked(q, expired, "expired")...)
+		notify = append(notify, b.deadLetterLocked(q, expired, "expired")...)
 	}
-	return deliveries
+	return notify
 }
 
 // --- Consume / Cancel / Get / Ack / Nack / Reject / Recover ---
 
-func (b *Broker) Consume(ch *amqpChannel, queueName, consumerTag string, noAck, exclusive bool) (string, []pendingDelivery, error) {
+func (b *Broker) Consume(ch *amqpChannel, queueName, consumerTag string, noAck, exclusive, activateNow bool) (string, []*amqpConn, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -1165,13 +1167,32 @@ func (b *Broker) Consume(ch *amqpChannel, queueName, consumerTag string, noAck, 
 		Channel:   ch,
 		NoAck:     noAck,
 		Exclusive: exclusive,
+		Active:    activateNow,
 	}
 	q.Consumers = append(q.Consumers, cons)
 	q.HadConsumer = true
 	ch.consumers[consumerTag] = cons
 
-	deliveries := b.collectDeliveriesLocked(q)
-	return consumerTag, deliveries, nil
+	var notify []*amqpConn
+	if activateNow {
+		notify = b.collectDeliveriesLocked(q)
+	}
+	return consumerTag, notify, nil
+}
+
+// ActivateConsumer enables a newly registered consumer after Basic.Consume-Ok has been sent,
+// guaranteeing no Basic.Deliver can overtake Basic.Consume-Ok on the wire.
+func (b *Broker) ActivateConsumer(ch *amqpChannel, consumerTag string) {
+	b.mu.Lock()
+	var notify []*amqpConn
+	if cons, ok := ch.consumers[consumerTag]; ok {
+		cons.Active = true
+		if q, ok := b.queues[cons.QueueName]; ok {
+			notify = b.collectDeliveriesLocked(q)
+		}
+	}
+	b.mu.Unlock()
+	flushConns(notify)
 }
 
 func (b *Broker) Cancel(ch *amqpChannel, consumerTag string) error {
@@ -1196,7 +1217,7 @@ func (b *Broker) Cancel(ch *amqpChannel, consumerTag string) error {
 	return nil
 }
 
-func (b *Broker) Get(ch *amqpChannel, queueName string, noAck bool) (*Message, uint64, uint32, []pendingDelivery, error) {
+func (b *Broker) Get(ch *amqpChannel, queueName string, noAck bool) (*Message, uint64, uint32, []*amqpConn, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -1208,9 +1229,9 @@ func (b *Broker) Get(ch *amqpChannel, queueName string, noAck bool) (*Message, u
 		return nil, 0, 0, nil, newChannelError(ReplyResourceLocked, fmt.Sprintf("queue %q is exclusive to another connection", queueName), ClassBasic, MethodBasicGet)
 	}
 
-	dlxDeliveries := b.expireQueueHeadLocked(q, time.Now())
+	notify := b.expireQueueHeadLocked(q, time.Now())
 	if len(q.Ready) == 0 {
-		return nil, 0, 0, dlxDeliveries, nil
+		return nil, 0, 0, notify, nil
 	}
 
 	msg := q.Ready[0]
@@ -1242,7 +1263,7 @@ func (b *Broker) Get(ch *amqpChannel, queueName string, noAck bool) (*Message, u
 		Properties:  msg.Properties.Clone(),
 		Redelivered: msg.Redelivered,
 	}
-	return snap, tag, rem, dlxDeliveries, nil
+	return snap, tag, rem, notify, nil
 }
 
 func (b *Broker) Ack(ch *amqpChannel, deliveryTag uint64, multiple bool) error {
@@ -1253,7 +1274,7 @@ func (b *Broker) Ack(ch *amqpChannel, deliveryTag uint64, multiple bool) error {
 		return err
 	}
 
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	affected := make(map[string]struct{})
 	for _, entry := range entries {
 		delete(ch.unacked, entry.DeliveryTag)
@@ -1276,12 +1297,12 @@ func (b *Broker) Ack(ch *amqpChannel, deliveryTag uint64, multiple bool) error {
 
 	for qName := range affected {
 		if q, ok := b.queues[qName]; ok {
-			deliveries = append(deliveries, b.collectDeliveriesLocked(q)...)
+			notify = append(notify, b.collectDeliveriesLocked(q)...)
 		}
 	}
 	b.mu.Unlock()
 
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 	return nil
 }
 
@@ -1293,7 +1314,7 @@ func (b *Broker) Nack(ch *amqpChannel, deliveryTag uint64, multiple, requeue boo
 		return err
 	}
 
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	affected := make(map[string]struct{})
 	requeueByQueue := make(map[string][]*Message)
 
@@ -1317,7 +1338,7 @@ func (b *Broker) Nack(ch *amqpChannel, deliveryTag uint64, multiple, requeue boo
 						_ = b.compactLocked()
 					}
 				}
-				deliveries = append(deliveries, b.deadLetterLocked(q, entry.Message, "rejected")...)
+				notify = append(notify, b.deadLetterLocked(q, entry.Message, "rejected")...)
 			}
 		}
 		b.nackedTotal.Add(1)
@@ -1330,19 +1351,25 @@ func (b *Broker) Nack(ch *amqpChannel, deliveryTag uint64, multiple, requeue boo
 	}
 	for qName := range affected {
 		if q, ok := b.queues[qName]; ok {
-			deliveries = append(deliveries, b.collectDeliveriesLocked(q)...)
+			notify = append(notify, b.collectDeliveriesLocked(q)...)
 		}
 	}
 	b.mu.Unlock()
 
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 	return nil
 }
 
-func (b *Broker) Recover(ch *amqpChannel) []pendingDelivery {
+// RecoverPrepare requeues all unacked messages on ch while pausing ch deliveries
+// until Basic.Recover-Ok has been sent to the wire.
+func (b *Broker) RecoverPrepare(ch *amqpChannel, pauseChannel bool) []string {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if pauseChannel {
+		ch.pausedForReply = true
+	}
 	if len(ch.unacked) == 0 {
-		b.mu.Unlock()
 		return nil
 	}
 	tags := make([]uint64, 0, len(ch.unacked))
@@ -1367,15 +1394,39 @@ func (b *Broker) Recover(ch *amqpChannel) []pendingDelivery {
 		}
 	}
 
-	var deliveries []pendingDelivery
+	affected := make([]string, 0, len(byQueue))
 	for qName, msgs := range byQueue {
 		if q, ok := b.queues[qName]; ok {
 			q.Ready = append(msgs, q.Ready...)
-			deliveries = append(deliveries, b.collectDeliveriesLocked(q)...)
+			affected = append(affected, qName)
+		}
+	}
+	return affected
+}
+
+// RecoverFinish unpauses ch and dispatches queued messages on all affected queues.
+func (b *Broker) RecoverFinish(ch *amqpChannel, affectedQueues []string) {
+	b.mu.Lock()
+	ch.pausedForReply = false
+	var notify []*amqpConn
+	seen := make(map[string]struct{}, len(affectedQueues))
+	for _, qName := range affectedQueues {
+		seen[qName] = struct{}{}
+		if q, ok := b.queues[qName]; ok {
+			notify = append(notify, b.collectDeliveriesLocked(q)...)
+		}
+	}
+	for _, cons := range ch.consumers {
+		if _, dup := seen[cons.QueueName]; dup {
+			continue
+		}
+		seen[cons.QueueName] = struct{}{}
+		if q, ok := b.queues[cons.QueueName]; ok {
+			notify = append(notify, b.collectDeliveriesLocked(q)...)
 		}
 	}
 	b.mu.Unlock()
-	return deliveries
+	flushConns(notify)
 }
 
 func (b *Broker) SetQos(ch *amqpChannel, prefetchCount uint16, global bool) {
@@ -1385,7 +1436,7 @@ func (b *Broker) SetQos(ch *amqpChannel, prefetchCount uint16, global bool) {
 	} else {
 		ch.consumerPrefetch = prefetchCount
 	}
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	seen := make(map[string]struct{})
 	for _, cons := range ch.consumers {
 		if _, dup := seen[cons.QueueName]; dup {
@@ -1393,17 +1444,17 @@ func (b *Broker) SetQos(ch *amqpChannel, prefetchCount uint16, global bool) {
 		}
 		seen[cons.QueueName] = struct{}{}
 		if q, ok := b.queues[cons.QueueName]; ok {
-			deliveries = append(deliveries, b.collectDeliveriesLocked(q)...)
+			notify = append(notify, b.collectDeliveriesLocked(q)...)
 		}
 	}
 	b.mu.Unlock()
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 }
 
 func (b *Broker) SetChannelFlow(ch *amqpChannel, active bool) {
 	b.mu.Lock()
 	ch.flowActive = active
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	if active {
 		seen := make(map[string]struct{})
 		for _, cons := range ch.consumers {
@@ -1412,12 +1463,12 @@ func (b *Broker) SetChannelFlow(ch *amqpChannel, active bool) {
 			}
 			seen[cons.QueueName] = struct{}{}
 			if q, ok := b.queues[cons.QueueName]; ok {
-				deliveries = append(deliveries, b.collectDeliveriesLocked(q)...)
+				notify = append(notify, b.collectDeliveriesLocked(q)...)
 			}
 		}
 	}
 	b.mu.Unlock()
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 }
 
 func (b *Broker) CloseChannel(ch *amqpChannel) {
@@ -1430,14 +1481,14 @@ func (b *Broker) CloseChannel(ch *amqpChannel) {
 			affected = append(affected, q)
 		}
 	})
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	for _, q := range affected {
 		if cur, ok := b.queues[q.Name]; ok {
-			deliveries = append(deliveries, b.collectDeliveriesLocked(cur)...)
+			notify = append(notify, b.collectDeliveriesLocked(cur)...)
 		}
 	}
 	b.mu.Unlock()
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 }
 
 func selectUnackedLocked(ch *amqpChannel, deliveryTag uint64, multiple bool, classID, methodID uint16) ([]*unackedEntry, error) {
@@ -1448,21 +1499,11 @@ func selectUnackedLocked(ch *amqpChannel, deliveryTag uint64, multiple bool, cla
 		}
 		return []*unackedEntry{entry}, nil
 	}
-	// multiple == true
+	// Per AMQP 0-9-1: multiple=true with deliveryTag=0 selects all unacked deliveries;
+	// any non-zero deliveryTag must exist in the channel's unacked set.
 	if deliveryTag != 0 {
 		if _, ok := ch.unacked[deliveryTag]; !ok {
-			// Check if any tag <= deliveryTag exists; AMQP spec requires error if deliveryTag is unknown
-			// unless deliveryTag == 0.
-			hasAny := false
-			for tag := range ch.unacked {
-				if tag <= deliveryTag {
-					hasAny = true
-					break
-				}
-			}
-			if !hasAny {
-				return nil, newChannelError(ReplyPreconditionFailed, fmt.Sprintf("unknown delivery tag %d", deliveryTag), classID, methodID)
-			}
+			return nil, newChannelError(ReplyPreconditionFailed, fmt.Sprintf("unknown delivery tag %d", deliveryTag), classID, methodID)
 		}
 	}
 	tags := make([]uint64, 0, len(ch.unacked))
@@ -1479,14 +1520,16 @@ func selectUnackedLocked(ch *amqpChannel, deliveryTag uint64, multiple bool, cla
 	return out, nil
 }
 
-// collectDeliveriesLocked pops ready messages from q and assigns them round-robin to eligible consumers.
-func (b *Broker) collectDeliveriesLocked(q *Queue) []pendingDelivery {
+// collectDeliveriesLocked pops ready messages from q, enqueues immutable deliveries
+// onto each target connection's FIFO outbox under b.mu -> c.outMu, and returns the
+// connections to flush once b.mu is released.
+func (b *Broker) collectDeliveriesLocked(q *Queue) []*amqpConn {
 	now := time.Now()
-	deliveries := b.expireQueueHeadLocked(q, now)
+	notify := b.expireQueueHeadLocked(q, now)
 
 	for len(q.Ready) > 0 && len(q.Consumers) > 0 {
 		if q.Ready[0].isExpired(now) {
-			deliveries = append(deliveries, b.expireQueueHeadLocked(q, now)...)
+			notify = append(notify, b.expireQueueHeadLocked(q, now)...)
 			continue
 		}
 
@@ -1519,7 +1562,7 @@ func (b *Broker) collectDeliveriesLocked(q *Queue) []pendingDelivery {
 			}
 		}
 		b.deliveredTotal.Add(1)
-		deliveries = append(deliveries, pendingDelivery{
+		cons.Conn.enqueueDelivery(pendingDelivery{
 			Conn:        cons.Conn,
 			ChannelID:   ch.id,
 			ConsumerTag: cons.Tag,
@@ -1530,8 +1573,9 @@ func (b *Broker) collectDeliveriesLocked(q *Queue) []pendingDelivery {
 			Properties:  msg.Properties.Clone(),
 			Body:        append([]byte(nil), msg.Body...),
 		})
+		notify = append(notify, cons.Conn)
 	}
-	return deliveries
+	return notify
 }
 
 func nextEligibleConsumer(q *Queue) *Consumer {
@@ -1554,7 +1598,10 @@ func consumerCanReceive(c *Consumer) bool {
 	if c == nil || c.Channel == nil || c.Conn == nil {
 		return false
 	}
-	if !c.Channel.flowActive || c.Channel.closed {
+	if !c.Active || c.Conn.closed.Load() {
+		return false
+	}
+	if !c.Channel.flowActive || c.Channel.closed || c.Channel.pausedForReply {
 		return false
 	}
 	if c.NoAck {
@@ -1569,9 +1616,24 @@ func consumerCanReceive(c *Consumer) bool {
 	return true
 }
 
-func dispatchDeliveries(deliveries []pendingDelivery) {
-	for _, d := range deliveries {
-		_ = d.Conn.sendBasicDeliver(d)
+func flushConns(conns []*amqpConn) {
+	if len(conns) == 0 {
+		return
+	}
+	if len(conns) == 1 {
+		conns[0].flushDeliveries()
+		return
+	}
+	seen := make(map[*amqpConn]struct{}, len(conns))
+	for _, c := range conns {
+		if c == nil {
+			continue
+		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		c.flushDeliveries()
 	}
 }
 
@@ -1694,10 +1756,10 @@ type QueueView struct {
 func (b *Broker) ListQueues() []QueueView {
 	b.mu.Lock()
 	now := time.Now()
-	var deliveries []pendingDelivery
+	var notify []*amqpConn
 	out := make([]QueueView, 0, len(b.queues))
 	for _, q := range b.queues {
-		deliveries = append(deliveries, b.expireQueueHeadLocked(q, now)...)
+		notify = append(notify, b.expireQueueHeadLocked(q, now)...)
 		out = append(out, QueueView{
 			Name:                 q.Name,
 			Durable:              q.Durable,
@@ -1714,7 +1776,7 @@ func (b *Broker) ListQueues() []QueueView {
 		})
 	}
 	b.mu.Unlock()
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
@@ -1777,7 +1839,7 @@ func (b *Broker) PeekQueue(queueName string, limit int) ([]PeekMessage, int, err
 		b.mu.Unlock()
 		return nil, 0, fmt.Errorf("queue %q not found", queueName)
 	}
-	dlxDeliveries := b.expireQueueHeadLocked(q, time.Now())
+	notify := b.expireQueueHeadLocked(q, time.Now())
 	total := len(q.Ready)
 	n := total
 	if n > limit {
@@ -1805,7 +1867,7 @@ func (b *Broker) PeekQueue(queueName string, limit int) ([]PeekMessage, int, err
 		})
 	}
 	b.mu.Unlock()
-	dispatchDeliveries(dlxDeliveries)
+	flushConns(notify)
 	return out, total, nil
 }
 

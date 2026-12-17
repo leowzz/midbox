@@ -10,6 +10,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1098,6 +1099,404 @@ func TestAMQPEdgeCases(t *testing.T) {
 			t.Fatalf("expected FrameHeartbeat from server, got type=%d err=%v", f.Type, err)
 		}
 	})
+}
+
+func TestMalformedAndNestedFrames(t *testing.T) {
+	// 1. Deeply nested AMQP field arrays (> maxFieldNestingDepth) rejected without stack overflow.
+	var payload []byte
+	for i := 0; i < maxFieldNestingDepth+5; i++ {
+		var w Writer
+		w.U8('A')
+		w.LongBytes(payload)
+		payload = w.Bytes()
+	}
+	var root Writer
+	root.ShortStr("deep")
+	root.b = append(root.b, payload...)
+	var tableBuf Writer
+	tableBuf.LongBytes(root.Bytes())
+	if _, err := NewReader(tableBuf.Bytes()).Table(); err == nil {
+		t.Fatal("expected deeply nested field table to fail decoding")
+	}
+
+	svc := startTestService(t, t.TempDir(), map[string]any{"username": "guest", "password": "guest", "fsync": "no"})
+	addr := svc.Addr()
+
+	// 2. Method interleaved while Basic.Publish awaits Header -> 505 UNEXPECTED_FRAME
+	t.Run("interleaved_method_during_publish", func(t *testing.T) {
+		cli, err := dialAMQPRaw(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli.close()
+		if _, err := cli.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := cli.openChannel(1); err != nil {
+			t.Fatal(err)
+		}
+		var pubW Writer
+		pubW.MethodHeader(ClassBasic, MethodBasicPublish)
+		pubW.U16(0)
+		pubW.ShortStr("")
+		pubW.ShortStr("q")
+		pubW.Bits(false, false)
+		if err := cli.writeFrame(FrameMethod, 1, pubW.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		// Send Queue.Declare instead of FrameHeader
+		var qW Writer
+		qW.MethodHeader(ClassQueue, MethodQueueDeclare)
+		qW.U16(0)
+		qW.ShortStr("q")
+		qW.Bits(false, false, false, false, false)
+		_ = qW.Table(nil)
+		if err := cli.writeFrame(FrameMethod, 1, qW.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		_, cls, meth, rd, err := cli.readMethod(2 * time.Second)
+		if err != nil || cls != ClassConnection || meth != MethodConnectionClose {
+			t.Fatalf("expected Connection.Close, got (%d,%d) err=%v", cls, meth, err)
+		}
+		code, _ := rd.U16()
+		if code != ReplyUnexpectedFrame {
+			t.Fatalf("expected 505 UNEXPECTED_FRAME, got %d", code)
+		}
+	})
+
+	// 3. Header frame on unopened channel -> 504 CHANNEL_ERROR; wrong classID -> 505 UNEXPECTED_FRAME
+	t.Run("header_unopened_channel_and_bad_class", func(t *testing.T) {
+		cli, err := dialAMQPRaw(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli.close()
+		if _, err := cli.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		hdr, _ := EncodeHeaderPayload(0, BasicProperties{})
+		if err := cli.writeFrame(FrameHeader, 9, hdr); err != nil {
+			t.Fatal(err)
+		}
+		_, cls, meth, rd, err := cli.readMethod(2 * time.Second)
+		if err != nil || cls != ClassConnection || meth != MethodConnectionClose {
+			t.Fatalf("expected Connection.Close, got (%d,%d) err=%v", cls, meth, err)
+		}
+		if code, _ := rd.U16(); code != ReplyChannelError {
+			t.Fatalf("expected 504 CHANNEL_ERROR, got %d", code)
+		}
+
+		// Bad classID in header frame
+		cli2, err := dialAMQPRaw(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli2.close()
+		if _, err := cli2.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := cli2.openChannel(1); err != nil {
+			t.Fatal(err)
+		}
+		var pubW Writer
+		pubW.MethodHeader(ClassBasic, MethodBasicPublish)
+		pubW.U16(0)
+		pubW.ShortStr("")
+		pubW.ShortStr("q")
+		pubW.Bits(false, false)
+		_ = cli2.writeFrame(FrameMethod, 1, pubW.Bytes())
+		var badHdr Writer
+		badHdr.U16(ClassQueue) // invalid header class (must be ClassBasic=60)
+		badHdr.U16(0)
+		badHdr.U64(0)
+		badHdr.U16(0)
+		_ = cli2.writeFrame(FrameHeader, 1, badHdr.Bytes())
+		_, cls, meth, rd, err = cli2.readMethod(2 * time.Second)
+		if err != nil || cls != ClassConnection || meth != MethodConnectionClose {
+			t.Fatalf("expected Connection.Close, got (%d,%d) err=%v", cls, meth, err)
+		}
+		if code, _ := rd.U16(); code != ReplyUnexpectedFrame {
+			t.Fatalf("expected 505 UNEXPECTED_FRAME, got %d", code)
+		}
+	})
+
+	// 4. Unknown non-zero deliveryTag with multiple=true -> 406 PRECONDITION_FAILED
+	t.Run("unknown_nonzero_multiple_ack", func(t *testing.T) {
+		cli, err := dialAMQPRaw(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli.close()
+		if _, err := cli.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := cli.openChannel(1); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := cli.declareQueue(1, "ack.test", false, false, false, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := cli.publish(1, "", "ack.test", false, BasicProperties{}, []byte("one")); err != nil {
+			t.Fatal(err)
+		}
+		ok, dtag, _, _, _, err := cli.basicGet(1, "ack.test", false)
+		if err != nil || !ok || dtag != 1 {
+			t.Fatalf("basicGet failed: ok=%v dtag=%d err=%v", ok, dtag, err)
+		}
+		// Ack non-existent tag 99 with multiple=true must return 406 PRECONDITION_FAILED
+		if err := cli.basicAck(1, 99, true); err != nil {
+			t.Fatal(err)
+		}
+		_, cls, meth, rd, err := cli.readMethod(2 * time.Second)
+		if err != nil || cls != ClassChannel || meth != MethodChannelClose {
+			t.Fatalf("expected Channel.Close(406), got (%d,%d) err=%v", cls, meth, err)
+		}
+		if code, _ := rd.U16(); code != ReplyPreconditionFailed {
+			t.Fatalf("expected 406 PRECONDITION_FAILED, got %d", code)
+		}
+	})
+}
+
+func TestConcurrentPublishOrderingAndConsumeOk(t *testing.T) {
+	svc := startTestService(t, t.TempDir(), map[string]any{"username": "guest", "password": "guest", "fsync": "no"})
+	addr := svc.Addr()
+
+	setup, err := dialAMQPRaw(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.openChannel(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := setup.declareQueue(1, "order.q", false, false, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate 10 messages so activation immediately triggers deliveries.
+	for i := 0; i < 10; i++ {
+		if err := setup.publish(1, "", "order.q", false, BasicProperties{}, []byte("pre")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup.close()
+
+	const numPubs = 4
+	const perPub = 40
+	totalMsgs := 10 + numPubs*perPub
+
+	// Launch concurrent publishers racing with Basic.Consume
+	startCh := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan error, numPubs)
+	for p := 0; p < numPubs; p++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			cli, err := dialAMQPRaw(addr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			defer cli.close()
+			if _, err := cli.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+				errCh <- err
+				return
+			}
+			if err := cli.openChannel(1); err != nil {
+				errCh <- err
+				return
+			}
+			<-startCh
+			for i := 0; i < perPub; i++ {
+				if err := cli.publish(1, "", "order.q", false, BasicProperties{}, []byte(fmt.Sprintf("p%d-%d", id, i))); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(p)
+	}
+
+	cons, err := dialAMQPRaw(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cons.close()
+	if _, err := cons.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := cons.openChannel(1); err != nil {
+		t.Fatal(err)
+	}
+
+	close(startCh)
+	// Basic.Consume must ALWAYS receive Consume-Ok before any Basic.Deliver!
+	tag, err := cons.basicConsume(1, "order.q", "ordered-c", false)
+	if err != nil || tag != "ordered-c" {
+		t.Fatalf("basicConsume failed (or Deliver preceded Consume-Ok): tag=%q err=%v", tag, err)
+	}
+
+	// Verify strictly monotonic delivery tags 1..totalMsgs
+	for wantTag := uint64(1); wantTag <= uint64(totalMsgs); wantTag++ {
+		_, cls, meth, rd, err := cons.readMethod(5 * time.Second)
+		if err != nil || cls != ClassBasic || meth != MethodBasicDeliver {
+			t.Fatalf("deliver #%d failed: (%d,%d) err=%v", wantTag, cls, meth, err)
+		}
+		_, _ = rd.ShortStr()
+		gotTag, _ := rd.U64()
+		if gotTag != wantTag {
+			t.Fatalf("out-of-order deliveryTag on wire: got %d want %d", gotTag, wantTag)
+		}
+		if _, _, err := cons.readContent(5 * time.Second); err != nil {
+			t.Fatalf("readContent #%d: %v", wantTag, err)
+		}
+	}
+	if err := cons.basicAck(1, uint64(totalMsgs), true); err != nil {
+		t.Fatal(err)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("publisher error: %v", err)
+	}
+}
+
+func TestMultiHopDLXPreservesFirstDeath(t *testing.T) {
+	svc := startTestService(t, t.TempDir(), map[string]any{"username": "guest", "password": "guest", "fsync": "no"})
+	cli, err := dialAMQPRaw(svc.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.close()
+	if _, err := cli.handshake("PLAIN", "guest", "guest", "/", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.openChannel(1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cli.declareExchange(1, "ex.hop.a", ExchangeDirect, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.declareExchange(1, "dlx.hop.1", ExchangeDirect, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.declareExchange(1, "dlx.hop.2", ExchangeDirect, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := cli.declareQueue(1, "dlx.hop.c", false, false, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := cli.declareQueue(1, "dlx.hop.b", false, false, false, false, FieldTable{
+		"x-dead-letter-exchange":    "dlx.hop.2",
+		"x-dead-letter-routing-key": "rk.c",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := cli.declareQueue(1, "dlx.hop.a", false, false, false, false, FieldTable{
+		"x-dead-letter-exchange":    "dlx.hop.1",
+		"x-dead-letter-routing-key": "rk.b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.bindQueue(1, "dlx.hop.a", "ex.hop.a", "rk.a", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.bindQueue(1, "dlx.hop.b", "dlx.hop.1", "rk.b", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.bindQueue(1, "dlx.hop.c", "dlx.hop.2", "rk.c", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cli.publish(1, "ex.hop.a", "rk.a", false, BasicProperties{}, []byte("hop-msg")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject from hop A -> lands in hop B
+	ok, tagA, _, _, _, err := cli.basicGet(1, "dlx.hop.a", false)
+	if err != nil || !ok {
+		t.Fatalf("get hop.a failed: ok=%v err=%v", ok, err)
+	}
+	if err := cli.basicNack(1, tagA, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject from hop B -> lands in hop C
+	ok, tagB, _, _, _, err := cli.basicGet(1, "dlx.hop.b", false)
+	if err != nil || !ok {
+		t.Fatalf("get hop.b failed: ok=%v err=%v", ok, err)
+	}
+	if err := cli.basicNack(1, tagB, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify hop C preserves original x-first-death-* from hop A and has 2 x-death entries
+	ok, _, _, bodyC, propsC, err := cli.basicGet(1, "dlx.hop.c", true)
+	if err != nil || !ok || string(bodyC) != "hop-msg" {
+		t.Fatalf("get hop.c failed: ok=%v body=%q err=%v", ok, bodyC, err)
+	}
+	if propsC.Headers["x-first-death-queue"] != "dlx.hop.a" ||
+		propsC.Headers["x-first-death-exchange"] != "ex.hop.a" ||
+		propsC.Headers["x-first-death-reason"] != "rejected" {
+		t.Fatalf("x-first-death-* overwritten on second hop: %+v", propsC.Headers)
+	}
+	deaths, _ := propsC.Headers["x-death"].([]any)
+	if len(deaths) != 2 {
+		t.Fatalf("expected 2 x-death entries, got %d (%+v)", len(deaths), deaths)
+	}
+}
+
+func TestWALReplayLargeDurableMessage(t *testing.T) {
+	dir := t.TempDir()
+	st, err := newStore(dir, "always")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.LoadMessages(); err != nil {
+		t.Fatal(err)
+	}
+	// 13 MiB raw body -> ~17.3 MiB base64 JSONL line (> old 16 MiB bufio.Scanner cap)
+	largeBody := bytes.Repeat([]byte("L"), 13*1024*1024)
+	if _, err := st.AppendEnqueue("big.q", PersistedMessage{
+		ID:         1,
+		Exchange:   "",
+		RoutingKey: "big.q",
+		Body:       largeBody,
+		EnqueuedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendEnqueue("big.q", PersistedMessage{
+		ID:         2,
+		Exchange:   "",
+		RoutingKey: "big.q",
+		Body:       []byte("after-large"),
+		EnqueuedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := newStore(dir, "everysec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	qs, maxID, err := st2.LoadMessages()
+	if err != nil {
+		t.Fatalf("LoadMessages large WAL failed: %v", err)
+	}
+	if maxID != 2 || len(qs["big.q"]) != 2 {
+		t.Fatalf("expected 2 recovered messages (maxID=2), got maxID=%d len=%d", maxID, len(qs["big.q"]))
+	}
+	if len(qs["big.q"][0].Body) != len(largeBody) || string(qs["big.q"][1].Body) != "after-large" {
+		t.Fatalf("recovered large message mismatch: len0=%d body1=%q", len(qs["big.q"][0].Body), qs["big.q"][1].Body)
+	}
 }
 
 func BenchmarkAMQPPublishConsume(b *testing.B) {

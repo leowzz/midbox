@@ -2,8 +2,10 @@ package rabbitmq
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -212,44 +214,56 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 	}
 
 	// 2. Replay messages.wal if present.
+	// Use bufio.Reader.ReadBytes('\n') instead of bufio.Scanner so durable messages
+	// up to the 64 MiB body limit (~86 MiB base64 JSONL) replay without ErrTooLong.
 	if f, err := os.Open(s.walPath); err == nil {
 		if st, err := f.Stat(); err == nil {
 			s.walBytes = st.Size()
 			s.walSize.Store(st.Size())
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-		for sc.Scan() {
-			line := sc.Bytes()
-			if len(line) == 0 {
-				continue
-			}
-			var entry walEntry
-			if err := json.Unmarshal(line, &entry); err != nil {
-				// Ignore truncated tail line from unclean shutdown.
-				continue
-			}
-			s.walOps++
-			switch entry.Op {
-			case "enq":
-				if entry.Msg != nil {
-					if entry.Msg.ID > maxID {
-						maxID = entry.Msg.ID
+		br := bufio.NewReaderSize(f, 64*1024)
+		for {
+			line, readErr := br.ReadBytes('\n')
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				var entry walEntry
+				if err := json.Unmarshal(trimmed, &entry); err != nil {
+					// Ignore truncated tail line only when hitting EOF from unclean shutdown.
+					if !errors.Is(readErr, io.EOF) {
+						_ = f.Close()
+						return nil, 0, err
 					}
-					queues[entry.Queue] = append(queues[entry.Queue], *entry.Msg)
+					break
 				}
-			case "ack":
-				list := queues[entry.Queue]
-				for i := range list {
-					if list[i].ID == entry.ID {
-						queues[entry.Queue] = append(list[:i], list[i+1:]...)
-						break
+				s.walOps++
+				switch entry.Op {
+				case "enq":
+					if entry.Msg != nil {
+						if entry.Msg.ID > maxID {
+							maxID = entry.Msg.ID
+						}
+						queues[entry.Queue] = append(queues[entry.Queue], *entry.Msg)
 					}
+				case "ack":
+					list := queues[entry.Queue]
+					for i := range list {
+						if list[i].ID == entry.ID {
+							queues[entry.Queue] = append(list[:i], list[i+1:]...)
+							break
+						}
+					}
+				case "purge":
+					queues[entry.Queue] = nil
+				case "delq":
+					delete(queues, entry.Queue)
 				}
-			case "purge":
-				queues[entry.Queue] = nil
-			case "delq":
-				delete(queues, entry.Queue)
+			}
+			if readErr != nil {
+				if errors.Is(readErr, io.EOF) {
+					break
+				}
+				_ = f.Close()
+				return nil, 0, readErr
 			}
 		}
 		_ = f.Close()

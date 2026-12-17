@@ -29,6 +29,7 @@ type amqpChannel struct {
 	conn             *amqpConn
 	flowActive       bool
 	closed           bool
+	pausedForReply   bool
 	confirmMode      bool
 	publishSeq       uint64
 	deliveryTag      uint64
@@ -47,6 +48,8 @@ type amqpConn struct {
 	reader        *bufio.Reader
 	writer        *bufio.Writer
 	writeMu       sync.Mutex
+	outMu         sync.Mutex
+	pendingOut    []pendingDelivery
 	closed        atomic.Bool
 	closeCh       chan struct{}
 	connectedAt   time.Time
@@ -105,8 +108,70 @@ func (c *amqpConn) closeNow() {
 	if c.closed.Swap(true) {
 		return
 	}
+	c.outMu.Lock()
+	c.pendingOut = nil
+	c.outMu.Unlock()
 	close(c.closeCh)
 	_ = c.raw.Close()
+}
+
+func (c *amqpConn) enqueueDelivery(d pendingDelivery) {
+	c.outMu.Lock()
+	if !c.closed.Load() {
+		c.pendingOut = append(c.pendingOut, d)
+	}
+	c.outMu.Unlock()
+}
+
+func (c *amqpConn) flushDeliveries() {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	for {
+		c.outMu.Lock()
+		if len(c.pendingOut) == 0 {
+			c.outMu.Unlock()
+			return
+		}
+		if c.closed.Load() {
+			c.pendingOut = nil
+			c.outMu.Unlock()
+			return
+		}
+		batch := c.pendingOut
+		c.pendingOut = nil
+		c.outMu.Unlock()
+
+		for _, d := range batch {
+			if err := c.writeBasicDeliverLocked(d); err != nil {
+				return
+			}
+		}
+		if err := c.writer.Flush(); err != nil {
+			return
+		}
+	}
+}
+
+func (c *amqpConn) writeBasicDeliverLocked(d pendingDelivery) error {
+	var w Writer
+	w.MethodHeader(ClassBasic, MethodBasicDeliver)
+	w.ShortStr(d.ConsumerTag)
+	w.U64(d.DeliveryTag)
+	w.Bool(d.Redelivered)
+	w.ShortStr(d.Exchange)
+	w.ShortStr(d.RoutingKey)
+
+	frames, err := c.buildContentFrames(d.ChannelID, w.Bytes(), d.Properties, d.Body)
+	if err != nil {
+		return err
+	}
+	for _, f := range frames {
+		if _, err := c.writer.Write(f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *amqpConn) writeFrames(frames ...[]byte) error {
@@ -152,22 +217,6 @@ func (c *amqpConn) buildContentFrames(channel uint16, methodPayload []byte, prop
 		frames = append(frames, EncodeFrame(FrameBody, channel, body[off:end]))
 	}
 	return frames, nil
-}
-
-func (c *amqpConn) sendBasicDeliver(d pendingDelivery) error {
-	var w Writer
-	w.MethodHeader(ClassBasic, MethodBasicDeliver)
-	w.ShortStr(d.ConsumerTag)
-	w.U64(d.DeliveryTag)
-	w.Bool(d.Redelivered)
-	w.ShortStr(d.Exchange)
-	w.ShortStr(d.RoutingKey)
-
-	frames, err := c.buildContentFrames(d.ChannelID, w.Bytes(), d.Properties, d.Body)
-	if err != nil {
-		return err
-	}
-	return c.writeFrames(frames...)
 }
 
 func (c *amqpConn) sendBasicReturn(channel uint16, code uint16, text, exchange, routingKey string, props BasicProperties, body []byte) error {
@@ -570,6 +619,12 @@ func (c *amqpConn) handleMethodFrame(chID uint16, payload []byte) bool {
 		return true
 	}
 
+	if ch.pendingPub != nil && !(classID == ClassChannel && (methodID == MethodChannelClose || methodID == MethodChannelCloseOk)) {
+		c.broker.errorCount.Add(1)
+		_ = c.sendConnectionClose(ReplyUnexpectedFrame, "expected content header or body frame", classID, methodID)
+		return false
+	}
+
 	var opErr error
 	switch classID {
 	case ClassChannel:
@@ -914,9 +969,11 @@ func (c *amqpConn) handleBasicMethod(ch *amqpChannel, methodID uint16, r *Reader
 		noAck := bits&(1<<1) != 0
 		exclusive := bits&(1<<2) != 0
 		noWait := bits&(1<<3) != 0
-		_, _ = r.Table() // arguments
+		if _, err := r.Table(); err != nil {
+			return newConnectionError(ReplyFrameError, "malformed basic.consume arguments", ClassBasic, methodID)
+		}
 
-		tag, deliveries, err := c.broker.Consume(ch, queueName, consumerTag, noAck, exclusive)
+		tag, notify, err := c.broker.Consume(ch, queueName, consumerTag, noAck, exclusive, noWait)
 		if err != nil {
 			return err
 		}
@@ -927,9 +984,11 @@ func (c *amqpConn) handleBasicMethod(ch *amqpChannel, methodID uint16, r *Reader
 			if err := c.sendMethod(ch.id, w.Bytes()); err != nil {
 				return err
 			}
+			// Activate only after Basic.Consume-Ok is on the wire so no Basic.Deliver can overtake it.
+			c.broker.ActivateConsumer(ch, tag)
+		} else {
+			flushConns(notify)
 		}
-		// Send Consume-Ok BEFORE any Basic.Deliver frames!
-		dispatchDeliveries(deliveries)
 		return nil
 
 	case MethodBasicCancel:
@@ -988,11 +1047,11 @@ func (c *amqpConn) handleBasicMethod(ch *amqpChannel, methodID uint16, r *Reader
 		if err != nil {
 			return newConnectionError(ReplyFrameError, "malformed basic.get", ClassBasic, methodID)
 		}
-		msg, dtag, remaining, dlxDeliveries, err := c.broker.Get(ch, queueName, noAck)
+		msg, dtag, remaining, notify, err := c.broker.Get(ch, queueName, noAck)
 		if err != nil {
 			return err
 		}
-		dispatchDeliveries(dlxDeliveries)
+		flushConns(notify)
 		if msg == nil {
 			var w Writer
 			w.MethodHeader(ClassBasic, MethodBasicGetEmpty)
@@ -1038,19 +1097,20 @@ func (c *amqpConn) handleBasicMethod(ch *amqpChannel, methodID uint16, r *Reader
 
 	case MethodBasicRecover:
 		_, _ = r.Bool() // requeue
-		deliveries := c.broker.Recover(ch)
+		affected := c.broker.RecoverPrepare(ch, true)
 		var w Writer
 		w.MethodHeader(ClassBasic, MethodBasicRecoverOk)
 		if err := c.sendMethod(ch.id, w.Bytes()); err != nil {
+			c.broker.RecoverFinish(ch, affected)
 			return err
 		}
-		dispatchDeliveries(deliveries)
+		c.broker.RecoverFinish(ch, affected)
 		return nil
 
 	case MethodBasicRecoverAsync:
 		_, _ = r.Bool() // requeue
-		deliveries := c.broker.Recover(ch)
-		dispatchDeliveries(deliveries)
+		affected := c.broker.RecoverPrepare(ch, false)
+		c.broker.RecoverFinish(ch, affected)
 		return nil
 
 	default:
@@ -1078,17 +1138,34 @@ func (c *amqpConn) handleConfirmMethod(ch *amqpChannel, methodID uint16, r *Read
 }
 
 func (c *amqpConn) handleHeaderFrame(chID uint16, payload []byte) bool {
+	if chID == 0 {
+		c.broker.errorCount.Add(1)
+		_ = c.sendConnectionClose(ReplyChannelError, "content header on channel 0", 0, 0)
+		return false
+	}
 	ch, ok := c.channels[chID]
-	if !ok || ch.closed {
+	if !ok {
+		c.broker.errorCount.Add(1)
+		_ = c.sendConnectionClose(ReplyChannelError, fmt.Sprintf("channel %d is not open", chID), 0, 0)
+		return false
+	}
+	if ch.closed {
 		return true
 	}
 	if ch.pendingPub == nil || ch.pendingPub.hasHeader {
+		c.broker.errorCount.Add(1)
 		_ = c.sendConnectionClose(ReplyUnexpectedFrame, "unexpected content header frame", 0, 0)
 		return false
 	}
-	_, bodySize, props, err := DecodeHeaderPayload(payload)
+	classID, bodySize, props, err := DecodeHeaderPayload(payload)
 	if err != nil {
+		c.broker.errorCount.Add(1)
 		_ = c.sendConnectionClose(ReplyFrameError, "malformed content header: "+err.Error(), 0, 0)
+		return false
+	}
+	if classID != ClassBasic {
+		c.broker.errorCount.Add(1)
+		_ = c.sendConnectionClose(ReplyUnexpectedFrame, fmt.Sprintf("unexpected content header class %d", classID), classID, 0)
 		return false
 	}
 	ch.pendingPub.hasHeader = true
@@ -1096,21 +1173,37 @@ func (c *amqpConn) handleHeaderFrame(chID uint16, payload []byte) bool {
 	ch.pendingPub.props = props
 	if bodySize > 0 {
 		if bodySize > 64*1024*1024 {
+			c.broker.errorCount.Add(1)
 			_ = c.sendConnectionClose(ReplyContentTooLarge, "message body exceeds 64 MiB limit", ClassBasic, MethodBasicPublish)
 			return false
 		}
-		ch.pendingPub.body = make([]byte, 0, bodySize)
+		initCap := bodySize
+		if initCap > 64*1024 {
+			initCap = 64 * 1024
+		}
+		ch.pendingPub.body = make([]byte, 0, initCap)
 		return true
 	}
 	return c.finishPublish(ch)
 }
 
 func (c *amqpConn) handleBodyFrame(chID uint16, payload []byte) bool {
+	if chID == 0 {
+		c.broker.errorCount.Add(1)
+		_ = c.sendConnectionClose(ReplyChannelError, "content body on channel 0", 0, 0)
+		return false
+	}
 	ch, ok := c.channels[chID]
-	if !ok || ch.closed {
+	if !ok {
+		c.broker.errorCount.Add(1)
+		_ = c.sendConnectionClose(ReplyChannelError, fmt.Sprintf("channel %d is not open", chID), 0, 0)
+		return false
+	}
+	if ch.closed {
 		return true
 	}
 	if ch.pendingPub == nil || !ch.pendingPub.hasHeader {
+		c.broker.errorCount.Add(1)
 		_ = c.sendConnectionClose(ReplyUnexpectedFrame, "unexpected content body frame", 0, 0)
 		return false
 	}
@@ -1119,6 +1212,7 @@ func (c *amqpConn) handleBodyFrame(chID uint16, payload []byte) bool {
 		return true
 	}
 	if uint64(len(ch.pendingPub.body)) > ch.pendingPub.bodySize {
+		c.broker.errorCount.Add(1)
 		_ = c.sendConnectionClose(ReplyFrameError, "content body exceeded declared body size", 0, 0)
 		return false
 	}
@@ -1129,7 +1223,7 @@ func (c *amqpConn) finishPublish(ch *amqpChannel) bool {
 	pub := ch.pendingPub
 	ch.pendingPub = nil
 
-	routed, deliveries, err := c.broker.PublishCollect(pub.exchange, pub.routingKey, pub.body, pub.props, c.remoteAddr)
+	routed, notify, err := c.broker.PublishCollect(pub.exchange, pub.routingKey, pub.body, pub.props, c.remoteAddr)
 	if err != nil {
 		return c.handleProtocolError(ch, err)
 	}
@@ -1150,6 +1244,6 @@ func (c *amqpConn) finishPublish(ch *amqpChannel) bool {
 			return false
 		}
 	}
-	dispatchDeliveries(deliveries)
+	flushConns(notify)
 	return true
 }
