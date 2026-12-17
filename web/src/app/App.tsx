@@ -5,7 +5,7 @@ import { Toast } from "@/components/ui";
 import { resolveWorkbench } from "@/workbenches/registry";
 import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
-import { NewWorkspaceModal, ServiceConfigModal } from "./Modals";
+import { NewWorkspaceModal, ServiceConfigDrawer } from "./Modals";
 import { OverviewPage } from "./OverviewPage";
 import { MobileBar, MobileNav, Sidebar } from "./Sidebar";
 
@@ -20,6 +20,7 @@ function readInitialTheme(): "light" | "dark" {
 export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [view, setView] = useState<string>("overview");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [activeProject, setActiveProject] = useState<string>("default");
@@ -35,6 +36,13 @@ export function App() {
     isError: false,
   });
   const toastTimerRef = useRef<number | undefined>(undefined);
+
+  // Proposal A: auto-collapse global sidebar into a 56px rail on service workbenches,
+  // auto-expand on Overview / Catalog; users can still override anytime via ⌘B.
+  const isWorkbenchView = view !== "overview" && view !== "catalog";
+  useEffect(() => {
+    setSidebarCollapsed(isWorkbenchView);
+  }, [isWorkbenchView]);
 
   const showToast = useCallback((msg: string, isError = false) => {
     setToastState({ msg, isError });
@@ -69,6 +77,10 @@ export function App() {
     setTheme((t) => (t === "light" ? "dark" : "light"));
   }, []);
 
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((c) => !c);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
       const [ov, projRes] = await Promise.all([api.overview(), api.listProjects()]);
@@ -95,10 +107,9 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((open) => !open);
-      } else if (e.key === "Escape") {
-        setPaletteOpen(false);
-        setNewProjOpen(false);
-        setConfigTarget(null);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarCollapsed((c) => !c);
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -165,9 +176,25 @@ export function App() {
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
       { id: "v-overview", label: "Go to Overview", hint: "View", run: () => setView("overview") },
-      { id: "v-catalog", label: "Go to Engine Catalog", hint: "View", run: () => setView("catalog") },
+      {
+        id: "v-catalog",
+        label: "Go to Engine Catalog",
+        hint: "View",
+        run: () => setView("catalog"),
+      },
+      {
+        id: "a-sidebar",
+        label: sidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar to Rail",
+        hint: "⌘B",
+        run: toggleSidebar,
+      },
       { id: "a-refresh", label: "Refresh Metrics", hint: "Action", run: () => void refreshAll() },
-      { id: "a-new-ws", label: "New Workspace", hint: "Action", run: () => setNewProjOpen(true) },
+      {
+        id: "a-new-ws",
+        label: "New Workspace",
+        hint: "Action",
+        run: () => setNewProjOpen(true),
+      },
       { id: "a-theme", label: "Toggle Light / Dark Theme", hint: "Theme", run: toggleTheme },
     ];
 
@@ -188,7 +215,7 @@ export function App() {
       items.push({
         id: `cfg-${s.meta.type}`,
         label: `Configure ${s.meta.display_name}`,
-        hint: "Config",
+        hint: "Drawer",
         run: () => setConfigTarget(s),
       });
     }
@@ -204,7 +231,17 @@ export function App() {
       }
     }
     return items;
-  }, [activeProject, handleActivateProject, handleServiceAction, projects, refreshAll, services, toggleTheme]);
+  }, [
+    activeProject,
+    handleActivateProject,
+    handleServiceAction,
+    projects,
+    refreshAll,
+    services,
+    sidebarCollapsed,
+    toggleSidebar,
+    toggleTheme,
+  ]);
 
   const activeService = useMemo(
     () => services.find((s) => s.meta.type === view) ?? null,
@@ -214,7 +251,7 @@ export function App() {
   const ActiveWorkbench = activeService ? resolveWorkbench(activeService) : null;
 
   return (
-    <div className="grid grid-cols-1 grid-rows-[auto_1fr_auto] md:grid-cols-[216px_1fr] md:grid-rows-1 h-screen overflow-hidden">
+    <div className="flex flex-col md:flex-row h-screen overflow-hidden">
       <Sidebar
         version={overview?.version || "0.1.0"}
         activeView={view}
@@ -223,6 +260,8 @@ export function App() {
         services={services}
         dataDir={overview?.data_dir || ""}
         theme={theme}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={toggleSidebar}
         onSelectView={setView}
         onSelectProject={(n) => void handleActivateProject(n)}
         onNewProject={() => setNewProjOpen(true)}
@@ -238,10 +277,11 @@ export function App() {
         projects={projects}
         theme={theme}
         onSelectProject={(n) => void handleActivateProject(n)}
+        onOpenPalette={() => setPaletteOpen(true)}
         onToggleTheme={toggleTheme}
       />
 
-      <main className="flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
         {view === "overview" && (
           <OverviewPage
             overview={overview}
@@ -273,6 +313,7 @@ export function App() {
               onCopy={(t) => void copyText(t)}
               onToast={showToast}
               onRefresh={refreshAll}
+              onConfigure={setConfigTarget}
               onServiceAction={handleServiceAction}
             />
           </Suspense>
@@ -281,7 +322,7 @@ export function App() {
 
       <MobileNav activeView={view} services={services} onSelectView={setView} />
 
-      <ServiceConfigModal
+      <ServiceConfigDrawer
         service={configTarget}
         onClose={() => setConfigTarget(null)}
         onSave={handleSaveConfig}

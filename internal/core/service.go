@@ -35,6 +35,7 @@ type ServiceMeta struct {
 	DefaultHost string       `json:"default_host"`
 	DefaultPort int          `json:"default_port"`
 	Description string       `json:"description"`
+	Workbench   string       `json:"workbench,omitempty"` // UI workbench key (e.g. "redis", "sql", "stream", "document")
 	Options     []OptionSpec `json:"options,omitempty"`
 }
 

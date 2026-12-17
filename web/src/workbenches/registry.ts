@@ -7,6 +7,7 @@ export interface WorkbenchProps {
   onCopy: (text: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
   onRefresh: () => Promise<void>;
+  onConfigure: (service: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => Promise<void>;
 }
 
@@ -15,7 +16,8 @@ type LazyWorkbench = LazyExoticComponent<ComponentType<WorkbenchProps>>;
 const FallbackWorkbench = lazy(() => import("./fallback/FallbackWorkbench"));
 
 // Register dedicated lazy-loaded workbenches here as new middlewares land:
-// sql (mysql/postgres), s3, stream (kafka/mqtt), json (mongo/es/vector)...
+// sql (mysql/postgres), storage (s3), stream (kafka), pubsub (mqtt),
+// document (mongo), search (es), vector (qdrant)...
 const WORKBENCH_REGISTRY: Record<string, LazyWorkbench> = {
   redis: lazy(() => import("./redis/RedisWorkbench")),
 };

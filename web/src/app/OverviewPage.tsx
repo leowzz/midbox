@@ -1,7 +1,8 @@
-import { Database, RefreshCw, RotateCw, SlidersHorizontal } from "lucide-react";
+import { RefreshCw, RotateCw, SlidersHorizontal } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import type { OverviewResponse, ServiceSnapshot } from "@/api/types";
-import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
+import { AddrChip, Button, EngineDot, IconButton, StatusPill } from "@/components/ui";
+import { getEngineVisual } from "@/workbenches/theme";
 
 interface OverviewPageProps {
   overview: OverviewResponse | null;
@@ -72,25 +73,36 @@ export function OverviewPage({
           {services.map((s) => {
             const running = s.state === "running";
             const addr = `${s.host}:${s.port}`;
+            const visual = getEngineVisual(s.meta.type);
+            const Icon = visual.icon;
             return (
               <div
                 key={s.meta.type}
                 className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3.5 shadow-sm transition-all hover:border-line-strong hover:shadow-md"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink">
-                      <Database className="w-4 h-4" />
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkbench(s.meta.type)}
+                    className="flex items-center gap-3 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer group"
+                  >
+                    <div className="relative w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink group-hover:border-line-strong transition-colors">
+                      <Icon className="w-4 h-4" />
+                      <span
+                        className="absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-surface"
+                        style={{ backgroundColor: visual.colorVar }}
+                      />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[15px] font-semibold tracking-[-0.015em] truncate">
-                        {s.meta.display_name}
+                      <div className="text-[15px] font-semibold tracking-[-0.015em] text-ink truncate flex items-center gap-1.5">
+                        <span className="truncate">{s.meta.display_name}</span>
+                        <EngineDot colorVar={visual.colorVar} size={6} />
                       </div>
                       <div className="text-[12px] text-muted mt-0.5 truncate">
                         {s.meta.protocol} · {s.meta.engine}
                       </div>
                     </div>
-                  </div>
+                  </button>
                   <StatusPill state={s.state} />
                 </div>
 

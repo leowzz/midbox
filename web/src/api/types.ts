@@ -82,6 +82,7 @@ export interface PlannedService {
   engine: string;
   protocol: string;
   default_port: number;
+  workbench?: string;
 }
 
 export interface CatalogResponse {

@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Play,
+  RotateCw,
+  SlidersHorizontal,
+  Square,
+  Terminal,
+} from "lucide-react";
+import type { ServiceSnapshot } from "@/api/types";
+import {
+  AddrChip,
+  Button,
+  EngineDot,
+  IconButton,
+  Kbd,
+  SegmentedTabs,
+  StatusPill,
+  type SegmentedTabItem,
+} from "@/components/ui";
+import { getEngineVisual } from "@/workbenches/theme";
+
+export interface WorkbenchDockConfig {
+  title: string;
+  summary?: string;
+  open: boolean;
+  onToggle: () => void;
+  collapsedBar?: ReactNode;
+  children: ReactNode;
+  defaultHeight?: number;
+}
+
+interface WorkbenchShellProps {
+  service: ServiceSnapshot;
+  tabs?: SegmentedTabItem[];
+  activeTab?: string;
+  onTabChange?: (id: string) => void;
+  contextSlot?: ReactNode;
+  actions?: ReactNode;
+  dock?: WorkbenchDockConfig;
+  allowWhenStopped?: boolean;
+  onCopy: (text: string) => void;
+  onConfigure: (service: ServiceSnapshot) => void;
+  onServiceAction: (type: string, action: "start" | "stop" | "restart") => Promise<void>;
+  children: ReactNode;
+}
+
+export function WorkbenchShell({
+  service,
+  tabs,
+  activeTab,
+  onTabChange,
+  contextSlot,
+  actions,
+  dock,
+  allowWhenStopped = false,
+  onCopy,
+  onConfigure,
+  onServiceAction,
+  children,
+}: WorkbenchShellProps) {
+  const running = service.state === "running";
+  const addr = `${service.host}:${service.port}`;
+  const visual = getEngineVisual(service.meta.type);
+
+  const [dockHeight, setDockHeight] = useState(dock?.defaultHeight ?? 230);
+  const draggingDockRef = useRef(false);
+
+  // Global ⌘J / Ctrl+J toggles BottomDock when provided
+  useEffect(() => {
+    if (!dock) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        dock.onToggle();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dock]);
+
+  const startDockResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    draggingDockRef.current = true;
+    const startY = e.clientY;
+    const startH = dockHeight;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: MouseEvent) => {
+      if (!draggingDockRef.current) return;
+      const next = Math.min(460, Math.max(130, startH + (startY - ev.clientY)));
+      setDockHeight(next);
+    };
+    const onUp = () => {
+      draggingDockRef.current = false;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
+      {/* Unified 48px Service Context Strip */}
+      <header className="min-h-[50px] px-4 md:px-5 py-2 border-b border-line bg-surface flex items-center justify-between gap-3 flex-wrap shrink-0">
+        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <EngineDot colorVar={visual.colorVar} size={8} />
+            <h1 className="m-0 text-[15.5px] font-semibold tracking-[-0.02em] text-ink truncate">
+              {service.meta.display_name}
+            </h1>
+          </div>
+          <StatusPill state={service.state} />
+          <AddrChip addr={addr} onCopy={onCopy} />
+          {tabs && tabs.length > 0 && activeTab && onTabChange && (
+            <SegmentedTabs items={tabs} value={activeTab} onChange={onTabChange} />
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {contextSlot}
+          {actions}
+          {(contextSlot || actions) && (
+            <span className="hidden sm:inline-block w-px h-4 bg-line mx-0.5" aria-hidden="true" />
+          )}
+          <IconButton
+            subtle
+            onClick={() => onConfigure(service)}
+            title={`Configure ${service.meta.display_name}`}
+            aria-label={`Configure ${service.meta.display_name}`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </IconButton>
+          {running ? (
+            <>
+              <IconButton
+                subtle
+                onClick={() => void onServiceAction(service.meta.type, "restart")}
+                title={`Restart ${service.meta.display_name}`}
+                aria-label={`Restart ${service.meta.display_name}`}
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+              </IconButton>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => void onServiceAction(service.meta.type, "stop")}
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Stop</span>
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => void onServiceAction(service.meta.type, "start")}
+            >
+              <Play className="w-3 h-3 fill-current" />
+              <span>Start</span>
+            </Button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Workbench Canvas */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden p-3.5 md:p-4 gap-3">
+        {!running && !allowWhenStopped ? (
+          <div className="w-full max-w-[760px] mx-auto mt-6 bg-surface border border-line rounded-[12px] p-6 shadow-sm flex flex-col gap-4">
+            <div className="flex items-start justify-between gap-4 flex-wrap">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <EngineDot colorVar={visual.colorVar} size={8} />
+                  <strong className="text-[15px] font-semibold text-ink">
+                    {service.meta.display_name} is {service.state}
+                  </strong>
+                </div>
+                <p className="m-0 mt-1 text-muted text-[13px]">
+                  Start this embedded {service.meta.protocol} service ({addr}) to browse data and
+                  run commands.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button onClick={() => onConfigure(service)}>Configure</Button>
+                <Button
+                  variant="primary"
+                  onClick={() => void onServiceAction(service.meta.type, "start")}
+                >
+                  Start {service.meta.display_name}
+                </Button>
+              </div>
+            </div>
+            {service.last_error && (
+              <div className="text-[12px] text-err bg-err-soft px-3 py-2.5 rounded-[8px] font-mono break-words">
+                {service.last_error}
+              </div>
+            )}
+          </div>
+        ) : (
+          children
+        )}
+      </div>
+
+      {/* Collapsible BottomDock (⌘J) */}
+      {dock && (running || allowWhenStopped) && (
+        <section
+          aria-label={dock.title}
+          className="border-t border-line bg-surface shrink-0 flex flex-col"
+        >
+          {dock.open ? (
+            <>
+              <div
+                onMouseDown={startDockResize}
+                title="Drag to resize console"
+                className="h-1 cursor-row-resize hover:bg-line-strong/70 transition-colors"
+              />
+              <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-line bg-subtle">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Terminal className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span className="text-[11.5px] font-semibold text-ink">{dock.title}</span>
+                  {dock.summary && (
+                    <span className="text-[11px] font-mono text-faint truncate">
+                      {dock.summary}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={dock.onToggle}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-muted hover:text-ink cursor-pointer bg-transparent border-0 px-1.5 py-0.5 rounded-[5px] hover:bg-hover transition-colors"
+                >
+                  <Kbd>⌘J</Kbd>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div
+                style={{ height: `${dockHeight}px` }}
+                className="flex flex-col min-h-0 overflow-hidden bg-code"
+              >
+                {dock.children}
+              </div>
+            </>
+          ) : (
+            <div className="min-h-[36px] flex items-center justify-between gap-2 px-3.5 py-1 bg-subtle">
+              <div className="flex-1 min-w-0">
+                {dock.collapsedBar ?? (
+                  <button
+                    type="button"
+                    onClick={dock.onToggle}
+                    className="w-full flex items-center gap-2 text-left bg-transparent border-0 cursor-pointer text-[12px] text-muted hover:text-ink py-1"
+                  >
+                    <Terminal className="w-3.5 h-3.5 shrink-0" />
+                    <span className="font-medium">{dock.title}</span>
+                    {dock.summary && (
+                      <span className="font-mono text-[11px] text-faint truncate">
+                        {dock.summary}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={dock.onToggle}
+                title="Expand console (⌘J)"
+                className="inline-flex items-center gap-1.5 text-[11px] text-muted hover:text-ink cursor-pointer bg-transparent border-0 px-1.5 py-1 rounded-[5px] hover:bg-hover transition-colors shrink-0"
+              >
+                <Kbd>⌘J</Kbd>
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

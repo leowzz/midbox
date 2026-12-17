@@ -58,6 +58,7 @@ func (s *Service) Meta() core.ServiceMeta {
 		Protocol:    "RESP2",
 		DefaultHost: "127.0.0.1",
 		DefaultPort: 6379,
+		Workbench:   "redis",
 		Description: "In-memory KV, Hash, List, Set, SkipList ZSet & Pub/Sub with sequential AOF persistence.",
 		Options: []core.OptionSpec{
 			{

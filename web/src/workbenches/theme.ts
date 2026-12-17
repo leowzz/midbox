@@ -1,0 +1,87 @@
+import type { LucideIcon } from "lucide-react";
+import {
+  Box,
+  Cpu,
+  Database,
+  FileJson2,
+  HardDrive,
+  Radio,
+  Search,
+  Waves,
+  Zap,
+} from "lucide-react";
+
+export interface EngineVisual {
+  shortCode: string;
+  colorVar: string;
+  icon: LucideIcon;
+  primitiveLabel: string;
+}
+
+const ENGINE_VISUALS: Record<string, EngineVisual> = {
+  redis: {
+    shortCode: "RD",
+    colorVar: "var(--engine-redis)",
+    icon: Zap,
+    primitiveLabel: "SplitBrowser + Dock",
+  },
+  postgres: {
+    shortCode: "PG",
+    colorVar: "var(--engine-postgres)",
+    icon: Database,
+    primitiveLabel: "QueryStudio + SplitBrowser",
+  },
+  mysql: {
+    shortCode: "MY",
+    colorVar: "var(--engine-mysql)",
+    icon: Database,
+    primitiveLabel: "QueryStudio + SplitBrowser",
+  },
+  kafka: {
+    shortCode: "KF",
+    colorVar: "var(--engine-kafka)",
+    icon: Waves,
+    primitiveLabel: "LiveStreamDeck + ResourceTable",
+  },
+  mqtt: {
+    shortCode: "MQ",
+    colorVar: "var(--engine-mqtt)",
+    icon: Radio,
+    primitiveLabel: "LiveStreamDeck + ResourceTable",
+  },
+  es: {
+    shortCode: "ES",
+    colorVar: "var(--engine-es)",
+    icon: Search,
+    primitiveLabel: "QueryStudio + ResourceTable",
+  },
+  mongo: {
+    shortCode: "MG",
+    colorVar: "var(--engine-mongo)",
+    icon: FileJson2,
+    primitiveLabel: "SplitBrowser + QueryStudio",
+  },
+  s3: {
+    shortCode: "S3",
+    colorVar: "var(--engine-s3)",
+    icon: HardDrive,
+    primitiveLabel: "SplitBrowser",
+  },
+  vector: {
+    shortCode: "VC",
+    colorVar: "var(--engine-vector)",
+    icon: Cpu,
+    primitiveLabel: "SplitBrowser + QueryStudio",
+  },
+};
+
+export function getEngineVisual(type: string): EngineVisual {
+  const key = type.toLowerCase();
+  if (ENGINE_VISUALS[key]) return ENGINE_VISUALS[key];
+  return {
+    shortCode: key.slice(0, 2).toUpperCase() || "SV",
+    colorVar: "var(--engine-default)",
+    icon: Box,
+    primitiveLabel: "WorkbenchShell",
+  };
+}
