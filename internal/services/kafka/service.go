@@ -29,6 +29,7 @@ type Service struct {
 	numPartitions    int
 	autoCreateTopics bool
 	retentionMB      int
+	retentionMs      int64
 	fsync            string
 
 	running    atomic.Bool
@@ -85,6 +86,13 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Maximum total log size across partitions before old closed segments are truncated.",
 			},
 			{
+				Key:         "retention_ms",
+				Label:       "Retention Time (ms)",
+				Type:        "int",
+				Default:     0,
+				Description: "Maximum age in milliseconds for sealed log segments before eviction (0 = disabled / size-only).",
+			},
+			{
 				Key:         "fsync",
 				Label:       "Fsync Policy",
 				Type:        "select",
@@ -115,6 +123,10 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if s.retentionMB < 1 {
 		s.retentionMB = 256
 	}
+	s.retentionMs = optInt64(opts.Options, "retention_ms", 0)
+	if s.retentionMs < 0 {
+		s.retentionMs = 0
+	}
 	s.fsync = optString(opts.Options, "fsync", "everysec")
 	switch s.fsync {
 	case "none", "everysec", "always":
@@ -122,7 +134,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		s.fsync = "everysec"
 	}
 
-	logs, err := newLogManager(opts.DataDir, s.numPartitions, s.autoCreateTopics, s.retentionMB, s.fsync)
+	logs, err := newLogManager(opts.DataDir, s.numPartitions, s.autoCreateTopics, s.retentionMB, s.retentionMs, s.fsync)
 	if err != nil {
 		return fmt.Errorf("open kafka log manager: %w", err)
 	}
@@ -224,6 +236,7 @@ func (s *Service) metricsLocked() core.ServiceMetrics {
 	startedAt := s.startedAt
 	fsync := s.fsync
 	retentionMB := s.retentionMB
+	retentionMs := s.retentionMs
 	autoCreate := s.autoCreateTopics
 	running := s.running.Load()
 
@@ -254,6 +267,7 @@ func (s *Service) metricsLocked() core.ServiceMetrics {
 			"consumer_groups":    groupCount,
 			"fsync":              fsync,
 			"retention_mb":       retentionMB,
+			"retention_ms":       retentionMs,
 			"auto_create_topics": autoCreate,
 		},
 	}
@@ -290,8 +304,11 @@ func (s *Service) maintenanceLoop(stopCh <-chan struct{}) {
 		select {
 		case <-fsyncTicker.C:
 			s.lifecycleMu.RLock()
-			if s.running.Load() && s.fsync == "everysec" && s.logs != nil {
-				s.logs.SyncAllDirty()
+			if s.running.Load() && s.logs != nil {
+				if s.fsync == "everysec" {
+					s.logs.SyncAllDirty()
+				}
+				s.logs.EnforceTimeRetention(time.Now())
 			}
 			s.lifecycleMu.RUnlock()
 		case <-reapTicker.C:

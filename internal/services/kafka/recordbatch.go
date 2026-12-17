@@ -9,9 +9,16 @@ import (
 	"hash/crc32"
 	"io"
 	"time"
+
+	"github.com/klauspost/compress/snappy"
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
 )
 
-var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
+var (
+	crc32cTable       = crc32.MakeTable(crc32.Castagnoli)
+	xerialSnappyMagic = []byte{0x82, 'S', 'N', 'A', 'P', 'P', 'Y', 0x00}
+)
 
 // Header represents a Kafka record header key/value pair.
 type Header struct {
@@ -30,6 +37,13 @@ type Record struct {
 
 // decodeRecords decodes either one or more Kafka RecordBatch v2 frames or legacy MessageSet v0/v1 frames.
 func decodeRecords(data []byte) ([]Record, int16, error) {
+	return decodeRecordsDepth(data, 0)
+}
+
+func decodeRecordsDepth(data []byte, depth int) ([]Record, int16, error) {
+	if depth > 4 {
+		return nil, ErrCorruptMessage, errors.New("nested compressed message depth exceeded")
+	}
 	if len(data) == 0 {
 		return nil, ErrNone, nil
 	}
@@ -61,7 +75,7 @@ func decodeRecords(data []byte) ([]Record, int16, error) {
 			}
 			out = append(out, recs...)
 		case 0, 1:
-			recs, code, err := decodeMessageSetLegacy(frame, magic)
+			recs, code, err := decodeMessageSetLegacy(frame, magic, depth)
 			if err != nil {
 				return nil, code, err
 			}
@@ -71,6 +85,117 @@ func decodeRecords(data []byte) ([]Record, int16, error) {
 		}
 	}
 	return out, ErrNone, nil
+}
+
+// decompressPayload decompresses a Kafka RecordBatch/MessageSet payload for codecs 0..4
+// while enforcing maxFrameBytes to prevent decompression bombs.
+func decompressPayload(codec int16, payload []byte) ([]byte, int16, error) {
+	switch codec {
+	case 0: // none
+		return payload, ErrNone, nil
+	case 1: // gzip
+		zr, err := gzip.NewReader(bytes.NewReader(payload))
+		if err != nil {
+			return nil, ErrCorruptMessage, fmt.Errorf("gzip open: %w", err)
+		}
+		decompressed, err := io.ReadAll(io.LimitReader(zr, maxFrameBytes+1))
+		_ = zr.Close()
+		if err != nil {
+			return nil, ErrCorruptMessage, fmt.Errorf("gzip read: %w", err)
+		}
+		if len(decompressed) > maxFrameBytes {
+			return nil, ErrRecordListTooLarge, errors.New("decompressed batch exceeds limit")
+		}
+		return decompressed, ErrNone, nil
+	case 2: // snappy (both xerial framing and raw snappy block)
+		return decompressSnappy(payload)
+	case 3: // lz4
+		lr := lz4.NewReader(bytes.NewReader(payload))
+		decompressed, err := io.ReadAll(io.LimitReader(lr, maxFrameBytes+1))
+		if err != nil {
+			return nil, ErrCorruptMessage, fmt.Errorf("lz4 read: %w", err)
+		}
+		if len(decompressed) > maxFrameBytes {
+			return nil, ErrRecordListTooLarge, errors.New("decompressed batch exceeds limit")
+		}
+		return decompressed, ErrNone, nil
+	case 4: // zstd
+		zr, err := zstd.NewReader(bytes.NewReader(payload),
+			zstd.WithDecoderMaxMemory(maxFrameBytes),
+			zstd.WithDecoderConcurrency(1),
+		)
+		if err != nil {
+			return nil, ErrCorruptMessage, fmt.Errorf("zstd open: %w", err)
+		}
+		decompressed, err := io.ReadAll(io.LimitReader(zr, maxFrameBytes+1))
+		zr.Close()
+		if err != nil {
+			return nil, ErrCorruptMessage, fmt.Errorf("zstd read: %w", err)
+		}
+		if len(decompressed) > maxFrameBytes {
+			return nil, ErrRecordListTooLarge, errors.New("decompressed batch exceeds limit")
+		}
+		return decompressed, ErrNone, nil
+	default:
+		return nil, ErrUnsupportedCompression, fmt.Errorf("unsupported compression codec %d", codec)
+	}
+}
+
+func decompressSnappy(payload []byte) ([]byte, int16, error) {
+	// Xerial Snappy framing: 8-byte magic (\x82SNAPPY\x00) + version(4B) + compat(4B) + repeated [int32 chunkLen][snappy block].
+	if len(payload) >= len(xerialSnappyMagic) && bytes.Equal(payload[:len(xerialSnappyMagic)], xerialSnappyMagic) {
+		if len(payload) < 16 {
+			return nil, ErrCorruptMessage, errors.New("truncated xerial snappy header")
+		}
+		pos := 16
+		var out []byte
+		var scratch []byte
+		for pos < len(payload) {
+			if pos+4 > len(payload) {
+				return nil, ErrCorruptMessage, errors.New("truncated xerial snappy chunk length")
+			}
+			chunkLen := int(int32(binary.BigEndian.Uint32(payload[pos : pos+4])))
+			pos += 4
+			if chunkLen <= 0 || pos+chunkLen > len(payload) {
+				return nil, ErrCorruptMessage, fmt.Errorf("invalid xerial snappy chunk length %d", chunkLen)
+			}
+			chunk := payload[pos : pos+chunkLen]
+			pos += chunkLen
+
+			decLen, err := snappy.DecodedLen(chunk)
+			if err != nil || decLen < 0 {
+				return nil, ErrCorruptMessage, fmt.Errorf("snappy xerial decoded len: %w", err)
+			}
+			if decLen > maxFrameBytes || len(out) > maxFrameBytes-decLen {
+				return nil, ErrRecordListTooLarge, errors.New("decompressed batch exceeds limit")
+			}
+			if cap(scratch) < decLen {
+				scratch = make([]byte, decLen)
+			} else {
+				scratch = scratch[:decLen]
+			}
+			decoded, err := snappy.Decode(scratch, chunk)
+			if err != nil {
+				return nil, ErrCorruptMessage, fmt.Errorf("snappy xerial decode: %w", err)
+			}
+			out = append(out, decoded...)
+		}
+		return out, ErrNone, nil
+	}
+
+	// Raw Snappy block.
+	decLen, err := snappy.DecodedLen(payload)
+	if err != nil || decLen < 0 {
+		return nil, ErrCorruptMessage, fmt.Errorf("snappy raw decoded len: %w", err)
+	}
+	if decLen > maxFrameBytes {
+		return nil, ErrRecordListTooLarge, errors.New("decompressed batch exceeds limit")
+	}
+	decoded, err := snappy.Decode(nil, payload)
+	if err != nil {
+		return nil, ErrCorruptMessage, fmt.Errorf("snappy raw decode: %w", err)
+	}
+	return decoded, ErrNone, nil
 }
 
 func decodeRecordBatchV2(frame []byte) ([]Record, int16, error) {
@@ -100,24 +225,13 @@ func decodeRecordBatchV2(frame []byte) ([]Record, int16, error) {
 
 	payload := frame[61:]
 	compression := attributes & 0x07
-	switch compression {
-	case 0: // none
-	case 1: // gzip
-		zr, err := gzip.NewReader(bytes.NewReader(payload))
+	if compression != 0 {
+		var code int16
+		var err error
+		payload, code, err = decompressPayload(compression, payload)
 		if err != nil {
-			return nil, ErrCorruptMessage, fmt.Errorf("gzip open: %w", err)
+			return nil, code, err
 		}
-		decompressed, err := io.ReadAll(io.LimitReader(zr, maxFrameBytes+1))
-		_ = zr.Close()
-		if err != nil {
-			return nil, ErrCorruptMessage, fmt.Errorf("gzip read: %w", err)
-		}
-		if len(decompressed) > maxFrameBytes {
-			return nil, ErrRecordListTooLarge, errors.New("decompressed batch exceeds limit")
-		}
-		payload = decompressed
-	default:
-		return nil, ErrUnsupportedCompression, fmt.Errorf("unsupported compression codec %d", compression)
 	}
 
 	r := newWireReader(payload)
@@ -236,7 +350,7 @@ func decodeRecordBatchV2(frame []byte) ([]Record, int16, error) {
 	return out, ErrNone, nil
 }
 
-func decodeMessageSetLegacy(frame []byte, magic byte) ([]Record, int16, error) {
+func decodeMessageSetLegacy(frame []byte, magic byte, depth int) ([]Record, int16, error) {
 	// frame: offset(8) + msgSize(4) + crc(4) + magic(1) + attributes(1) + [timestamp(8) if magic==1] + key + value
 	if len(frame) < 18 {
 		return nil, ErrCorruptMessage, errors.New("legacy message truncated")
@@ -270,27 +384,15 @@ func decodeMessageSetLegacy(frame []byte, magic byte) ([]Record, int16, error) {
 		return nil, ErrCorruptMessage, err
 	}
 
-	compression := attrs & 0x07
-	switch compression {
-	case 0:
+	compression := int16(attrs & 0x07)
+	if compression == 0 {
 		return []Record{{Timestamp: ts, Key: key, Value: val}}, ErrNone, nil
-	case 1: // gzip wraps an inner MessageSet
-		zr, err := gzip.NewReader(bytes.NewReader(val))
-		if err != nil {
-			return nil, ErrCorruptMessage, err
-		}
-		inner, err := io.ReadAll(io.LimitReader(zr, maxFrameBytes+1))
-		_ = zr.Close()
-		if err != nil {
-			return nil, ErrCorruptMessage, err
-		}
-		if len(inner) > maxFrameBytes {
-			return nil, ErrRecordListTooLarge, errors.New("decompressed legacy batch exceeds limit")
-		}
-		return decodeRecords(inner)
-	default:
-		return nil, ErrUnsupportedCompression, fmt.Errorf("unsupported legacy compression %d", compression)
 	}
+	inner, code, err := decompressPayload(compression, val)
+	if err != nil {
+		return nil, code, err
+	}
+	return decodeRecordsDepth(inner, depth+1)
 }
 
 // encodeRecordBatchV2 encodes records into a valid Kafka RecordBatch v2 byte slice with CRC32C.

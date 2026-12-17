@@ -27,7 +27,10 @@ const (
 	ErrTopicAlreadyExists        int16 = 36
 	ErrInvalidPartitions         int16 = 37
 	ErrInvalidReplicationFactor  int16 = 38
+	ErrInvalidConfig             int16 = 40
 	ErrInvalidRequest            int16 = 42
+	ErrNonEmptyGroup             int16 = 68
+	ErrGroupIDNotFound           int16 = 69
 	ErrUnsupportedCompression    int16 = 76
 	ErrMemberIDRequired          int16 = 79
 )
@@ -48,9 +51,16 @@ const (
 	APIDescribeGroups  int16 = 15
 	APIListGroups      int16 = 16
 	APIApiVersions     int16 = 18
-	APICreateTopics    int16 = 19
-	APIDeleteTopics    int16 = 20
-	APIInitProducerID  int16 = 22
+	APICreateTopics            int16 = 19
+	APIDeleteTopics            int16 = 20
+	APIDeleteRecords           int16 = 21
+	APIInitProducerID          int16 = 22
+	APIDescribeConfigs         int16 = 32
+	APIAlterConfigs            int16 = 33
+	APICreatePartitions        int16 = 37
+	APIDeleteGroups            int16 = 42
+	APIIncrementalAlterConfigs int16 = 44
+	APIDescribeCluster         int16 = 60
 )
 
 type apiVersionRange struct {
@@ -77,7 +87,14 @@ var supportedAPIs = []apiVersionRange{
 	{Key: APIApiVersions, MinVersion: 0, MaxVersion: 3, FlexVersion: 3},
 	{Key: APICreateTopics, MinVersion: 0, MaxVersion: 5, FlexVersion: 5},
 	{Key: APIDeleteTopics, MinVersion: 0, MaxVersion: 5, FlexVersion: 4},
+	{Key: APIDeleteRecords, MinVersion: 0, MaxVersion: 2, FlexVersion: 2},
 	{Key: APIInitProducerID, MinVersion: 0, MaxVersion: 4, FlexVersion: 2},
+	{Key: APIDescribeConfigs, MinVersion: 0, MaxVersion: 4, FlexVersion: 4},
+	{Key: APIAlterConfigs, MinVersion: 0, MaxVersion: 2, FlexVersion: 2},
+	{Key: APICreatePartitions, MinVersion: 0, MaxVersion: 3, FlexVersion: 2},
+	{Key: APIDeleteGroups, MinVersion: 0, MaxVersion: 2, FlexVersion: 2},
+	{Key: APIIncrementalAlterConfigs, MinVersion: 0, MaxVersion: 1, FlexVersion: 1},
+	{Key: APIDescribeCluster, MinVersion: 0, MaxVersion: 1, FlexVersion: 0},
 }
 
 func isFlexibleRequest(apiKey, apiVersion int16) bool {

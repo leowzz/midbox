@@ -64,6 +64,7 @@ func (s *Service) inspectOverview() map[string]any {
 			"num_partitions":     s.numPartitions,
 			"auto_create_topics": s.autoCreateTopics,
 			"retention_mb":       s.retentionMB,
+			"retention_ms":       s.retentionMs,
 			"fsync":              s.fsync,
 		},
 	}

@@ -99,8 +99,8 @@ func TestServiceMeta(t *testing.T) {
 		meta.DefaultPort != 9092 || meta.Workbench != "stream" {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
-	if len(meta.Options) != 4 {
-		t.Fatalf("expected 4 options, got %d", len(meta.Options))
+	if len(meta.Options) != 5 {
+		t.Fatalf("expected 5 options, got %d", len(meta.Options))
 	}
 }
 

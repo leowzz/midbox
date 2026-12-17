@@ -504,6 +504,37 @@ func (gc *GroupCoordinator) GroupCount() int {
 	return len(gc.groups)
 }
 
+// DeleteGroups removes empty/dead consumer groups and persists updated offsets.json.
+func (gc *GroupCoordinator) DeleteGroups(groupIDs []string) []int16 {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+
+	results := make([]int16, len(groupIDs))
+	dirty := false
+	for i, gid := range groupIDs {
+		if gid == "" {
+			results[i] = ErrInvalidGroupID
+			continue
+		}
+		g, ok := gc.groups[gid]
+		if !ok {
+			results[i] = ErrGroupIDNotFound
+			continue
+		}
+		if len(g.Members) > 0 || (g.State != "Empty" && g.State != "Dead") {
+			results[i] = ErrNonEmptyGroup
+			continue
+		}
+		delete(gc.groups, gid)
+		results[i] = ErrNone
+		dirty = true
+	}
+	if dirty {
+		_ = gc.saveOffsetsLocked()
+	}
+	return results
+}
+
 func (gc *GroupCoordinator) ReapExpired() {
 	gc.mu.Lock()
 	defer gc.mu.Unlock()

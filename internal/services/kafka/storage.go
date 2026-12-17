@@ -31,18 +31,19 @@ type indexEntry struct {
 }
 
 type logSegment struct {
-	baseOffset int64
-	nextOffset int64
-	logPath    string
-	indexPath  string
-	logFile    *os.File
-	indexFile  *os.File
-	size       int64
-	lastIdxPos int64
-	createdAt  time.Time
-	index      []indexEntry
-	readOnly   bool
-	dirty      bool
+	baseOffset   int64
+	nextOffset   int64
+	logPath      string
+	indexPath    string
+	logFile      *os.File
+	indexFile    *os.File
+	size         int64
+	lastIdxPos   int64
+	createdAt    time.Time
+	maxTimestamp int64
+	index        []indexEntry
+	readOnly     bool
+	dirty        bool
 }
 
 func segmentBaseName(baseOffset int64) string {
@@ -154,6 +155,13 @@ func (seg *logSegment) recover(active bool) error {
 		}
 		validPos += recSize
 		seg.nextOffset = rec.Offset + 1
+		if rec.Timestamp > seg.maxTimestamp {
+			seg.maxTimestamp = rec.Timestamp
+		}
+	}
+
+	if !active && seg.maxTimestamp == 0 && seg.size > 0 {
+		seg.maxTimestamp = seg.createdAt.UnixMilli()
 	}
 
 	if active {
@@ -466,6 +474,9 @@ func (pl *PartitionLog) Append(records []Record) (baseOffset int64, addedBytes i
 		if rec.Timestamp <= 0 {
 			rec.Timestamp = nowMs
 		}
+		if rec.Timestamp > active.maxTimestamp {
+			active.maxTimestamp = rec.Timestamp
+		}
 
 		recStart := len(pl.writeBuf)
 		// Reserve header space.
@@ -759,6 +770,9 @@ func (pl *PartitionLog) FindOffsetByTimestamp(targetTs int64) (offset int64, ts 
 				break
 			}
 			pos += recSize
+			if rec.Offset < pl.baseOffset {
+				continue
+			}
 			if rec.Timestamp >= targetTs {
 				return rec.Offset, rec.Timestamp
 			}
@@ -792,25 +806,140 @@ func (pl *PartitionLog) oldestClosedSegment() (time.Time, int64, bool) {
 	return pl.segments[0].createdAt, pl.segments[0].size, true
 }
 
-// dropOldestClosedSegment removes the oldest closed segment to satisfy retention_mb.
-func (pl *PartitionLog) dropOldestClosedSegment() int64 {
+// dropOldestClosedSegment removes the oldest closed segment to satisfy retention.
+func (pl *PartitionLog) dropOldestClosedSegment() (int64, int64) {
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
-	if len(pl.segments) <= 1 {
-		return 0
+	if pl.closed || len(pl.segments) <= 1 {
+		return 0, 0
 	}
+	oldBase := pl.baseOffset
 	oldest := pl.segments[0]
 	pl.segments = pl.segments[1:]
-	pl.baseOffset = pl.segments[0].baseOffset
+	if pl.segments[0].baseOffset > pl.baseOffset {
+		pl.baseOffset = pl.segments[0].baseOffset
+	}
 	freed := oldest.size
 	pl.totalBytes -= freed
 	if pl.totalBytes < 0 {
 		pl.totalBytes = 0
 	}
+	droppedMsgs := pl.baseOffset - oldBase
+	if droppedMsgs < 0 {
+		droppedMsgs = 0
+	}
 	_ = oldest.close()
 	_ = os.Remove(oldest.logPath)
 	_ = os.Remove(oldest.indexPath)
-	return freed
+	return freed, droppedMsgs
+}
+
+// dropExpiredSegments drops sealed segments whose maxTimestamp is strictly older than cutoffMs,
+// keeping the active head segment intact.
+func (pl *PartitionLog) dropExpiredSegments(cutoffMs int64) (freedBytes int64, droppedMsgs int64) {
+	pl.mu.RLock()
+	if pl.closed || len(pl.segments) <= 1 {
+		pl.mu.RUnlock()
+		return 0, 0
+	}
+	pl.mu.RUnlock()
+
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	if pl.closed || len(pl.segments) <= 1 {
+		return 0, 0
+	}
+	oldBase := pl.baseOffset
+	for len(pl.segments) > 1 {
+		seg := pl.segments[0]
+		segTs := seg.maxTimestamp
+		if segTs <= 0 {
+			segTs = seg.createdAt.UnixMilli()
+		}
+		if segTs >= cutoffMs {
+			break
+		}
+		pl.segments = pl.segments[1:]
+		freed := seg.size
+		freedBytes += freed
+		pl.totalBytes -= freed
+		if pl.totalBytes < 0 {
+			pl.totalBytes = 0
+		}
+		_ = seg.close()
+		_ = os.Remove(seg.logPath)
+		_ = os.Remove(seg.indexPath)
+	}
+	if freedBytes > 0 {
+		if pl.segments[0].baseOffset > pl.baseOffset {
+			pl.baseOffset = pl.segments[0].baseOffset
+		}
+		droppedMsgs = pl.baseOffset - oldBase
+		if droppedMsgs < 0 {
+			droppedMsgs = 0
+		}
+	}
+	return freedBytes, droppedMsgs
+}
+
+// DeleteRecords advances the partition's low watermark to targetOffset (or LEO if targetOffset == -1)
+// and drops any sealed segments completely below targetOffset.
+func (pl *PartitionLog) DeleteRecords(targetOffset int64) (lowWatermark int64, freedBytes int64, droppedMsgs int64, errCode int16) {
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	if pl.closed || len(pl.segments) == 0 {
+		return -1, 0, 0, ErrUnknownTopicOrPartition
+	}
+	if targetOffset == -1 {
+		targetOffset = pl.nextOffset
+	}
+	if targetOffset < -1 || targetOffset > pl.nextOffset {
+		return -1, 0, 0, ErrOffsetOutOfRange
+	}
+	if targetOffset <= pl.baseOffset {
+		return pl.baseOffset, 0, 0, ErrNone
+	}
+
+	oldBase := pl.baseOffset
+	for len(pl.segments) > 1 && pl.segments[0].nextOffset <= targetOffset {
+		oldest := pl.segments[0]
+		pl.segments = pl.segments[1:]
+		freed := oldest.size
+		freedBytes += freed
+		pl.totalBytes -= freed
+		_ = oldest.close()
+		_ = os.Remove(oldest.logPath)
+		_ = os.Remove(oldest.indexPath)
+	}
+	if pl.totalBytes < 0 {
+		pl.totalBytes = 0
+	}
+	pl.baseOffset = targetOffset
+	droppedMsgs = pl.baseOffset - oldBase
+	if droppedMsgs < 0 {
+		droppedMsgs = 0
+	}
+	return pl.baseOffset, freedBytes, droppedMsgs, ErrNone
+}
+
+func (pl *PartitionLog) setSegmentMaxBytes(n int64) {
+	if n < 64 {
+		return
+	}
+	pl.mu.Lock()
+	pl.segmentMaxBytes = n
+	pl.mu.Unlock()
+}
+
+func (pl *PartitionLog) setRecoveredLowWatermark(lwm int64) {
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	if lwm > pl.baseOffset {
+		if lwm > pl.nextOffset {
+			lwm = pl.nextOffset
+		}
+		pl.baseOffset = lwm
+	}
 }
 
 func (pl *PartitionLog) Close() error {
@@ -834,11 +963,14 @@ func (pl *PartitionLog) Close() error {
 }
 
 // Topic represents a Kafka topic with N PartitionLogs.
+// Fields (except rrCounter) are immutable after publication in LogManager.topics;
+// structural/config mutations publish a new copy-on-write *Topic under LogManager.mu.
 type Topic struct {
 	Name          string
 	NumPartitions int32
 	CreatedAt     time.Time
 	Partitions    []*PartitionLog
+	Configs       map[string]string
 	rrCounter     atomic.Uint64
 }
 
@@ -853,14 +985,30 @@ func (t *Topic) choosePartition(key []byte) int32 {
 	return int32(t.rrCounter.Add(1)-1) % t.NumPartitions
 }
 
+const (
+	ConfigOpSet      int8 = 0
+	ConfigOpDelete   int8 = 1
+	ConfigOpAppend   int8 = 2
+	ConfigOpSubtract int8 = 3
+)
+
+type ConfigAlterOp struct {
+	Name  string
+	Op    int8
+	Value *string
+}
+
 type persistedTopicMeta struct {
-	Name          string    `json:"name"`
-	NumPartitions int32     `json:"num_partitions"`
-	CreatedAt     time.Time `json:"created_at"`
+	Name          string            `json:"name"`
+	NumPartitions int32             `json:"num_partitions"`
+	CreatedAt     time.Time         `json:"created_at"`
+	Configs       map[string]string `json:"configs,omitempty"`
+	LowWatermarks map[int32]int64   `json:"low_watermarks,omitempty"`
 }
 
 type persistedMetadata struct {
 	Topics         map[string]persistedTopicMeta `json:"topics"`
+	BrokerConfigs  map[string]string             `json:"broker_configs,omitempty"`
 	NextProducerID int64                         `json:"next_producer_id"`
 }
 
@@ -873,20 +1021,25 @@ type LogManager struct {
 	defaultParts     int32
 	autoCreateTopics bool
 	retentionBytes   int64
+	retentionMs      int64
 	segmentMaxBytes  int64
 	fsync            string
 	topics           map[string]*Topic
+	brokerConfigs    map[string]string
 	nextProducerID   atomic.Int64
 	totalStorage     atomic.Int64
 	totalMessages    atomic.Int64
 }
 
-func newLogManager(dataDir string, defaultParts int, autoCreate bool, retentionMB int, fsync string) (*LogManager, error) {
+func newLogManager(dataDir string, defaultParts int, autoCreate bool, retentionMB int, retentionMs int64, fsync string) (*LogManager, error) {
 	if defaultParts < 1 {
 		defaultParts = 3
 	}
 	if retentionMB < 1 {
 		retentionMB = 256
+	}
+	if retentionMs < 0 {
+		retentionMs = 0
 	}
 	retentionBytes := int64(retentionMB) * 1024 * 1024
 	segMax := defaultSegMaxByte
@@ -909,9 +1062,11 @@ func newLogManager(dataDir string, defaultParts int, autoCreate bool, retentionM
 		defaultParts:     int32(defaultParts),
 		autoCreateTopics: autoCreate,
 		retentionBytes:   retentionBytes,
+		retentionMs:      retentionMs,
 		segmentMaxBytes:  segMax,
 		fsync:            fsync,
 		topics:           make(map[string]*Topic),
+		brokerConfigs:    make(map[string]string),
 	}
 	lm.nextProducerID.Store(1000)
 
@@ -936,21 +1091,30 @@ func (lm *LogManager) loadMetadata() error {
 	if pm.NextProducerID >= 1000 {
 		lm.nextProducerID.Store(pm.NextProducerID)
 	}
+	if len(pm.BrokerConfigs) > 0 {
+		lm.brokerConfigs = cloneStringMap(pm.BrokerConfigs)
+	}
 	for name, tm := range pm.Topics {
 		if !isValidTopicName(name) || tm.NumPartitions < 1 {
 			continue
 		}
+		cfg := cloneStringMap(tm.Configs)
+		segMax := topicSegmentMaxBytes(lm.segmentMaxBytes, cfg)
 		t := &Topic{
 			Name:          name,
 			NumPartitions: tm.NumPartitions,
 			CreatedAt:     tm.CreatedAt,
 			Partitions:    make([]*PartitionLog, tm.NumPartitions),
+			Configs:       cfg,
 		}
 		for p := int32(0); p < tm.NumPartitions; p++ {
 			pDir := filepath.Join(lm.topicsDir, name, strconv.Itoa(int(p)))
-			pl, err := openPartitionLog(pDir, name, p, lm.segmentMaxBytes, lm.fsync)
+			pl, err := openPartitionLog(pDir, name, p, segMax, lm.fsync)
 			if err != nil {
 				return err
+			}
+			if lwm, ok := tm.LowWatermarks[p]; ok && lwm > 0 {
+				pl.setRecoveredLowWatermark(lwm)
 			}
 			t.Partitions[p] = pl
 			base, next, bytes, _ := pl.Watermarks()
@@ -968,11 +1132,30 @@ func (lm *LogManager) saveMetadataLocked() error {
 		Topics:         make(map[string]persistedTopicMeta, len(lm.topics)),
 		NextProducerID: lm.nextProducerID.Load(),
 	}
+	if len(lm.brokerConfigs) > 0 {
+		pm.BrokerConfigs = cloneStringMap(lm.brokerConfigs)
+	}
 	for name, t := range lm.topics {
+		var lwms map[int32]int64
+		for p, pl := range t.Partitions {
+			base, _, _, _ := pl.Watermarks()
+			if base > 0 {
+				if lwms == nil {
+					lwms = make(map[int32]int64)
+				}
+				lwms[int32(p)] = base
+			}
+		}
+		var cfg map[string]string
+		if len(t.Configs) > 0 {
+			cfg = cloneStringMap(t.Configs)
+		}
 		pm.Topics[name] = persistedTopicMeta{
 			Name:          t.Name,
 			NumPartitions: t.NumPartitions,
 			CreatedAt:     t.CreatedAt,
+			Configs:       cfg,
+			LowWatermarks: lwms,
 		}
 	}
 	return atomicWriteJSON(lm.metaPath, pm)
@@ -987,6 +1170,10 @@ func (lm *LogManager) NextProducerID() int64 {
 }
 
 func (lm *LogManager) CreateTopic(name string, numPartitions int32) (*Topic, int16, error) {
+	return lm.CreateTopicWithConfigs(name, numPartitions, nil)
+}
+
+func (lm *LogManager) CreateTopicWithConfigs(name string, numPartitions int32, configs map[string]string) (*Topic, int16, error) {
 	if !isValidTopicName(name) {
 		return nil, ErrInvalidTopicException, fmt.Errorf("invalid topic name %q", name)
 	}
@@ -996,6 +1183,10 @@ func (lm *LogManager) CreateTopic(name string, numPartitions int32) (*Topic, int
 	if numPartitions > 256 {
 		return nil, ErrInvalidPartitions, fmt.Errorf("too many partitions: %d", numPartitions)
 	}
+	cleanCfg := cloneStringMap(configs)
+	if err := validateTopicConfigs(cleanCfg); err != nil {
+		return nil, ErrInvalidConfig, err
+	}
 
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
@@ -1004,15 +1195,17 @@ func (lm *LogManager) CreateTopic(name string, numPartitions int32) (*Topic, int
 		return existing, ErrTopicAlreadyExists, fmt.Errorf("topic %q already exists", name)
 	}
 
+	segMax := topicSegmentMaxBytes(lm.segmentMaxBytes, cleanCfg)
 	t := &Topic{
 		Name:          name,
 		NumPartitions: numPartitions,
 		CreatedAt:     time.Now().UTC(),
 		Partitions:    make([]*PartitionLog, numPartitions),
+		Configs:       cleanCfg,
 	}
 	for p := int32(0); p < numPartitions; p++ {
 		pDir := filepath.Join(lm.topicsDir, name, strconv.Itoa(int(p)))
-		pl, err := openPartitionLog(pDir, name, p, lm.segmentMaxBytes, lm.fsync)
+		pl, err := openPartitionLog(pDir, name, p, segMax, lm.fsync)
 		if err != nil {
 			for j := int32(0); j < p; j++ {
 				_ = t.Partitions[j].Close()
@@ -1026,6 +1219,226 @@ func (lm *LogManager) CreateTopic(name string, numPartitions int32) (*Topic, int
 		return nil, ErrUnknownTopicOrPartition, err
 	}
 	return t, ErrNone, nil
+}
+
+// CreatePartitions grows the partition count of an existing topic.
+func (lm *LogManager) CreatePartitions(name string, newCount int32, validateOnly bool) (int16, error) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+
+	t, ok := lm.topics[name]
+	if !ok {
+		return ErrUnknownTopicOrPartition, fmt.Errorf("topic %q does not exist", name)
+	}
+	if newCount <= t.NumPartitions || newCount > 256 {
+		return ErrInvalidPartitions, fmt.Errorf("topic %q already has %d partitions; requested %d", name, t.NumPartitions, newCount)
+	}
+	if validateOnly {
+		return ErrNone, nil
+	}
+
+	segMax := topicSegmentMaxBytes(lm.segmentMaxBytes, t.Configs)
+	newParts := make([]*PartitionLog, newCount)
+	copy(newParts, t.Partitions)
+	for p := t.NumPartitions; p < newCount; p++ {
+		pDir := filepath.Join(lm.topicsDir, name, strconv.Itoa(int(p)))
+		pl, err := openPartitionLog(pDir, name, p, segMax, lm.fsync)
+		if err != nil {
+			for j := t.NumPartitions; j < p; j++ {
+				_ = newParts[j].Close()
+				_ = os.RemoveAll(filepath.Join(lm.topicsDir, name, strconv.Itoa(int(j))))
+			}
+			return ErrInvalidRequest, err
+		}
+		newParts[p] = pl
+	}
+
+	updated := &Topic{
+		Name:          t.Name,
+		NumPartitions: newCount,
+		CreatedAt:     t.CreatedAt,
+		Partitions:    newParts,
+		Configs:       cloneStringMap(t.Configs),
+	}
+	updated.rrCounter.Store(t.rrCounter.Load())
+	lm.topics[name] = updated
+	if err := lm.saveMetadataLocked(); err != nil {
+		return ErrInvalidRequest, err
+	}
+	return ErrNone, nil
+}
+
+// AlterTopicConfigs replaces dynamic config overrides for a topic.
+func (lm *LogManager) AlterTopicConfigs(name string, configs map[string]*string, validateOnly bool) (int16, error) {
+	nextCfg := make(map[string]string, len(configs))
+	for k, v := range configs {
+		if k == "" || v == nil {
+			continue
+		}
+		nextCfg[k] = *v
+	}
+	if err := validateTopicConfigs(nextCfg); err != nil {
+		return ErrInvalidConfig, err
+	}
+
+	lm.mu.Lock()
+	t, ok := lm.topics[name]
+	if !ok {
+		lm.mu.Unlock()
+		return ErrUnknownTopicOrPartition, fmt.Errorf("topic %q does not exist", name)
+	}
+	if validateOnly {
+		lm.mu.Unlock()
+		return ErrNone, nil
+	}
+
+	updated := &Topic{
+		Name:          t.Name,
+		NumPartitions: t.NumPartitions,
+		CreatedAt:     t.CreatedAt,
+		Partitions:    t.Partitions,
+		Configs:       nextCfg,
+	}
+	updated.rrCounter.Store(t.rrCounter.Load())
+	lm.topics[name] = updated
+
+	segMax := topicSegmentMaxBytes(lm.segmentMaxBytes, nextCfg)
+	for _, pl := range updated.Partitions {
+		pl.setSegmentMaxBytes(segMax)
+	}
+	err := lm.saveMetadataLocked()
+	lm.mu.Unlock()
+	if err != nil {
+		return ErrInvalidRequest, err
+	}
+	return ErrNone, nil
+}
+
+// IncrementalAlterTopicConfigs applies SET/DELETE/APPEND/SUBTRACT operations to a topic's configs.
+func (lm *LogManager) IncrementalAlterTopicConfigs(name string, ops []ConfigAlterOp, validateOnly bool) (int16, error) {
+	lm.mu.Lock()
+	t, ok := lm.topics[name]
+	if !ok {
+		lm.mu.Unlock()
+		return ErrUnknownTopicOrPartition, fmt.Errorf("topic %q does not exist", name)
+	}
+
+	nextCfg := cloneStringMap(t.Configs)
+	if err := applyConfigAlterOps(nextCfg, ops); err != nil {
+		lm.mu.Unlock()
+		return ErrInvalidConfig, err
+	}
+	if err := validateTopicConfigs(nextCfg); err != nil {
+		lm.mu.Unlock()
+		return ErrInvalidConfig, err
+	}
+	if validateOnly {
+		lm.mu.Unlock()
+		return ErrNone, nil
+	}
+
+	updated := &Topic{
+		Name:          t.Name,
+		NumPartitions: t.NumPartitions,
+		CreatedAt:     t.CreatedAt,
+		Partitions:    t.Partitions,
+		Configs:       nextCfg,
+	}
+	updated.rrCounter.Store(t.rrCounter.Load())
+	lm.topics[name] = updated
+
+	segMax := topicSegmentMaxBytes(lm.segmentMaxBytes, nextCfg)
+	for _, pl := range updated.Partitions {
+		pl.setSegmentMaxBytes(segMax)
+	}
+	err := lm.saveMetadataLocked()
+	lm.mu.Unlock()
+	if err != nil {
+		return ErrInvalidRequest, err
+	}
+	return ErrNone, nil
+}
+
+// BrokerConfigsSnapshot returns a copy of dynamic broker config overrides.
+func (lm *LogManager) BrokerConfigsSnapshot() map[string]string {
+	lm.mu.RLock()
+	defer lm.mu.RUnlock()
+	return cloneStringMap(lm.brokerConfigs)
+}
+
+// AlterBrokerConfigs replaces dynamic broker config overrides.
+func (lm *LogManager) AlterBrokerConfigs(configs map[string]*string, validateOnly bool) (int16, error) {
+	nextCfg := make(map[string]string, len(configs))
+	for k, v := range configs {
+		if k == "" || v == nil {
+			continue
+		}
+		nextCfg[k] = *v
+	}
+	if err := validateTopicConfigs(nextCfg); err != nil {
+		return ErrInvalidConfig, err
+	}
+	if validateOnly {
+		return ErrNone, nil
+	}
+	lm.mu.Lock()
+	lm.brokerConfigs = nextCfg
+	err := lm.saveMetadataLocked()
+	lm.mu.Unlock()
+	if err != nil {
+		return ErrInvalidRequest, err
+	}
+	return ErrNone, nil
+}
+
+// IncrementalAlterBrokerConfigs applies incremental config ops to broker overrides.
+func (lm *LogManager) IncrementalAlterBrokerConfigs(ops []ConfigAlterOp, validateOnly bool) (int16, error) {
+	lm.mu.Lock()
+	nextCfg := cloneStringMap(lm.brokerConfigs)
+	if err := applyConfigAlterOps(nextCfg, ops); err != nil {
+		lm.mu.Unlock()
+		return ErrInvalidConfig, err
+	}
+	if err := validateTopicConfigs(nextCfg); err != nil {
+		lm.mu.Unlock()
+		return ErrInvalidConfig, err
+	}
+	if validateOnly {
+		lm.mu.Unlock()
+		return ErrNone, nil
+	}
+	lm.brokerConfigs = nextCfg
+	err := lm.saveMetadataLocked()
+	lm.mu.Unlock()
+	if err != nil {
+		return ErrInvalidRequest, err
+	}
+	return ErrNone, nil
+}
+
+// DeleteRecords advances a partition's low watermark to offset (or LEO when offset == -1),
+// drops fully superseded closed segments, and persists updated metadata.
+func (lm *LogManager) DeleteRecords(topicName string, partition int32, offset int64) (int64, int16) {
+	t, ok := lm.GetTopic(topicName)
+	if !ok || partition < 0 || partition >= t.NumPartitions {
+		return -1, ErrUnknownTopicOrPartition
+	}
+	lwm, freed, droppedMsgs, code := t.Partitions[partition].DeleteRecords(offset)
+	if code != ErrNone {
+		return -1, code
+	}
+	if freed > 0 {
+		lm.totalStorage.Add(-freed)
+	}
+	if droppedMsgs > 0 {
+		lm.totalMessages.Add(-droppedMsgs)
+	}
+	if freed > 0 || droppedMsgs > 0 {
+		lm.mu.Lock()
+		_ = lm.saveMetadataLocked()
+		lm.mu.Unlock()
+	}
+	return lwm, ErrNone
 }
 
 func (lm *LogManager) GetOrAutoCreateTopic(name string, allowAuto bool) (*Topic, int16) {
@@ -1110,6 +1523,23 @@ func (lm *LogManager) Append(topicName string, partition int32, records []Record
 	lm.totalStorage.Add(addedBytes)
 	lm.totalMessages.Add(int64(len(records)))
 
+	if perPartLimit := topicRetentionBytes(t); perPartLimit > 0 {
+		for {
+			_, _, partBytes, _ := pl.Watermarks()
+			if partBytes <= perPartLimit {
+				break
+			}
+			freed, droppedMsgs := pl.dropOldestClosedSegment()
+			if freed <= 0 {
+				break
+			}
+			lm.totalStorage.Add(-freed)
+			if droppedMsgs > 0 {
+				lm.totalMessages.Add(-droppedMsgs)
+			}
+		}
+	}
+
 	if lm.totalStorage.Load() > lm.retentionBytes {
 		lm.enforceRetention()
 	}
@@ -1139,12 +1569,189 @@ func (lm *LogManager) enforceRetention() {
 		if victim == nil {
 			return
 		}
-		freed := victim.dropOldestClosedSegment()
+		freed, droppedMsgs := victim.dropOldestClosedSegment()
 		if freed <= 0 {
 			return
 		}
 		lm.totalStorage.Add(-freed)
+		if droppedMsgs > 0 {
+			lm.totalMessages.Add(-droppedMsgs)
+		}
 	}
+}
+
+// EnforceTimeRetention drops sealed segments older than each topic's effective retention.ms
+// (or broker default retention_ms), and enforces per-topic retention.bytes if configured.
+func (lm *LogManager) EnforceTimeRetention(now time.Time) {
+	lm.mu.RLock()
+	topics := make([]*Topic, 0, len(lm.topics))
+	for _, t := range lm.topics {
+		topics = append(topics, t)
+	}
+	lm.mu.RUnlock()
+
+	nowMs := now.UnixMilli()
+	for _, t := range topics {
+		if retMs := lm.effectiveRetentionMs(t); retMs > 0 {
+			cutoffMs := nowMs - retMs
+			for _, pl := range t.Partitions {
+				freed, droppedMsgs := pl.dropExpiredSegments(cutoffMs)
+				if freed > 0 {
+					lm.totalStorage.Add(-freed)
+				}
+				if droppedMsgs > 0 {
+					lm.totalMessages.Add(-droppedMsgs)
+				}
+			}
+		}
+		if perPartLimit := topicRetentionBytes(t); perPartLimit > 0 {
+			for _, pl := range t.Partitions {
+				for {
+					_, _, partBytes, _ := pl.Watermarks()
+					if partBytes <= perPartLimit {
+						break
+					}
+					freed, droppedMsgs := pl.dropOldestClosedSegment()
+					if freed <= 0 {
+						break
+					}
+					lm.totalStorage.Add(-freed)
+					if droppedMsgs > 0 {
+						lm.totalMessages.Add(-droppedMsgs)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (lm *LogManager) effectiveRetentionMs(t *Topic) int64 {
+	if raw, ok := t.Configs["retention.ms"]; ok {
+		if v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			if v <= 0 {
+				return 0
+			}
+			return v
+		}
+	}
+	return lm.retentionMs
+}
+
+func topicRetentionBytes(t *Topic) int64 {
+	if raw, ok := t.Configs["retention.bytes"]; ok {
+		if v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func topicSegmentMaxBytes(defaultSegMax int64, cfg map[string]string) int64 {
+	if raw, ok := cfg["segment.bytes"]; ok {
+		if v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && v >= 64 {
+			return v
+		}
+	}
+	return defaultSegMax
+}
+
+func cloneStringMap(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func validateTopicConfigs(cfg map[string]string) error {
+	for k, v := range cfg {
+		val := strings.TrimSpace(v)
+		switch k {
+		case "retention.ms", "log.retention.ms":
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n < -1 {
+				return fmt.Errorf("invalid %s=%q", k, v)
+			}
+		case "retention.bytes", "log.retention.bytes":
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n < -1 {
+				return fmt.Errorf("invalid %s=%q", k, v)
+			}
+		case "segment.bytes", "log.segment.bytes":
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n < 64 {
+				return fmt.Errorf("invalid %s=%q", k, v)
+			}
+		case "cleanup.policy":
+			if val == "" {
+				return fmt.Errorf("invalid cleanup.policy=%q", v)
+			}
+			for _, part := range strings.Split(val, ",") {
+				p := strings.TrimSpace(part)
+				if p != "delete" && p != "compact" {
+					return fmt.Errorf("invalid cleanup.policy=%q", v)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func applyConfigAlterOps(cfg map[string]string, ops []ConfigAlterOp) error {
+	for _, op := range ops {
+		if op.Name == "" {
+			return errors.New("empty config name")
+		}
+		switch op.Op {
+		case ConfigOpSet:
+			if op.Value == nil {
+				delete(cfg, op.Name)
+			} else {
+				cfg[op.Name] = *op.Value
+			}
+		case ConfigOpDelete:
+			delete(cfg, op.Name)
+		case ConfigOpAppend:
+			if op.Value == nil || *op.Value == "" {
+				continue
+			}
+			if existing, ok := cfg[op.Name]; ok && existing != "" {
+				cfg[op.Name] = existing + "," + *op.Value
+			} else {
+				cfg[op.Name] = *op.Value
+			}
+		case ConfigOpSubtract:
+			if op.Value == nil || *op.Value == "" {
+				continue
+			}
+			existing, ok := cfg[op.Name]
+			if !ok {
+				continue
+			}
+			removeSet := make(map[string]struct{})
+			for _, item := range strings.Split(*op.Value, ",") {
+				removeSet[strings.TrimSpace(item)] = struct{}{}
+			}
+			var kept []string
+			for _, item := range strings.Split(existing, ",") {
+				trimmed := strings.TrimSpace(item)
+				if trimmed == "" {
+					continue
+				}
+				if _, drop := removeSet[trimmed]; !drop {
+					kept = append(kept, trimmed)
+				}
+			}
+			if len(kept) == 0 {
+				delete(cfg, op.Name)
+			} else {
+				cfg[op.Name] = strings.Join(kept, ",")
+			}
+		default:
+			return fmt.Errorf("unsupported config operation %d", op.Op)
+		}
+	}
+	return nil
 }
 
 func (lm *LogManager) SyncAllDirty() {

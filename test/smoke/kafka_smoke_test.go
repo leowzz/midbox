@@ -10,25 +10,36 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/snappy"
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
 )
 
 // --- Self-contained Pure-Stdlib Kafka Wire Protocol Client ---
 
 const (
-	kAPIProduce         int16 = 0
-	kAPIFetch           int16 = 1
-	kAPIListOffsets     int16 = 2
-	kAPIMetadata        int16 = 3
-	kAPIOffsetCommit    int16 = 8
-	kAPIOffsetFetch     int16 = 9
-	kAPIFindCoordinator int16 = 10
-	kAPIJoinGroup       int16 = 11
-	kAPIHeartbeat       int16 = 12
-	kAPILeaveGroup      int16 = 13
-	kAPISyncGroup       int16 = 14
-	kAPIApiVersions     int16 = 18
-	kAPICreateTopics    int16 = 19
-	kAPIDeleteTopics    int16 = 20
+	kAPIProduce                 int16 = 0
+	kAPIFetch                   int16 = 1
+	kAPIListOffsets             int16 = 2
+	kAPIMetadata                int16 = 3
+	kAPIOffsetCommit            int16 = 8
+	kAPIOffsetFetch             int16 = 9
+	kAPIFindCoordinator         int16 = 10
+	kAPIJoinGroup               int16 = 11
+	kAPIHeartbeat               int16 = 12
+	kAPILeaveGroup              int16 = 13
+	kAPISyncGroup               int16 = 14
+	kAPIApiVersions             int16 = 18
+	kAPICreateTopics            int16 = 19
+	kAPIDeleteTopics            int16 = 20
+	kAPIDeleteRecords           int16 = 21
+	kAPIDescribeConfigs         int16 = 32
+	kAPIAlterConfigs            int16 = 33
+	kAPICreatePartitions        int16 = 37
+	kAPIDeleteGroups            int16 = 42
+	kAPIIncrementalAlterConfigs int16 = 44
+	kAPIDescribeCluster         int16 = 60
 )
 
 var kafkaCRC32C = crc32.MakeTable(crc32.Castagnoli)
@@ -194,6 +205,15 @@ type kafkaRec struct {
 }
 
 func buildKafkaBatchV2(recs []kafkaRec, useGzip bool) []byte {
+	mode := 0
+	if useGzip {
+		mode = 1
+	}
+	return buildKafkaBatchV2Codec(recs, mode)
+}
+
+// mode: 0=none, 1=gzip, 2=snappy xerial, 20=snappy raw, 3=lz4, 4=zstd
+func buildKafkaBatchV2Codec(recs []kafkaRec, mode int) []byte {
 	baseTS := recs[0].ts
 	maxTS := baseTS
 	for _, r := range recs {
@@ -232,13 +252,39 @@ func buildKafkaBatchV2(recs []kafkaRec, useGzip bool) []byte {
 
 	payload := recBuf.b
 	var attrs uint16
-	if useGzip {
+	switch mode {
+	case 1:
 		var gz bytes.Buffer
 		zw := gzip.NewWriter(&gz)
 		_, _ = zw.Write(payload)
 		_ = zw.Close()
 		payload = gz.Bytes()
 		attrs = 1
+	case 2: // xerial snappy
+		var out bytes.Buffer
+		out.Write([]byte{0x82, 'S', 'N', 'A', 'P', 'P', 'Y', 0x00})
+		_ = binary.Write(&out, binary.BigEndian, uint32(1))
+		_ = binary.Write(&out, binary.BigEndian, uint32(1))
+		blk := snappy.Encode(nil, payload)
+		_ = binary.Write(&out, binary.BigEndian, int32(len(blk)))
+		out.Write(blk)
+		payload = out.Bytes()
+		attrs = 2
+	case 20: // raw snappy
+		payload = snappy.Encode(nil, payload)
+		attrs = 2
+	case 3: // lz4
+		var buf bytes.Buffer
+		lw := lz4.NewWriter(&buf)
+		_, _ = lw.Write(payload)
+		_ = lw.Close()
+		payload = buf.Bytes()
+		attrs = 3
+	case 4: // zstd
+		enc, _ := zstd.NewWriter(nil)
+		payload = enc.EncodeAll(payload, nil)
+		_ = enc.Close()
+		attrs = 4
 	}
 
 	out := make([]byte, 61+len(payload))
@@ -921,6 +967,250 @@ func TestSmokeKafka(t *testing.T) {
 		groups := env.inspect(t, "kafka", "groups", nil)
 		if int(groups["total"].(float64)) < 2 {
 			t.Fatalf("kafka inspector groups unexpected: %+v", groups)
+		}
+	})
+
+	t.Run("protocol/codecs_and_admin_apis", func(t *testing.T) {
+		cli := dialKafka(t, addr)
+		defer cli.close()
+
+		// 1. DescribeCluster v1 (flex >= 0)
+		var dc kBuf
+		dc.bool(false) // include_cluster_authorized_operations
+		dc.i8(1)       // endpoint_type = brokers
+		dc.u8(0)
+		dcr := cli.call(kAPIDescribeCluster, 1, true, "smoke-admin", dc.b)
+		_ = dcr.i32() // throttle
+		if code := dcr.i16(); code != 0 {
+			t.Fatalf("DescribeCluster v1 code=%d", code)
+		}
+		_, _ = dcr.cNullStr()
+		_ = dcr.i8() // endpoint_type
+		clusterID := dcr.cstr()
+		controllerID := dcr.i32()
+		bCnt := dcr.arrLen(true)
+		if clusterID != "midbox-kafka-cluster" || controllerID != 1 || bCnt != 1 {
+			t.Fatalf("DescribeCluster unexpected: cluster=%q controller=%d brokers=%d", clusterID, controllerID, bCnt)
+		}
+
+		// 2. CreateTopics v5 with retention.ms config
+		retVal := "300000"
+		var ct kBuf
+		ct.arrLen(true, 1)
+		ct.cstr("smoke-admin-topic")
+		ct.i32(1)
+		ct.i16(1)
+		ct.arrLen(true, 0)
+		ct.arrLen(true, 1)
+		ct.cstr("retention.ms")
+		ct.cNullStr(&retVal)
+		ct.u8(0)
+		ct.u8(0)
+		ct.i32(5000)
+		ct.bool(false)
+		ct.u8(0)
+		ctr := cli.call(kAPICreateTopics, 5, true, "smoke-admin", ct.b)
+		_ = ctr.i32()
+		_ = ctr.arrLen(true)
+		_ = ctr.cstr()
+		if code := ctr.i16(); code != 0 {
+			t.Fatalf("CreateTopics(smoke-admin-topic) code=%d", code)
+		}
+
+		// 3. Produce + Fetch with Snappy (xerial & raw), LZ4, and Zstd
+		now := time.Now().UnixMilli()
+		codecCases := []struct {
+			label string
+			mode  int
+		}{
+			{"snappy-xerial", 2},
+			{"snappy-raw", 20},
+			{"lz4", 3},
+			{"zstd", 4},
+		}
+		for i, cc := range codecCases {
+			batch := buildKafkaBatchV2Codec([]kafkaRec{
+				{ts: now + int64(i), key: []byte(cc.label), val: []byte("smoke-codec-" + cc.label)},
+			}, cc.mode)
+			if off := cli.produceV9("smoke-admin-topic", 0, batch); off != int64(i) {
+				t.Fatalf("produce %s off=%d want %d", cc.label, off, i)
+			}
+		}
+		hwm, recs := cli.fetchV11("smoke-admin-topic", 0, 0, 500, 1)
+		if hwm != 4 || len(recs) != 4 {
+			t.Fatalf("fetch compressed records: hwm=%d len=%d", hwm, len(recs))
+		}
+		for i, cc := range codecCases {
+			if string(recs[i].key) != cc.label || string(recs[i].val) != "smoke-codec-"+cc.label {
+				t.Fatalf("codec rec[%d] mismatch: got (%q,%q)", i, recs[i].key, recs[i].val)
+			}
+		}
+
+		// 4. CreatePartitions v3: grow 1 -> 3 and reject shrinking to 1
+		var cp kBuf
+		cp.arrLen(true, 1)
+		cp.cstr("smoke-admin-topic")
+		cp.i32(3)
+		cp.arrLen(true, -1)
+		cp.u8(0)
+		cp.i32(5000)
+		cp.bool(false)
+		cp.u8(0)
+		cpr := cli.call(kAPICreatePartitions, 3, true, "smoke-admin", cp.b)
+		_ = cpr.i32()
+		_ = cpr.arrLen(true)
+		_ = cpr.cstr()
+		if code := cpr.i16(); code != 0 {
+			t.Fatalf("CreatePartitions grow code=%d", code)
+		}
+
+		var cpShrink kBuf
+		cpShrink.arrLen(true, 1)
+		cpShrink.cstr("smoke-admin-topic")
+		cpShrink.i32(1)
+		cpShrink.arrLen(true, -1)
+		cpShrink.u8(0)
+		cpShrink.i32(5000)
+		cpShrink.bool(false)
+		cpShrink.u8(0)
+		cpsr := cli.call(kAPICreatePartitions, 3, true, "smoke-admin", cpShrink.b)
+		_ = cpsr.i32()
+		_ = cpsr.arrLen(true)
+		_ = cpsr.cstr()
+		if code := cpsr.i16(); code != 37 {
+			t.Fatalf("CreatePartitions shrink code=%d want 37 (INVALID_PARTITIONS)", code)
+		}
+
+		// 5. AlterConfigs v2 + IncrementalAlterConfigs v1 + DescribeConfigs v4
+		newRet := "180000"
+		var ac kBuf
+		ac.arrLen(true, 1)
+		ac.i8(2) // TOPIC
+		ac.cstr("smoke-admin-topic")
+		ac.arrLen(true, 1)
+		ac.cstr("retention.ms")
+		ac.cNullStr(&newRet)
+		ac.u8(0)
+		ac.u8(0)
+		ac.bool(false)
+		ac.u8(0)
+		acr := cli.call(kAPIAlterConfigs, 2, true, "smoke-admin", ac.b)
+		_ = acr.i32()
+		_ = acr.arrLen(true)
+		if code := acr.i16(); code != 0 {
+			t.Fatalf("AlterConfigs v2 code=%d", code)
+		}
+
+		incRet := "90000"
+		var iac kBuf
+		iac.arrLen(true, 1)
+		iac.i8(2)
+		iac.cstr("smoke-admin-topic")
+		iac.arrLen(true, 1)
+		iac.cstr("retention.ms")
+		iac.i8(0) // SET
+		iac.cNullStr(&incRet)
+		iac.u8(0)
+		iac.u8(0)
+		iac.bool(false)
+		iac.u8(0)
+		iacr := cli.call(kAPIIncrementalAlterConfigs, 1, true, "smoke-admin", iac.b)
+		_ = iacr.i32()
+		_ = iacr.arrLen(true)
+		if code := iacr.i16(); code != 0 {
+			t.Fatalf("IncrementalAlterConfigs v1 code=%d", code)
+		}
+
+		var dcfg kBuf
+		dcfg.arrLen(true, 1)
+		dcfg.i8(2)
+		dcfg.cstr("smoke-admin-topic")
+		dcfg.arrLen(true, 1)
+		dcfg.cstr("retention.ms")
+		dcfg.u8(0)
+		dcfg.bool(false)
+		dcfg.bool(false)
+		dcfg.u8(0)
+		dcfgr := cli.call(kAPIDescribeConfigs, 4, true, "smoke-admin", dcfg.b)
+		_ = dcfgr.i32()
+		_ = dcfgr.arrLen(true)
+		if code := dcfgr.i16(); code != 0 {
+			t.Fatalf("DescribeConfigs v4 code=%d", code)
+		}
+		_, _ = dcfgr.cNullStr()
+		_ = dcfgr.i8()
+		_ = dcfgr.cstr()
+		if n := dcfgr.arrLen(true); n != 1 {
+			t.Fatalf("DescribeConfigs expected 1 entry, got %d", n)
+		}
+		cName := dcfgr.cstr()
+		cVal, _ := dcfgr.cNullStr()
+		if cName != "retention.ms" || cVal != "90000" {
+			t.Fatalf("DescribeConfigs got %s=%s want retention.ms=90000", cName, cVal)
+		}
+
+		// 6. DeleteRecords v2: trim offset < 2 and reject offset > LEO
+		var dr kBuf
+		dr.arrLen(true, 1)
+		dr.cstr("smoke-admin-topic")
+		dr.arrLen(true, 1)
+		dr.i32(0)
+		dr.i64(2)
+		dr.u8(0)
+		dr.u8(0)
+		dr.i32(5000)
+		dr.u8(0)
+		drr := cli.call(kAPIDeleteRecords, 2, true, "smoke-admin", dr.b)
+		_ = drr.i32()
+		_ = drr.arrLen(true)
+		_ = drr.cstr()
+		_ = drr.arrLen(true)
+		_ = drr.i32()
+		lwm := drr.i64()
+		if code := drr.i16(); code != 0 || lwm != 2 {
+			t.Fatalf("DeleteRecords(2) code=%d lwm=%d", code, lwm)
+		}
+		_, remRecs := cli.fetchV11("smoke-admin-topic", 0, 2, 500, 1)
+		if len(remRecs) != 2 || remRecs[0].offset != 2 {
+			t.Fatalf("Fetch after DeleteRecords unexpected: len=%d", len(remRecs))
+		}
+
+		// 7. DeleteGroups v2: create empty group via OffsetCommit, delete it, verify second delete returns 69
+		var oc kBuf
+		oc.cstr("smoke-del-group")
+		oc.i32(-1)
+		oc.cstr("")
+		oc.cNullStr(nil)
+		oc.arrLen(true, 1)
+		oc.cstr("smoke-admin-topic")
+		oc.arrLen(true, 1)
+		oc.i32(0)
+		oc.i64(2)
+		oc.i32(-1)
+		oc.cNullStr(nil)
+		oc.u8(0)
+		oc.u8(0)
+		oc.u8(0)
+		_ = cli.call(kAPIOffsetCommit, 8, true, "smoke-admin", oc.b)
+
+		var dg kBuf
+		dg.arrLen(true, 1)
+		dg.cstr("smoke-del-group")
+		dg.u8(0)
+		dgr := cli.call(kAPIDeleteGroups, 2, true, "smoke-admin", dg.b)
+		_ = dgr.i32()
+		_ = dgr.arrLen(true)
+		_ = dgr.cstr()
+		if code := dgr.i16(); code != 0 {
+			t.Fatalf("DeleteGroups(smoke-del-group) code=%d want 0", code)
+		}
+
+		dgr2 := cli.call(kAPIDeleteGroups, 2, true, "smoke-admin", dg.b)
+		_ = dgr2.i32()
+		_ = dgr2.arrLen(true)
+		_ = dgr2.cstr()
+		if code := dgr2.i16(); code != 69 {
+			t.Fatalf("DeleteGroups second call code=%d want 69 (GROUP_ID_NOT_FOUND)", code)
 		}
 	})
 

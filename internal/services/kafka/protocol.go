@@ -3,6 +3,7 @@ package kafka
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -113,8 +114,22 @@ func (s *Service) dispatchRequest(frame []byte, clientHost string) ([]byte, bool
 		return s.handleCreateTopics(rc, r)
 	case APIDeleteTopics:
 		return s.handleDeleteTopics(rc, r)
+	case APIDeleteRecords:
+		return s.handleDeleteRecords(rc, r)
 	case APIInitProducerID:
 		return s.handleInitProducerID(rc, r)
+	case APIDescribeConfigs:
+		return s.handleDescribeConfigs(rc, r)
+	case APIAlterConfigs:
+		return s.handleAlterConfigs(rc, r)
+	case APICreatePartitions:
+		return s.handleCreatePartitions(rc, r)
+	case APIDeleteGroups:
+		return s.handleDeleteGroups(rc, r)
+	case APIIncrementalAlterConfigs:
+		return s.handleIncrementalAlterConfigs(rc, r)
+	case APIDescribeCluster:
+		return s.handleDescribeCluster(rc, r)
 	default:
 		return nil, false, fmt.Errorf("unsupported kafka api key %d (v%d)", apiKey, apiVersion)
 	}
@@ -1561,6 +1576,7 @@ func (s *Service) handleCreateTopics(rc requestContext, r *wireReader) ([]byte, 
 		name          string
 		numPartitions int32
 		replFactor    int16
+		configs       map[string]string
 	}
 	reqs := make([]topicReq, 0, safeCap(n, r.remaining()))
 	for i := 0; i < n; i++ {
@@ -1603,21 +1619,30 @@ func (s *Service) handleCreateTopics(rc requestContext, r *wireReader) ([]byte, 
 		if err != nil {
 			return nil, false, err
 		}
+		var cfg map[string]string
+		if cc > 0 {
+			cfg = make(map[string]string, safeCap(cc, r.remaining()))
+		}
 		for c := 0; c < cc; c++ {
-			if _, err := r.readFlexString(rc.flex); err != nil {
+			ck, err := r.readFlexString(rc.flex)
+			if err != nil {
 				return nil, false, err
 			}
-			if _, _, err := r.readFlexNullableString(rc.flex); err != nil {
+			cv, isNull, err := r.readFlexNullableString(rc.flex)
+			if err != nil {
 				return nil, false, err
 			}
 			if err := r.skipFlexTags(rc.flex); err != nil {
 				return nil, false, err
 			}
+			if ck != "" && !isNull {
+				cfg[ck] = cv
+			}
 		}
 		if err := r.skipFlexTags(rc.flex); err != nil {
 			return nil, false, err
 		}
-		reqs = append(reqs, topicReq{name: name, numPartitions: parts, replFactor: rf})
+		reqs = append(reqs, topicReq{name: name, numPartitions: parts, replFactor: rf, configs: cfg})
 	}
 	if _, err := r.readInt32(); err != nil { // timeout_ms
 		return nil, false, err
@@ -1653,9 +1678,13 @@ func (s *Service) handleCreateTopics(rc requestContext, r *wireReader) ([]byte, 
 			} else if _, exists := s.logs.GetTopic(tr.name); exists {
 				code = ErrTopicAlreadyExists
 				errMsg = strPtr("topic already exists")
+			} else if err := validateTopicConfigs(tr.configs); err != nil {
+				code = ErrInvalidConfig
+				m := err.Error()
+				errMsg = &m
 			}
 		} else {
-			t, c, cerr := s.logs.CreateTopic(tr.name, tr.numPartitions)
+			t, c, cerr := s.logs.CreateTopicWithConfigs(tr.name, tr.numPartitions, tr.configs)
 			code = c
 			if cerr != nil {
 				m := cerr.Error()
@@ -1753,6 +1782,777 @@ func (s *Service) handleInitProducerID(rc requestContext, r *wireReader) ([]byte
 	w.writeInt16(ErrNone)
 	w.writeInt64(pid)
 	w.writeInt16(0) // producer_epoch
+	w.writeFlexTags(rc.flex)
+	return w.bytes(), true, nil
+}
+
+// --- 21: DeleteRecords (v0-v2, flex >= 2) ---
+
+func (s *Service) handleDeleteRecords(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	topicCount, err := r.readArrayLen(rc.flex)
+	if err != nil {
+		return nil, false, err
+	}
+	type partReq struct {
+		partition int32
+		offset    int64
+	}
+	type topicReq struct {
+		name       string
+		partitions []partReq
+	}
+	reqs := make([]topicReq, 0, safeCap(topicCount, r.remaining()))
+	for i := 0; i < topicCount; i++ {
+		name, err := r.readFlexString(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		pCount, err := r.readArrayLen(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		tr := topicReq{
+			name:       name,
+			partitions: make([]partReq, 0, safeCap(pCount, r.remaining())),
+		}
+		for j := 0; j < pCount; j++ {
+			partIdx, err := r.readInt32()
+			if err != nil {
+				return nil, false, err
+			}
+			off, err := r.readInt64()
+			if err != nil {
+				return nil, false, err
+			}
+			if err := r.skipFlexTags(rc.flex); err != nil {
+				return nil, false, err
+			}
+			tr.partitions = append(tr.partitions, partReq{partition: partIdx, offset: off})
+		}
+		if err := r.skipFlexTags(rc.flex); err != nil {
+			return nil, false, err
+		}
+		reqs = append(reqs, tr)
+	}
+	if _, err := r.readInt32(); err != nil { // timeout_ms
+		return nil, false, err
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	w := beginResponse(rc, 256)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeArrayLen(rc.flex, len(reqs))
+	for _, tr := range reqs {
+		w.writeFlexString(rc.flex, tr.name)
+		w.writeArrayLen(rc.flex, len(tr.partitions))
+		for _, pr := range tr.partitions {
+			lwm, code := s.logs.DeleteRecords(tr.name, pr.partition, pr.offset)
+			w.writeInt32(pr.partition)
+			w.writeInt64(lwm)
+			w.writeInt16(code)
+			w.writeFlexTags(rc.flex)
+		}
+		w.writeFlexTags(rc.flex)
+	}
+	w.writeFlexTags(rc.flex)
+	return w.bytes(), true, nil
+}
+
+// --- 32: DescribeConfigs (v0-v4, flex >= 4) ---
+
+const (
+	configResourceTopic  int8 = 2
+	configResourceBroker int8 = 4
+
+	configSourceDynamicTopic  int8 = 1
+	configSourceDynamicBroker int8 = 2
+	configSourceStaticBroker  int8 = 4
+	configSourceDefault       int8 = 5
+
+	configTypeBoolean int8 = 1
+	configTypeString  int8 = 2
+	configTypeInt     int8 = 3
+	configTypeLong    int8 = 5
+)
+
+type describeConfigEntry struct {
+	name          string
+	value         *string
+	readOnly      bool
+	isDefault     bool
+	source        int8
+	isSensitive   bool
+	configType    int8
+	documentation *string
+}
+
+func (s *Service) buildTopicDescribeConfigs(t *Topic) []describeConfigEntry {
+	retMsVal := "-1"
+	if s.retentionMs > 0 {
+		retMsVal = strconv.FormatInt(s.retentionMs, 10)
+	}
+	byName := map[string]describeConfigEntry{
+		"cleanup.policy": {
+			name:          "cleanup.policy",
+			value:         strPtr("delete"),
+			readOnly:      false,
+			isDefault:     true,
+			source:        configSourceDefault,
+			configType:    configTypeString,
+			documentation: strPtr("Log cleanup policy for old segments (delete or compact)."),
+		},
+		"retention.ms": {
+			name:          "retention.ms",
+			value:         strPtr(retMsVal),
+			readOnly:      false,
+			isDefault:     true,
+			source:        configSourceDefault,
+			configType:    configTypeLong,
+			documentation: strPtr("Maximum time in milliseconds to retain sealed segments before eviction (-1 = disabled)."),
+		},
+		"retention.bytes": {
+			name:          "retention.bytes",
+			value:         strPtr(strconv.FormatInt(s.logs.retentionBytes, 10)),
+			readOnly:      false,
+			isDefault:     true,
+			source:        configSourceDefault,
+			configType:    configTypeLong,
+			documentation: strPtr("Maximum size in bytes a partition log can grow before old segments are discarded."),
+		},
+		"segment.bytes": {
+			name:          "segment.bytes",
+			value:         strPtr(strconv.FormatInt(s.logs.segmentMaxBytes, 10)),
+			readOnly:      false,
+			isDefault:     true,
+			source:        configSourceDefault,
+			configType:    configTypeInt,
+			documentation: strPtr("Maximum size in bytes of a single partition log segment file."),
+		},
+		"num.partitions": {
+			name:          "num.partitions",
+			value:         strPtr(strconv.Itoa(int(t.NumPartitions))),
+			readOnly:      true,
+			isDefault:     int(t.NumPartitions) == s.numPartitions,
+			source:        configSourceDefault,
+			configType:    configTypeInt,
+			documentation: strPtr("Number of partitions configured for this topic."),
+		},
+	}
+
+	for k, v := range t.Configs {
+		val := v
+		if entry, exists := byName[k]; exists {
+			entry.value = &val
+			entry.isDefault = false
+			entry.source = configSourceDynamicTopic
+			byName[k] = entry
+		} else {
+			byName[k] = describeConfigEntry{
+				name:       k,
+				value:      &val,
+				readOnly:   false,
+				isDefault:  false,
+				source:     configSourceDynamicTopic,
+				configType: configTypeString,
+			}
+		}
+	}
+
+	out := make([]describeConfigEntry, 0, len(byName))
+	for _, e := range byName {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+func (s *Service) buildBrokerDescribeConfigs() []describeConfigEntry {
+	retMsVal := "-1"
+	if s.retentionMs > 0 {
+		retMsVal = strconv.FormatInt(s.retentionMs, 10)
+	}
+	byName := map[string]describeConfigEntry{
+		"auto.create.topics.enable": {
+			name:          "auto.create.topics.enable",
+			value:         strPtr(strconv.FormatBool(s.autoCreateTopics)),
+			readOnly:      true,
+			isDefault:     false,
+			source:        configSourceStaticBroker,
+			configType:    configTypeBoolean,
+			documentation: strPtr("Enable auto creation of topics on the broker."),
+		},
+		"cleanup.policy": {
+			name:          "cleanup.policy",
+			value:         strPtr("delete"),
+			readOnly:      false,
+			isDefault:     true,
+			source:        configSourceDefault,
+			configType:    configTypeString,
+			documentation: strPtr("Default log cleanup policy."),
+		},
+		"num.partitions": {
+			name:          "num.partitions",
+			value:         strPtr(strconv.Itoa(s.numPartitions)),
+			readOnly:      true,
+			isDefault:     false,
+			source:        configSourceStaticBroker,
+			configType:    configTypeInt,
+			documentation: strPtr("Default number of log partitions per topic."),
+		},
+		"retention.bytes": {
+			name:          "retention.bytes",
+			value:         strPtr(strconv.FormatInt(s.logs.retentionBytes, 10)),
+			readOnly:      false,
+			isDefault:     false,
+			source:        configSourceStaticBroker,
+			configType:    configTypeLong,
+			documentation: strPtr("Default maximum log retention budget in bytes."),
+		},
+		"retention.ms": {
+			name:          "retention.ms",
+			value:         strPtr(retMsVal),
+			readOnly:      false,
+			isDefault:     s.retentionMs == 0,
+			source:        configSourceStaticBroker,
+			configType:    configTypeLong,
+			documentation: strPtr("Default maximum segment retention age in milliseconds (-1 = disabled)."),
+		},
+		"segment.bytes": {
+			name:          "segment.bytes",
+			value:         strPtr(strconv.FormatInt(s.logs.segmentMaxBytes, 10)),
+			readOnly:      false,
+			isDefault:     true,
+			source:        configSourceStaticBroker,
+			configType:    configTypeInt,
+			documentation: strPtr("Default maximum size of a single log segment file in bytes."),
+		},
+	}
+
+	for k, v := range s.logs.BrokerConfigsSnapshot() {
+		val := v
+		if entry, exists := byName[k]; exists {
+			entry.value = &val
+			entry.isDefault = false
+			entry.source = configSourceDynamicBroker
+			byName[k] = entry
+		} else {
+			byName[k] = describeConfigEntry{
+				name:       k,
+				value:      &val,
+				readOnly:   false,
+				isDefault:  false,
+				source:     configSourceDynamicBroker,
+				configType: configTypeString,
+			}
+		}
+	}
+
+	out := make([]describeConfigEntry, 0, len(byName))
+	for _, e := range byName {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+func (s *Service) handleDescribeConfigs(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	resCount, err := r.readArrayLen(rc.flex)
+	if err != nil {
+		return nil, false, err
+	}
+	type resReq struct {
+		resType int8
+		resName string
+		keys    map[string]struct{} // nil = all configs
+	}
+	reqs := make([]resReq, 0, safeCap(resCount, r.remaining()))
+	for i := 0; i < resCount; i++ {
+		rt, err := r.readInt8()
+		if err != nil {
+			return nil, false, err
+		}
+		rn, err := r.readFlexString(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		kc, err := r.readArrayLen(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		var keys map[string]struct{}
+		if kc >= 0 {
+			keys = make(map[string]struct{}, safeCap(kc, r.remaining()))
+			for j := 0; j < kc; j++ {
+				k, err := r.readFlexString(rc.flex)
+				if err != nil {
+					return nil, false, err
+				}
+				keys[k] = struct{}{}
+			}
+		}
+		if err := r.skipFlexTags(rc.flex); err != nil {
+			return nil, false, err
+		}
+		reqs = append(reqs, resReq{resType: rt, resName: rn, keys: keys})
+	}
+	includeSynonyms := false
+	if rc.apiVersion >= 1 {
+		includeSynonyms, err = r.readBool()
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	includeDocs := false
+	if rc.apiVersion >= 3 {
+		includeDocs, err = r.readBool()
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	w := beginResponse(rc, 512)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeArrayLen(rc.flex, len(reqs))
+	for _, req := range reqs {
+		var code int16
+		var errMsg *string
+		var configs []describeConfigEntry
+
+		switch req.resType {
+		case configResourceTopic:
+			t, ok := s.logs.GetTopic(req.resName)
+			if !ok {
+				code = ErrUnknownTopicOrPartition
+				errMsg = strPtr(fmt.Sprintf("unknown topic %q", req.resName))
+			} else {
+				configs = s.buildTopicDescribeConfigs(t)
+			}
+		case configResourceBroker:
+			if req.resName != "" && req.resName != strconv.Itoa(int(brokerNodeID)) {
+				code = ErrBrokerNotAvailable
+				errMsg = strPtr(fmt.Sprintf("unknown broker %q", req.resName))
+			} else {
+				configs = s.buildBrokerDescribeConfigs()
+			}
+		default:
+			code = ErrInvalidRequest
+			errMsg = strPtr(fmt.Sprintf("unsupported config resource type %d", req.resType))
+		}
+
+		if code == ErrNone && req.keys != nil {
+			filtered := make([]describeConfigEntry, 0, len(req.keys))
+			for _, c := range configs {
+				if _, want := req.keys[c.name]; want {
+					filtered = append(filtered, c)
+				}
+			}
+			configs = filtered
+		}
+
+		w.writeInt16(code)
+		w.writeFlexNullableString(rc.flex, errMsg)
+		w.writeInt8(req.resType)
+		w.writeFlexString(rc.flex, req.resName)
+		w.writeArrayLen(rc.flex, len(configs))
+		for _, c := range configs {
+			w.writeFlexString(rc.flex, c.name)
+			w.writeFlexNullableString(rc.flex, c.value)
+			w.writeBool(c.readOnly)
+			if rc.apiVersion == 0 {
+				w.writeBool(c.isDefault)
+			} else {
+				w.writeInt8(c.source)
+			}
+			w.writeBool(c.isSensitive)
+			if rc.apiVersion >= 1 {
+				if includeSynonyms {
+					w.writeArrayLen(rc.flex, 1)
+					w.writeFlexString(rc.flex, c.name)
+					w.writeFlexNullableString(rc.flex, c.value)
+					w.writeInt8(c.source)
+					w.writeFlexTags(rc.flex)
+				} else {
+					w.writeArrayLen(rc.flex, 0)
+				}
+			}
+			if rc.apiVersion >= 3 {
+				w.writeInt8(c.configType)
+				if includeDocs {
+					w.writeFlexNullableString(rc.flex, c.documentation)
+				} else {
+					w.writeFlexNullableString(rc.flex, nil)
+				}
+			}
+			w.writeFlexTags(rc.flex)
+		}
+		w.writeFlexTags(rc.flex)
+	}
+	w.writeFlexTags(rc.flex)
+	return w.bytes(), true, nil
+}
+
+// --- 33: AlterConfigs (v0-v2, flex >= 2) ---
+
+func (s *Service) handleAlterConfigs(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	resCount, err := r.readArrayLen(rc.flex)
+	if err != nil {
+		return nil, false, err
+	}
+	type resReq struct {
+		resType int8
+		resName string
+		configs map[string]*string
+	}
+	reqs := make([]resReq, 0, safeCap(resCount, r.remaining()))
+	for i := 0; i < resCount; i++ {
+		rt, err := r.readInt8()
+		if err != nil {
+			return nil, false, err
+		}
+		rn, err := r.readFlexString(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		cc, err := r.readArrayLen(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		cfgs := make(map[string]*string, safeCap(cc, r.remaining()))
+		for j := 0; j < cc; j++ {
+			k, err := r.readFlexString(rc.flex)
+			if err != nil {
+				return nil, false, err
+			}
+			v, isNull, err := r.readFlexNullableString(rc.flex)
+			if err != nil {
+				return nil, false, err
+			}
+			if err := r.skipFlexTags(rc.flex); err != nil {
+				return nil, false, err
+			}
+			if isNull {
+				cfgs[k] = nil
+			} else {
+				val := v
+				cfgs[k] = &val
+			}
+		}
+		if err := r.skipFlexTags(rc.flex); err != nil {
+			return nil, false, err
+		}
+		reqs = append(reqs, resReq{resType: rt, resName: rn, configs: cfgs})
+	}
+	validateOnly, err := r.readBool()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	w := beginResponse(rc, 256)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeArrayLen(rc.flex, len(reqs))
+	mutated := false
+	for _, req := range reqs {
+		var code int16
+		var errMsg *string
+		switch req.resType {
+		case configResourceTopic:
+			c, cerr := s.logs.AlterTopicConfigs(req.resName, req.configs, validateOnly)
+			code = c
+			if cerr != nil {
+				m := cerr.Error()
+				errMsg = &m
+			} else if !validateOnly {
+				mutated = true
+			}
+		case configResourceBroker:
+			if req.resName != "" && req.resName != strconv.Itoa(int(brokerNodeID)) {
+				code = ErrBrokerNotAvailable
+				errMsg = strPtr(fmt.Sprintf("unknown broker %q", req.resName))
+			} else {
+				c, cerr := s.logs.AlterBrokerConfigs(req.configs, validateOnly)
+				code = c
+				if cerr != nil {
+					m := cerr.Error()
+					errMsg = &m
+				}
+			}
+		default:
+			code = ErrInvalidRequest
+			errMsg = strPtr(fmt.Sprintf("unsupported config resource type %d", req.resType))
+		}
+		w.writeInt16(code)
+		w.writeFlexNullableString(rc.flex, errMsg)
+		w.writeInt8(req.resType)
+		w.writeFlexString(rc.flex, req.resName)
+		w.writeFlexTags(rc.flex)
+	}
+	w.writeFlexTags(rc.flex)
+	if mutated {
+		s.logs.EnforceTimeRetention(time.Now())
+	}
+	return w.bytes(), true, nil
+}
+
+// --- 37: CreatePartitions (v0-v3, flex >= 2) ---
+
+func (s *Service) handleCreatePartitions(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	topicCount, err := r.readArrayLen(rc.flex)
+	if err != nil {
+		return nil, false, err
+	}
+	type partTopicReq struct {
+		name  string
+		count int32
+	}
+	reqs := make([]partTopicReq, 0, safeCap(topicCount, r.remaining()))
+	for i := 0; i < topicCount; i++ {
+		name, err := r.readFlexString(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		count, err := r.readInt32()
+		if err != nil {
+			return nil, false, err
+		}
+		// assignments (nullable array of {broker_ids: []int32})
+		ac, err := r.readArrayLen(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		for a := 0; a < ac; a++ {
+			bc, err := r.readArrayLen(rc.flex)
+			if err != nil {
+				return nil, false, err
+			}
+			for b := 0; b < bc; b++ {
+				if _, err := r.readInt32(); err != nil {
+					return nil, false, err
+				}
+			}
+			if err := r.skipFlexTags(rc.flex); err != nil {
+				return nil, false, err
+			}
+		}
+		if err := r.skipFlexTags(rc.flex); err != nil {
+			return nil, false, err
+		}
+		reqs = append(reqs, partTopicReq{name: name, count: count})
+	}
+	if _, err := r.readInt32(); err != nil { // timeout_ms
+		return nil, false, err
+	}
+	validateOnly, err := r.readBool()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	w := beginResponse(rc, 256)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeArrayLen(rc.flex, len(reqs))
+	for _, req := range reqs {
+		code, cerr := s.logs.CreatePartitions(req.name, req.count, validateOnly)
+		var errMsg *string
+		if cerr != nil {
+			m := cerr.Error()
+			errMsg = &m
+		}
+		w.writeFlexString(rc.flex, req.name)
+		w.writeInt16(code)
+		w.writeFlexNullableString(rc.flex, errMsg)
+		w.writeFlexTags(rc.flex)
+	}
+	w.writeFlexTags(rc.flex)
+	return w.bytes(), true, nil
+}
+
+// --- 42: DeleteGroups (v0-v2, flex >= 2) ---
+
+func (s *Service) handleDeleteGroups(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	n, err := r.readArrayLen(rc.flex)
+	if err != nil {
+		return nil, false, err
+	}
+	gids := make([]string, 0, safeCap(n, r.remaining()))
+	for i := 0; i < n; i++ {
+		gid, err := r.readFlexString(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		gids = append(gids, gid)
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	codes := s.groups.DeleteGroups(gids)
+	w := beginResponse(rc, 128)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeArrayLen(rc.flex, len(gids))
+	for i, gid := range gids {
+		w.writeFlexString(rc.flex, gid)
+		w.writeInt16(codes[i])
+		w.writeFlexTags(rc.flex)
+	}
+	w.writeFlexTags(rc.flex)
+	return w.bytes(), true, nil
+}
+
+// --- 44: IncrementalAlterConfigs (v0-v1, flex >= 1) ---
+
+func (s *Service) handleIncrementalAlterConfigs(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	resCount, err := r.readArrayLen(rc.flex)
+	if err != nil {
+		return nil, false, err
+	}
+	type resReq struct {
+		resType int8
+		resName string
+		ops     []ConfigAlterOp
+	}
+	reqs := make([]resReq, 0, safeCap(resCount, r.remaining()))
+	for i := 0; i < resCount; i++ {
+		rt, err := r.readInt8()
+		if err != nil {
+			return nil, false, err
+		}
+		rn, err := r.readFlexString(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		cc, err := r.readArrayLen(rc.flex)
+		if err != nil {
+			return nil, false, err
+		}
+		ops := make([]ConfigAlterOp, 0, safeCap(cc, r.remaining()))
+		for j := 0; j < cc; j++ {
+			k, err := r.readFlexString(rc.flex)
+			if err != nil {
+				return nil, false, err
+			}
+			opType, err := r.readInt8()
+			if err != nil {
+				return nil, false, err
+			}
+			v, isNull, err := r.readFlexNullableString(rc.flex)
+			if err != nil {
+				return nil, false, err
+			}
+			if err := r.skipFlexTags(rc.flex); err != nil {
+				return nil, false, err
+			}
+			var vp *string
+			if !isNull {
+				val := v
+				vp = &val
+			}
+			ops = append(ops, ConfigAlterOp{Name: k, Op: opType, Value: vp})
+		}
+		if err := r.skipFlexTags(rc.flex); err != nil {
+			return nil, false, err
+		}
+		reqs = append(reqs, resReq{resType: rt, resName: rn, ops: ops})
+	}
+	validateOnly, err := r.readBool()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	w := beginResponse(rc, 256)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeArrayLen(rc.flex, len(reqs))
+	mutated := false
+	for _, req := range reqs {
+		var code int16
+		var errMsg *string
+		switch req.resType {
+		case configResourceTopic:
+			c, cerr := s.logs.IncrementalAlterTopicConfigs(req.resName, req.ops, validateOnly)
+			code = c
+			if cerr != nil {
+				m := cerr.Error()
+				errMsg = &m
+			} else if !validateOnly {
+				mutated = true
+			}
+		case configResourceBroker:
+			if req.resName != "" && req.resName != strconv.Itoa(int(brokerNodeID)) {
+				code = ErrBrokerNotAvailable
+				errMsg = strPtr(fmt.Sprintf("unknown broker %q", req.resName))
+			} else {
+				c, cerr := s.logs.IncrementalAlterBrokerConfigs(req.ops, validateOnly)
+				code = c
+				if cerr != nil {
+					m := cerr.Error()
+					errMsg = &m
+				}
+			}
+		default:
+			code = ErrInvalidRequest
+			errMsg = strPtr(fmt.Sprintf("unsupported config resource type %d", req.resType))
+		}
+		w.writeInt16(code)
+		w.writeFlexNullableString(rc.flex, errMsg)
+		w.writeInt8(req.resType)
+		w.writeFlexString(rc.flex, req.resName)
+		w.writeFlexTags(rc.flex)
+	}
+	w.writeFlexTags(rc.flex)
+	if mutated {
+		s.logs.EnforceTimeRetention(time.Now())
+	}
+	return w.bytes(), true, nil
+}
+
+// --- 60: DescribeCluster (v0-v1, flex >= 0) ---
+
+func (s *Service) handleDescribeCluster(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	if _, err := r.readBool(); err != nil { // include_cluster_authorized_operations
+		return nil, false, err
+	}
+	endpointType := int8(1) // 1 = brokers
+	if rc.apiVersion >= 1 {
+		et, err := r.readInt8()
+		if err != nil {
+			return nil, false, err
+		}
+		if et > 0 {
+			endpointType = et
+		}
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+
+	w := beginResponse(rc, 256)
+	w.writeInt32(0) // throttle_time_ms
+	w.writeInt16(ErrNone)
+	w.writeFlexNullableString(rc.flex, nil) // error_message
+	if rc.apiVersion >= 1 {
+		w.writeInt8(endpointType)
+	}
+	w.writeFlexString(rc.flex, brokerClusterID)
+	w.writeInt32(brokerNodeID) // controller_id (matches single embedded broker)
+	w.writeArrayLen(rc.flex, 1)
+	w.writeInt32(brokerNodeID)
+	w.writeFlexString(rc.flex, s.advertisedHost())
+	w.writeInt32(int32(s.opts.Port))
+	w.writeFlexNullableString(rc.flex, nil) // rack
+	w.writeFlexTags(rc.flex)
+	w.writeInt32(-2147483648) // cluster_authorized_operations
 	w.writeFlexTags(rc.flex)
 	return w.bytes(), true, nil
 }
