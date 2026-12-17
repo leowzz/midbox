@@ -1,0 +1,586 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/leo/midbox/internal/config"
+)
+
+var validProjectName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+
+type instanceKey struct {
+	project string
+	service string
+}
+
+type managedInstance struct {
+	service   Service
+	state     ServiceState
+	lastError string
+	startedAt *time.Time
+	host      string
+	port      int
+	dataDir   string
+	options   map[string]any
+}
+
+// ProjectSummary summarizes a configured workspace and its active service count.
+type ProjectSummary struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Active       bool   `json:"active"`
+	RunningCount int    `json:"running_count"`
+	TotalCount   int    `json:"total_count"`
+}
+
+// SystemOverview provides host process telemetry for the console header.
+type SystemOverview struct {
+	Version       string  `json:"version"`
+	ActiveProject string  `json:"active_project"`
+	RunningCount  int     `json:"running_count"`
+	TotalServices int     `json:"total_services"`
+	TotalOps      int64   `json:"total_ops"`
+	OpsPerSec     float64 `json:"ops_per_sec"`
+	Connections   int64   `json:"connections"`
+	MemoryMB      float64 `json:"memory_mb"`
+	Goroutines    int     `json:"goroutines"`
+	UptimeSeconds int64   `json:"uptime_seconds"`
+	ConfigPath    string  `json:"config_path"`
+	DataDir       string  `json:"data_dir"`
+}
+
+// Supervisor orchestrates middleware lifecycles across isolated projects.
+type Supervisor struct {
+	mu        sync.RWMutex
+	cfgMgr    *config.Manager
+	registry  *Registry
+	logger    *slog.Logger
+	version   string
+	startedAt time.Time
+	instances map[instanceKey]*managedInstance
+}
+
+// NewSupervisor creates the control plane orchestrator.
+func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logger, version string) *Supervisor {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Supervisor{
+		cfgMgr:    cfgMgr,
+		registry:  registry,
+		logger:    logger,
+		version:   version,
+		startedAt: time.Now(),
+		instances: make(map[instanceKey]*managedInstance),
+	}
+}
+
+// Registry exposes the plugin registry.
+func (s *Supervisor) Registry() *Registry {
+	return s.registry
+}
+
+// ConfigSnapshot returns the current configuration snapshot.
+func (s *Supervisor) ConfigSnapshot() config.Config {
+	return s.cfgMgr.Snapshot()
+}
+
+// StartEnabled starts all services marked enabled across configured projects.
+// Startup failures on individual services are recorded without aborting the control plane.
+func (s *Supervisor) StartEnabled(ctx context.Context) {
+	cfg := s.cfgMgr.Snapshot()
+	for projectName, proj := range cfg.Projects {
+		for svcType, svcCfg := range proj.Services {
+			if !svcCfg.Enabled {
+				continue
+			}
+			if _, ok := s.registry.Meta(svcType); !ok {
+				s.logger.Warn("skipping unregistered service in config", "project", projectName, "service", svcType)
+				continue
+			}
+			if err := s.StartService(ctx, projectName, svcType); err != nil {
+				s.logger.Warn("failed to auto-start service", "project", projectName, "service", svcType, "err", err)
+			}
+		}
+	}
+}
+
+// Shutdown gracefully stops every running middleware instance.
+func (s *Supervisor) Shutdown(ctx context.Context) {
+	s.mu.RLock()
+	keys := make([]instanceKey, 0, len(s.instances))
+	for k, inst := range s.instances {
+		if inst.state == StateRunning || inst.state == StateStarting {
+			keys = append(keys, k)
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, k := range keys {
+		if err := s.StopService(ctx, k.project, k.service); err != nil {
+			s.logger.Warn("error stopping service during shutdown", "project", k.project, "service", k.service, "err", err)
+		}
+	}
+}
+
+// StartService launches a middleware instance inside the specified project.
+func (s *Supervisor) StartService(ctx context.Context, project, serviceType string) error {
+	meta, ok := s.registry.Meta(serviceType)
+	if !ok {
+		return fmt.Errorf("middleware %q is not registered", serviceType)
+	}
+
+	cfg := s.cfgMgr.Snapshot()
+	proj, ok := cfg.Projects[project]
+	if !ok {
+		return fmt.Errorf("project %q does not exist", project)
+	}
+
+	svcCfg, hasCfg := proj.Services[serviceType]
+	if !hasCfg {
+		svcCfg = defaultServiceConfig(meta)
+	}
+	if svcCfg.Host == "" {
+		svcCfg.Host = meta.DefaultHost
+	}
+	if svcCfg.Port <= 0 {
+		svcCfg.Port = meta.DefaultPort
+	}
+	mergedOpts := mergeDefaults(meta, svcCfg.Options)
+
+	key := instanceKey{project: project, service: serviceType}
+
+	s.mu.Lock()
+	if cur, exists := s.instances[key]; exists && cur.state == StateRunning {
+		s.mu.Unlock()
+		return nil
+	}
+	// Guard against port collisions among managed running services.
+	for otherKey, other := range s.instances {
+		if otherKey == key || other.state != StateRunning {
+			continue
+		}
+		if other.port == svcCfg.Port && (other.host == svcCfg.Host || other.host == "0.0.0.0" || svcCfg.Host == "0.0.0.0") {
+			s.mu.Unlock()
+			return fmt.Errorf("port %d is already in use by %s/%s", svcCfg.Port, otherKey.project, otherKey.service)
+		}
+	}
+	svc, err := s.registry.New(serviceType)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	dataDir := filepath.Join(cfg.DataDir, project, serviceType)
+	inst := &managedInstance{
+		service: svc,
+		state:   StateStarting,
+		host:    svcCfg.Host,
+		port:    svcCfg.Port,
+		dataDir: dataDir,
+		options: mergedOpts,
+	}
+	s.instances[key] = inst
+	s.mu.Unlock()
+
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		s.setError(key, err)
+		return fmt.Errorf("prepare data dir: %w", err)
+	}
+
+	startOpts := StartOptions{
+		Project: project,
+		Host:    svcCfg.Host,
+		Port:    svcCfg.Port,
+		DataDir: dataDir,
+		Options: mergedOpts,
+	}
+	if err := svc.Start(ctx, startOpts); err != nil {
+		s.setError(key, err)
+		return err
+	}
+
+	now := time.Now()
+	s.mu.Lock()
+	inst.state = StateRunning
+	inst.lastError = ""
+	inst.startedAt = &now
+	s.mu.Unlock()
+
+	_ = s.cfgMgr.Update(func(c *config.Config) error {
+		p := c.Projects[project]
+		if p.Services == nil {
+			p.Services = make(map[string]config.ServiceConfig)
+		}
+		sc := p.Services[serviceType]
+		sc.Enabled = true
+		sc.Host = svcCfg.Host
+		sc.Port = svcCfg.Port
+		sc.Options = mergedOpts
+		p.Services[serviceType] = sc
+		c.Projects[project] = p
+		return nil
+	})
+
+	s.logger.Info("service started", "project", project, "service", serviceType, "addr", fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port))
+	return nil
+}
+
+// StopService stops a running middleware instance and persists enabled=false.
+func (s *Supervisor) StopService(ctx context.Context, project, serviceType string) error {
+	key := instanceKey{project: project, service: serviceType}
+
+	s.mu.Lock()
+	inst, exists := s.instances[key]
+	if !exists || inst.state == StateStopped {
+		s.mu.Unlock()
+		_ = s.setEnabled(project, serviceType, false)
+		return nil
+	}
+	svc := inst.service
+	s.mu.Unlock()
+
+	err := svc.Stop(ctx)
+
+	s.mu.Lock()
+	inst.state = StateStopped
+	inst.startedAt = nil
+	if err != nil {
+		inst.lastError = err.Error()
+	} else {
+		inst.lastError = ""
+	}
+	s.mu.Unlock()
+
+	_ = s.setEnabled(project, serviceType, false)
+	s.logger.Info("service stopped", "project", project, "service", serviceType)
+	return err
+}
+
+// RestartService stops and restarts a middleware instance.
+func (s *Supervisor) RestartService(ctx context.Context, project, serviceType string) error {
+	if err := s.StopService(ctx, project, serviceType); err != nil {
+		return err
+	}
+	return s.StartService(ctx, project, serviceType)
+}
+
+// UpdateServiceConfig updates host/port/options for a service, restarting it if currently running.
+func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) error {
+	meta, ok := s.registry.Meta(serviceType)
+	if !ok {
+		return fmt.Errorf("middleware %q is not registered", serviceType)
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid port %d", port)
+	}
+	if host == "" {
+		host = meta.DefaultHost
+	}
+
+	s.mu.RLock()
+	inst, exists := s.instances[instanceKey{project: project, service: serviceType}]
+	wasRunning := exists && inst.state == StateRunning
+	s.mu.RUnlock()
+
+	if err := s.cfgMgr.Update(func(c *config.Config) error {
+		p, ok := c.Projects[project]
+		if !ok {
+			return fmt.Errorf("project %q does not exist", project)
+		}
+		if p.Services == nil {
+			p.Services = make(map[string]config.ServiceConfig)
+		}
+		sc := p.Services[serviceType]
+		sc.Host = host
+		sc.Port = port
+		sc.Options = mergeDefaults(meta, options)
+		p.Services[serviceType] = sc
+		c.Projects[project] = p
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if wasRunning {
+		return s.RestartService(ctx, project, serviceType)
+	}
+	return nil
+}
+
+// InspectService delegates a console inspection/command action to a running service.
+func (s *Supervisor) InspectService(ctx context.Context, project, serviceType, action string, params map[string]any) (any, error) {
+	s.mu.RLock()
+	inst, exists := s.instances[instanceKey{project: project, service: serviceType}]
+	s.mu.RUnlock()
+	if !exists || inst.state != StateRunning {
+		return nil, fmt.Errorf("service %s/%s is not running", project, serviceType)
+	}
+	inspector, ok := inst.service.(Inspector)
+	if !ok {
+		return nil, fmt.Errorf("service %q does not support console inspection", serviceType)
+	}
+	return inspector.Inspect(ctx, action, params)
+}
+
+// ListProjects returns all configured projects sorted by name.
+func (s *Supervisor) ListProjects() []ProjectSummary {
+	cfg := s.cfgMgr.Snapshot()
+	metas := s.registry.List()
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]ProjectSummary, 0, len(cfg.Projects))
+	for name, proj := range cfg.Projects {
+		running := 0
+		for _, m := range metas {
+			if inst, ok := s.instances[instanceKey{project: name, service: m.Type}]; ok && inst.state == StateRunning {
+				running++
+			}
+		}
+		out = append(out, ProjectSummary{
+			Name:         name,
+			Description:  proj.Description,
+			Active:       name == cfg.ActiveProject,
+			RunningCount: running,
+			TotalCount:   len(metas),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == "default" {
+			return true
+		}
+		if out[j].Name == "default" {
+			return false
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// CreateProject creates a new isolated project environment with non-conflicting default ports.
+func (s *Supervisor) CreateProject(name, description string) error {
+	if !validProjectName.MatchString(name) {
+		return fmt.Errorf("invalid project name %q (use 1-32 alphanumeric, _ or -)", name)
+	}
+	metas := s.registry.List()
+
+	return s.cfgMgr.Update(func(c *config.Config) error {
+		if _, exists := c.Projects[name]; exists {
+			return fmt.Errorf("project %q already exists", name)
+		}
+		usedPorts := make(map[int]bool)
+		for _, p := range c.Projects {
+			for _, sc := range p.Services {
+				usedPorts[sc.Port] = true
+			}
+		}
+		svcs := make(map[string]config.ServiceConfig, len(metas))
+		for _, m := range metas {
+			port := m.DefaultPort
+			for usedPorts[port] {
+				port++
+			}
+			usedPorts[port] = true
+			svcs[m.Type] = config.ServiceConfig{
+				Enabled: false,
+				Host:    m.DefaultHost,
+				Port:    port,
+				Options: mergeDefaults(m, nil),
+			}
+		}
+		c.Projects[name] = config.ProjectConfig{
+			Name:        name,
+			Description: description,
+			Services:    svcs,
+		}
+		return nil
+	})
+}
+
+// SetActiveProject switches the active workspace shown in the console.
+func (s *Supervisor) SetActiveProject(name string) error {
+	return s.cfgMgr.Update(func(c *config.Config) error {
+		if _, ok := c.Projects[name]; !ok {
+			return fmt.Errorf("project %q does not exist", name)
+		}
+		c.ActiveProject = name
+		return nil
+	})
+}
+
+// DeleteProject stops all services in a non-default project and removes its configuration.
+func (s *Supervisor) DeleteProject(ctx context.Context, name string, purgeData bool) error {
+	if name == "default" {
+		return fmt.Errorf("cannot delete default project")
+	}
+	cfg := s.cfgMgr.Snapshot()
+	if _, ok := cfg.Projects[name]; !ok {
+		return fmt.Errorf("project %q does not exist", name)
+	}
+	for _, m := range s.registry.List() {
+		_ = s.StopService(ctx, name, m.Type)
+	}
+	if err := s.cfgMgr.Update(func(c *config.Config) error {
+		delete(c.Projects, name)
+		if c.ActiveProject == name {
+			c.ActiveProject = "default"
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if purgeData {
+		_ = os.RemoveAll(filepath.Join(cfg.DataDir, name))
+	}
+	return nil
+}
+
+// ListServices returns live snapshots for every registered middleware in the given project.
+func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
+	cfg := s.cfgMgr.Snapshot()
+	if project == "" {
+		project = cfg.ActiveProject
+	}
+	proj, ok := cfg.Projects[project]
+	if !ok {
+		return nil, fmt.Errorf("project %q does not exist", project)
+	}
+
+	metas := s.registry.List()
+	out := make([]ServiceSnapshot, 0, len(metas))
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, meta := range metas {
+		sc, hasCfg := proj.Services[meta.Type]
+		if !hasCfg {
+			sc = defaultServiceConfig(meta)
+		}
+		if sc.Host == "" {
+			sc.Host = meta.DefaultHost
+		}
+		if sc.Port <= 0 {
+			sc.Port = meta.DefaultPort
+		}
+		snap := ServiceSnapshot{
+			Project:  project,
+			Meta:     meta,
+			Enabled:  sc.Enabled,
+			Host:     sc.Host,
+			Port:     sc.Port,
+			Options:  mergeDefaults(meta, sc.Options),
+			DataDir:  filepath.Join(cfg.DataDir, project, meta.Type),
+			State:    StateStopped,
+		}
+		if inst, ok := s.instances[instanceKey{project: project, service: meta.Type}]; ok {
+			snap.State = inst.state
+			snap.LastError = inst.lastError
+			snap.StartedAt = inst.startedAt
+			if inst.state == StateRunning {
+				snap.Metrics = inst.service.Metrics()
+				if inst.startedAt != nil {
+					snap.Metrics.UptimeSeconds = int64(time.Since(*inst.startedAt).Seconds())
+				}
+				_, snap.Inspectable = inst.service.(Inspector)
+			}
+		}
+		out = append(out, snap)
+	}
+	return out, nil
+}
+
+// Overview returns aggregated telemetry across all running services.
+func (s *Supervisor) Overview() SystemOverview {
+	cfg := s.cfgMgr.Snapshot()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+
+	s.mu.RLock()
+	running := 0
+	var totalOps, totalConns int64
+	var opsPerSec float64
+	for _, inst := range s.instances {
+		if inst.state != StateRunning {
+			continue
+		}
+		running++
+		m := inst.service.Metrics()
+		totalOps += m.TotalOps
+		totalConns += m.Connections
+		opsPerSec += m.OpsPerSec
+	}
+	s.mu.RUnlock()
+
+	return SystemOverview{
+		Version:       s.version,
+		ActiveProject: cfg.ActiveProject,
+		RunningCount:  running,
+		TotalServices: len(s.registry.List()),
+		TotalOps:      totalOps,
+		OpsPerSec:     opsPerSec,
+		Connections:   totalConns,
+		MemoryMB:      float64(mem.Alloc) / (1024 * 1024),
+		Goroutines:    runtime.NumGoroutine(),
+		UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
+		ConfigPath:    s.cfgMgr.Path(),
+		DataDir:       cfg.DataDir,
+	}
+}
+
+func (s *Supervisor) setError(key instanceKey, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if inst, ok := s.instances[key]; ok {
+		inst.state = StateError
+		inst.lastError = err.Error()
+		inst.startedAt = nil
+	}
+}
+
+func (s *Supervisor) setEnabled(project, serviceType string, enabled bool) error {
+	return s.cfgMgr.Update(func(c *config.Config) error {
+		p, ok := c.Projects[project]
+		if !ok {
+			return nil
+		}
+		if p.Services == nil {
+			p.Services = make(map[string]config.ServiceConfig)
+		}
+		sc := p.Services[serviceType]
+		sc.Enabled = enabled
+		p.Services[serviceType] = sc
+		c.Projects[project] = p
+		return nil
+	})
+}
+
+func defaultServiceConfig(meta ServiceMeta) config.ServiceConfig {
+	return config.ServiceConfig{
+		Enabled: false,
+		Host:    meta.DefaultHost,
+		Port:    meta.DefaultPort,
+		Options: mergeDefaults(meta, nil),
+	}
+}
+
+func mergeDefaults(meta ServiceMeta, raw map[string]any) map[string]any {
+	out := make(map[string]any, len(meta.Options))
+	for _, opt := range meta.Options {
+		out[opt.Key] = opt.Default
+	}
+	for k, v := range raw {
+		out[k] = v
+	}
+	return out
+}

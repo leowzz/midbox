@@ -1,0 +1,17 @@
+# Binaries & build output
+/dist/
+/midbox
+/midbox.exe
+*.test
+
+# Runtime state
+/data/
+/midbox.json
+/midbox.json.tmp
+*.aof
+*.aof.rewrite.tmp
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

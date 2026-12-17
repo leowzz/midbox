@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MidBox · Unified Middleware Control Plane</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">M</div>
+        <div>
+          <div class="brand-name">midbox</div>
+          <div class="brand-ver" id="verLabel">v0.1.0</div>
+        </div>
+      </div>
+
+      <div class="project-picker">
+        <label class="micro-label" for="projectSelect">Workspace</label>
+        <div class="project-row">
+          <select id="projectSelect" aria-label="Workspace"></select>
+          <button class="icon-btn" id="newProjectBtn" title="New workspace">+</button>
+        </div>
+      </div>
+
+      <nav class="nav" id="navMenu">
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-dot accent"></span>
+          <span>Overview</span>
+        </button>
+        <div class="nav-section">Middlewares</div>
+        <div id="navServices"></div>
+        <div class="nav-section">Platform</div>
+        <button class="nav-item" data-view="catalog">
+          <span class="nav-dot"></span>
+          <span>Engine Catalog</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="foot-row"><span>Data</span><code id="dataDirText">-</code></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="kpi-strip">
+          <div class="kpi">
+            <span class="kpi-label">Running</span>
+            <strong class="kpi-val" id="kpiRunning">0 / 0</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Ops / sec</span>
+            <strong class="kpi-val mono" id="kpiOps">0</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Connections</span>
+            <strong class="kpi-val mono" id="kpiConns">0</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Memory</span>
+            <strong class="kpi-val mono" id="kpiMem">0 MB</strong>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn ghost" id="refreshBtn">Refresh</button>
+        </div>
+      </header>
+
+      <section id="viewOverview" class="view active">
+        <div class="view-head">
+          <h1>Control Plane</h1>
+          <span class="pill" id="activeProjectPill">default</span>
+        </div>
+        <div class="service-grid" id="serviceGrid"></div>
+      </section>
+
+      <section id="viewRedis" class="view">
+        <div class="view-head">
+          <div class="head-left">
+            <h1>Redis Workbench</h1>
+            <span class="status-pill" id="redisStatusPill">stopped</span>
+            <code class="addr-chip" id="redisAddrChip">127.0.0.1:6379</code>
+          </div>
+          <div class="head-actions">
+            <select id="redisDbSelect" class="compact-select" aria-label="Redis DB"></select>
+            <button class="btn ghost" id="redisDemoBtn">Seed Demo</button>
+            <button class="btn ghost" id="redisRewriteBtn">Compact AOF</button>
+            <button class="btn primary" id="redisNewKeyBtn">+ New Key</button>
+          </div>
+        </div>
+
+        <div id="redisOfflineBanner" class="empty-card hidden">
+          <p>Redis service is currently stopped in this workspace.</p>
+          <button class="btn primary" id="redisQuickStartBtn">Start Redis</button>
+        </div>
+
+        <div id="redisWorkbench" class="workbench">
+          <div class="panel keys-panel">
+            <div class="panel-bar">
+              <input id="redisSearchInput" type="text" placeholder="Filter pattern (e.g. user:*, *)" value="*" />
+              <button class="btn ghost small" id="redisSearchBtn">Filter</button>
+            </div>
+            <div class="panel-meta">
+              <span id="redisKeyCount">0 keys</span>
+            </div>
+            <div class="key-list" id="redisKeyList"></div>
+          </div>
+
+          <div class="panel detail-panel">
+            <div class="panel-bar detail-bar">
+              <div class="detail-title">
+                <strong id="detailKeyName">Select a key</strong>
+                <span class="badge hidden" id="detailKeyType"></span>
+                <span class="ttl-chip hidden" id="detailKeyTTL"></span>
+              </div>
+              <button class="btn danger small hidden" id="detailDeleteBtn">Delete</button>
+            </div>
+            <div class="detail-body" id="detailBody">
+              <div class="placeholder">Select any key on the left or run a command below.</div>
+            </div>
+
+            <div class="cli-box">
+              <div class="cli-output" id="cliOutput"></div>
+              <form class="cli-form" id="cliForm">
+                <span class="cli-prompt">redis&gt;</span>
+                <input id="cliInput" type="text" autocomplete="off" placeholder="SET hello midbox | ZRANGE leaderboard:latency 0 -1 WITHSCORES" />
+                <button class="btn primary small" type="submit">Run</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="viewCatalog" class="view">
+        <div class="view-head">
+          <h1>Polyglot Engine Catalog</h1>
+        </div>
+        <div class="catalog-grid" id="catalogGrid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Configure Service -->
+  <div class="modal-backdrop hidden" id="configModal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 id="configModalTitle">Configure Service</h2>
+        <button class="icon-btn" data-close="configModal">&times;</button>
+      </div>
+      <form id="configForm" class="modal-body">
+        <input type="hidden" id="cfgServiceType" />
+        <div class="field-row">
+          <div class="field">
+            <label for="cfgHost">Bind Host</label>
+            <input id="cfgHost" type="text" required />
+          </div>
+          <div class="field">
+            <label for="cfgPort">Port</label>
+            <input id="cfgPort" type="number" min="1" max="65535" required />
+          </div>
+        </div>
+        <div id="cfgDynamicOptions" class="dynamic-options"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-close="configModal">Cancel</button>
+          <button type="submit" class="btn primary">Save & Apply</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: New Project -->
+  <div class="modal-backdrop hidden" id="projectModal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2>New Workspace</h2>
+        <button class="icon-btn" data-close="projectModal">&times;</button>
+      </div>
+      <form id="projectForm" class="modal-body">
+        <div class="field">
+          <label for="projName">Name</label>
+          <input id="projName" type="text" placeholder="e.g. staging, demo-ai" required />
+        </div>
+        <div class="field">
+          <label for="projDesc">Description</label>
+          <input id="projDesc" type="text" placeholder="Isolated ports & data directory" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-close="projectModal">Cancel</button>
+          <button type="submit" class="btn primary">Create Workspace</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: New Redis Key -->
+  <div class="modal-backdrop hidden" id="newKeyModal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2>Set String Key</h2>
+        <button class="icon-btn" data-close="newKeyModal">&times;</button>
+      </div>
+      <form id="newKeyForm" class="modal-body">
+        <div class="field">
+          <label for="nkKey">Key</label>
+          <input id="nkKey" type="text" placeholder="app:feature:flag" required />
+        </div>
+        <div class="field">
+          <label for="nkVal">Value</label>
+          <textarea id="nkVal" rows="4" placeholder="Value or JSON payload"></textarea>
+        </div>
+        <div class="field">
+          <label for="nkTTL">TTL (seconds, 0 = persistent)</label>
+          <input id="nkTTL" type="number" min="0" value="0" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-close="newKeyModal">Cancel</button>
+          <button type="submit" class="btn primary">Save Key</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

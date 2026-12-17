@@ -1,0 +1,729 @@
+package redis
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/leo/midbox/internal/core"
+)
+
+// Service implements a high-throughput embedded Redis server (RESP2 + in-memory + AOF).
+type Service struct {
+	mu       sync.Mutex
+	listener net.Listener
+	store    *Store
+	aof      *aofWriter
+	opts     core.StartOptions
+	password string
+	numDBs   int
+	aofPath  string
+	fsync    string
+	running  atomic.Bool
+
+	conns      atomic.Int64
+	totalOps   atomic.Int64
+	errorCount atomic.Int64
+	opsPerSec  atomic.Uint64 // float64 bits updated every second
+	startedAt  time.Time
+
+	connMu   sync.Mutex
+	active   map[net.Conn]struct{}
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
+}
+
+// New creates a new unstarted Redis middleware instance.
+func New() core.Service {
+	return &Service{
+		active: make(map[net.Conn]struct{}),
+	}
+}
+
+func (s *Service) Meta() core.ServiceMeta {
+	return core.ServiceMeta{
+		Type:        "redis",
+		DisplayName: "Redis",
+		Category:    "cache",
+		Engine:      "Memory + SkipList + AOF",
+		Protocol:    "RESP2",
+		DefaultHost: "127.0.0.1",
+		DefaultPort: 6379,
+		Description: "In-memory KV, Hash, List, Set, SkipList ZSet & Pub/Sub with sequential AOF persistence.",
+		Options: []core.OptionSpec{
+			{
+				Key:         "aof",
+				Label:       "AOF Persistence",
+				Type:        "bool",
+				Default:     true,
+				Description: "Persist write commands sequentially to appendonly.aof.",
+			},
+			{
+				Key:         "fsync",
+				Label:       "AOF Fsync Policy",
+				Type:        "select",
+				Default:     "everysec",
+				Choices:     []string{"everysec", "always", "no"},
+				Description: "Balance durability vs throughput.",
+			},
+			{
+				Key:         "databases",
+				Label:       "Databases",
+				Type:        "int",
+				Default:     16,
+				Description: "Number of logical Redis databases (SELECT 0..N-1).",
+			},
+			{
+				Key:         "password",
+				Label:       "Auth Password",
+				Type:        "string",
+				Default:     "",
+				Description: "Optional AUTH password (leave empty for no auth).",
+			},
+		},
+	}
+}
+
+func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running.Load() {
+		return nil
+	}
+
+	s.opts = opts
+	s.numDBs = optInt(opts.Options, "databases", 16)
+	if s.numDBs < 1 || s.numDBs > 128 {
+		s.numDBs = 16
+	}
+	s.password = optString(opts.Options, "password", "")
+	enableAOF := optBool(opts.Options, "aof", true)
+	s.fsync = optString(opts.Options, "fsync", "everysec")
+
+	var aof *aofWriter
+	if enableAOF {
+		s.aofPath = filepath.Join(opts.DataDir, "appendonly.aof")
+		var err error
+		aof, err = openAOF(s.aofPath, s.fsync)
+		if err != nil {
+			return err
+		}
+	}
+
+	store := newStore(s.numDBs, aof)
+	if aof != nil {
+		replayDB := 0
+		if err := aof.Replay(func(args []string) {
+			if len(args) == 2 && strings.EqualFold(args[0], "SELECT") {
+				if idx, err := strconv.Atoi(args[1]); err == nil && idx >= 0 && idx < s.numDBs {
+					replayDB = idx
+				}
+				return
+			}
+			store.Execute(replayDB, args, false)
+		}); err != nil {
+			store.Close()
+			_ = aof.Close()
+			return fmt.Errorf("replay redis aof: %w", err)
+		}
+	}
+
+	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		store.Close()
+		if aof != nil {
+			_ = aof.Close()
+		}
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+
+	s.aof = aof
+	s.store = store
+	s.listener = ln
+	s.startedAt = time.Now()
+	s.stopCh = make(chan struct{})
+	s.running.Store(true)
+
+	s.wg.Add(2)
+	go s.acceptLoop()
+	go s.opsMeterLoop()
+
+	return nil
+}
+
+func (s *Service) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	if !s.running.Swap(false) {
+		s.mu.Unlock()
+		return nil
+	}
+	close(s.stopCh)
+	ln := s.listener
+	store := s.store
+	aof := s.aof
+	s.mu.Unlock()
+
+	if ln != nil {
+		_ = ln.Close()
+	}
+
+	s.connMu.Lock()
+	for c := range s.active {
+		_ = c.Close()
+	}
+	s.connMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+
+	if store != nil {
+		store.Close()
+	}
+	if aof != nil {
+		return aof.Close()
+	}
+	return nil
+}
+
+func (s *Service) Metrics() core.ServiceMetrics {
+	var storageBytes int64
+	if s.aof != nil {
+		storageBytes = s.aof.Size()
+	}
+	var keys int64
+	if s.store != nil {
+		keys = s.store.TotalKeys()
+	}
+	return core.ServiceMetrics{
+		Connections:   s.conns.Load(),
+		TotalOps:      s.totalOps.Load(),
+		OpsPerSec:     float64(s.opsPerSec.Load()) / 100.0,
+		ErrorCount:    s.errorCount.Load(),
+		StorageBytes:  storageBytes,
+		ItemCount:     keys,
+		UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
+		Extra: map[string]any{
+			"aof_enabled": s.aof != nil,
+			"aof_fsync":   s.fsync,
+			"databases":   s.numDBs,
+		},
+	}
+}
+
+func (s *Service) opsMeterLoop() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	prev := s.totalOps.Load()
+	for {
+		select {
+		case <-ticker.C:
+			cur := s.totalOps.Load()
+			diff := cur - prev
+			prev = cur
+			if diff < 0 {
+				diff = 0
+			}
+			s.opsPerSec.Store(uint64(diff * 100))
+		case <-s.stopCh:
+			return
+		}
+	}
+}
+
+func (s *Service) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			if !s.running.Load() || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		s.connMu.Lock()
+		s.active[conn] = struct{}{}
+		s.connMu.Unlock()
+		s.conns.Add(1)
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer func() {
+				s.connMu.Lock()
+				delete(s.active, c)
+				s.connMu.Unlock()
+				s.conns.Add(-1)
+				_ = c.Close()
+			}()
+			s.handleConn(c)
+		}(conn)
+	}
+}
+
+func (s *Service) handleConn(conn net.Conn) {
+	reader := bufio.NewReaderSize(conn, 32*1024)
+	writer := bufio.NewWriterSize(conn, 32*1024)
+	var writeMu sync.Mutex
+
+	dbIdx := 0
+	authed := s.password == ""
+	clientName := ""
+	inTx := false
+	var txQueue [][]string
+
+	var sub *subscriber
+	var subStop chan struct{}
+
+	cleanupSub := func() {
+		if sub != nil {
+			s.store.unsubscribeAll(sub)
+			if subStop != nil {
+				close(subStop)
+				subStop = nil
+			}
+			sub = nil
+		}
+	}
+	defer cleanupSub()
+
+	writeReply := func(rep Reply, forceFlush bool) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if err := rep.WriteTo(writer); err != nil {
+			return err
+		}
+		if forceFlush || reader.Buffered() == 0 {
+			return writer.Flush()
+		}
+		return nil
+	}
+
+	for {
+		args, err := ReadCommand(reader)
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && s.running.Load() {
+				s.errorCount.Add(1)
+				_ = writeReply(ErrorReply(err.Error()), true)
+			}
+			return
+		}
+		if len(args) == 0 {
+			continue
+		}
+
+		cmd := strings.ToUpper(args[0])
+		s.totalOps.Add(1)
+
+		if cmd == "QUIT" {
+			_ = writeReply(replyOK, true)
+			return
+		}
+
+		if cmd == "AUTH" {
+			if s.password == "" {
+				_ = writeReply(replyOK, false)
+				continue
+			}
+			pass := ""
+			if len(args) == 2 {
+				pass = args[1]
+			} else if len(args) == 3 {
+				pass = args[2]
+			} else {
+				_ = writeReply(wrongArgs("auth"), false)
+				continue
+			}
+			if pass == s.password {
+				authed = true
+				_ = writeReply(replyOK, false)
+			} else {
+				s.errorCount.Add(1)
+				_ = writeReply(ErrorReply("WRONGPASS invalid username-password pair"), false)
+			}
+			continue
+		}
+
+		if cmd == "HELLO" {
+			if !authed && len(args) >= 5 && strings.EqualFold(args[2], "AUTH") {
+				if args[4] == s.password {
+					authed = true
+				} else {
+					_ = writeReply(ErrorReply("WRONGPASS invalid username-password pair"), false)
+					continue
+				}
+			}
+			// Return RESP2 handshake map encoded as flat array for full go-redis/redis-py compatibility.
+			rep := ArrayReply([]Reply{
+				BulkString("server"), BulkString("midbox-redis"),
+				BulkString("version"), BulkString("7.2.0"),
+				BulkString("proto"), IntReply(2),
+				BulkString("mode"), BulkString("standalone"),
+			})
+			_ = writeReply(rep, false)
+			continue
+		}
+
+		if !authed {
+			s.errorCount.Add(1)
+			_ = writeReply(ErrorReply("NOAUTH Authentication required."), false)
+			continue
+		}
+
+		// Connection-scoped commands
+		switch cmd {
+		case "SELECT":
+			if len(args) != 2 {
+				_ = writeReply(wrongArgs("select"), false)
+				continue
+			}
+			idx, err := strconv.Atoi(args[1])
+			if err != nil || idx < 0 || idx >= s.numDBs {
+				_ = writeReply(ErrorReply("ERR DB index is out of range"), false)
+				continue
+			}
+			dbIdx = idx
+			_ = writeReply(replyOK, false)
+			continue
+		case "CLIENT":
+			rep := handleClientCmd(args[1:], &clientName)
+			_ = writeReply(rep, false)
+			continue
+		case "INFO":
+			_ = writeReply(BulkString(s.buildInfo()), false)
+			continue
+		case "MULTI":
+			if inTx {
+				_ = writeReply(ErrorReply("ERR MULTI calls can not be nested"), false)
+				continue
+			}
+			inTx = true
+			txQueue = txQueue[:0]
+			_ = writeReply(replyOK, false)
+			continue
+		case "DISCARD":
+			if !inTx {
+				_ = writeReply(ErrorReply("ERR DISCARD without MULTI"), false)
+				continue
+			}
+			inTx = false
+			txQueue = txQueue[:0]
+			_ = writeReply(replyOK, false)
+			continue
+		case "EXEC":
+			if !inTx {
+				_ = writeReply(ErrorReply("ERR EXEC without MULTI"), false)
+				continue
+			}
+			inTx = false
+			results := make([]Reply, len(txQueue))
+			for i, q := range txQueue {
+				results[i] = s.store.Execute(dbIdx, q, true)
+			}
+			txQueue = txQueue[:0]
+			_ = writeReply(ArrayReply(results), false)
+			continue
+		case "SUBSCRIBE":
+			if len(args) < 2 {
+				_ = writeReply(wrongArgs("subscribe"), true)
+				continue
+			}
+			if sub == nil {
+				sub = s.store.newSubscriber()
+				subStop = make(chan struct{})
+				go func(localSub *subscriber, stop <-chan struct{}) {
+					for {
+						select {
+						case msg := <-localSub.ch:
+							frame := ArrayReply([]Reply{
+								BulkString("message"),
+								BulkString(msg.Channel),
+								BulkString(msg.Payload),
+							})
+							if err := writeReply(frame, true); err != nil {
+								return
+							}
+						case <-stop:
+							return
+						}
+					}
+				}(sub, subStop)
+			}
+			for _, ch := range args[1:] {
+				n := s.store.subscribe(sub, ch)
+				_ = writeReply(ArrayReply([]Reply{
+					BulkString("subscribe"),
+					BulkString(ch),
+					IntReply(int64(n)),
+				}), true)
+			}
+			continue
+		case "UNSUBSCRIBE":
+			if sub == nil {
+				_ = writeReply(ArrayReply([]Reply{BulkString("unsubscribe"), NullBulk(), IntReply(0)}), true)
+				continue
+			}
+			targets := args[1:]
+			if len(targets) == 0 {
+				targets = s.store.unsubscribeAll(sub)
+				for i, ch := range targets {
+					_ = writeReply(ArrayReply([]Reply{
+						BulkString("unsubscribe"),
+						BulkString(ch),
+						IntReply(int64(len(targets) - 1 - i)),
+					}), true)
+				}
+				cleanupSub()
+			} else {
+				for _, ch := range targets {
+					n := s.store.unsubscribe(sub, ch)
+					_ = writeReply(ArrayReply([]Reply{
+						BulkString("unsubscribe"),
+						BulkString(ch),
+						IntReply(int64(n)),
+					}), true)
+					if n == 0 {
+						cleanupSub()
+					}
+				}
+			}
+			continue
+		}
+
+		if inTx {
+			cp := make([]string, len(args))
+			copy(cp, args)
+			txQueue = append(txQueue, cp)
+			_ = writeReply(SimpleString("QUEUED"), false)
+			continue
+		}
+
+		rep := s.store.Execute(dbIdx, args, true)
+		if rep.Type == ReplyError {
+			s.errorCount.Add(1)
+		}
+		if err := writeReply(rep, false); err != nil {
+			return
+		}
+	}
+}
+
+func handleClientCmd(args []string, clientName *string) Reply {
+	if len(args) == 0 {
+		return wrongArgs("client")
+	}
+	switch strings.ToUpper(args[0]) {
+	case "SETNAME":
+		if len(args) != 2 {
+			return wrongArgs("client|setname")
+		}
+		*clientName = args[1]
+		return replyOK
+	case "GETNAME":
+		if *clientName == "" {
+			return NullBulk()
+		}
+		return BulkString(*clientName)
+	case "ID":
+		return IntReply(1)
+	case "SETINFO":
+		return replyOK
+	default:
+		return replyOK
+	}
+}
+
+func (s *Service) buildInfo() string {
+	m := s.Metrics()
+	var sb strings.Builder
+	sb.WriteString("# Server\r\n")
+	sb.WriteString("redis_version:7.2.0-midbox\r\n")
+	sb.WriteString("redis_mode:standalone\r\n")
+	sb.WriteString(fmt.Sprintf("tcp_port:%d\r\n", s.opts.Port))
+	sb.WriteString(fmt.Sprintf("uptime_in_seconds:%d\r\n", m.UptimeSeconds))
+	sb.WriteString("\r\n# Clients\r\n")
+	sb.WriteString(fmt.Sprintf("connected_clients:%d\r\n", m.Connections))
+	sb.WriteString("\r\n# Stats\r\n")
+	sb.WriteString(fmt.Sprintf("total_commands_processed:%d\r\n", m.TotalOps))
+	sb.WriteString(fmt.Sprintf("instantaneous_ops_per_sec:%.0f\r\n", m.OpsPerSec))
+	sb.WriteString("\r\n# Persistence\r\n")
+	if s.aof != nil {
+		sb.WriteString("aof_enabled:1\r\n")
+		sb.WriteString(fmt.Sprintf("aof_current_size:%d\r\n", m.StorageBytes))
+	} else {
+		sb.WriteString("aof_enabled:0\r\n")
+	}
+	sb.WriteString("\r\n# Keyspace\r\n")
+	for i := 0; i < s.numDBs; i++ {
+		if n := s.store.DBSize(i); n > 0 {
+			sb.WriteString(fmt.Sprintf("db%d:keys=%d,expires=0\r\n", i, n))
+		}
+	}
+	return sb.String()
+}
+
+// Inspect implements core.Inspector so the unified web console can browse keys, run CLI commands, and compact AOF.
+func (s *Service) Inspect(ctx context.Context, action string, params map[string]any) (any, error) {
+	if !s.running.Load() || s.store == nil {
+		return nil, fmt.Errorf("redis service is not running")
+	}
+	dbIdx := optInt(params, "db", 0)
+	if dbIdx < 0 || dbIdx >= s.numDBs {
+		dbIdx = 0
+	}
+
+	switch action {
+	case "keys":
+		pattern := optString(params, "pattern", "*")
+		limit := optInt(params, "limit", 200)
+		items, total := s.store.BrowseKeys(dbIdx, pattern, limit)
+		return map[string]any{
+			"db":      dbIdx,
+			"pattern": pattern,
+			"total":   total,
+			"keys":    items,
+		}, nil
+	case "get":
+		key := optString(params, "key", "")
+		if key == "" {
+			return nil, fmt.Errorf("missing key")
+		}
+		detail, ok := s.store.InspectKey(dbIdx, key)
+		if !ok {
+			return nil, fmt.Errorf("key %q not found", key)
+		}
+		return detail, nil
+	case "set":
+		key := optString(params, "key", "")
+		val := optString(params, "value", "")
+		ttl := optInt(params, "ttl", 0)
+		if key == "" {
+			return nil, fmt.Errorf("missing key")
+		}
+		args := []string{"SET", key, val}
+		if ttl > 0 {
+			args = append(args, "EX", strconv.Itoa(ttl))
+		}
+		rep := s.store.Execute(dbIdx, args, true)
+		return map[string]any{"reply": rep.ToJSON()}, nil
+	case "del":
+		key := optString(params, "key", "")
+		if key == "" {
+			return nil, fmt.Errorf("missing key")
+		}
+		rep := s.store.Execute(dbIdx, []string{"DEL", key}, true)
+		return map[string]any{"deleted": rep.Int}, nil
+	case "exec":
+		cmdLine := optString(params, "command", "")
+		args, err := parseInlineCommand(cmdLine)
+		if err != nil {
+			return nil, err
+		}
+		if len(args) == 0 {
+			return nil, fmt.Errorf("empty command")
+		}
+		start := time.Now()
+		rep := s.store.Execute(dbIdx, args, true)
+		s.totalOps.Add(1)
+		return map[string]any{
+			"command":    cmdLine,
+			"reply":      rep.ToJSON(),
+			"type":       string(rep.Type),
+			"elapsed_us": time.Since(start).Microseconds(),
+		}, nil
+	case "rewrite":
+		if s.aof == nil {
+			return map[string]any{"status": "aof disabled"}, nil
+		}
+		if err := s.aof.Rewrite(s.store.SnapshotCommands()); err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "ok", "size_bytes": s.aof.Size()}, nil
+	case "demo":
+		s.seedDemoData(dbIdx)
+		return map[string]any{"status": "seeded", "total_keys": s.store.DBSize(dbIdx)}, nil
+	default:
+		return nil, fmt.Errorf("unsupported redis inspect action %q", action)
+	}
+}
+
+func (s *Service) seedDemoData(dbIdx int) {
+	cmds := [][]string{
+		{"SET", "app:version", "midbox-0.1.0"},
+		{"SET", "session:leo", `{"role":"admin","theme":"dark"}`, "EX", "3600"},
+		{"HSET", "user:1001", "name", "Leo", "plan", "pro", "region", "cn-hangzhou"},
+		{"HSET", "user:1002", "name", "Alice", "plan", "starter", "region", "us-west"},
+		{"RPUSH", "queue:webhooks", "evt_order_paid", "evt_user_signup", "evt_invoice_sent"},
+		{"SADD", "tags:featured", "go", "single-binary", "redis", "embedded"},
+		{"ZADD", "leaderboard:latency", "0.18", "redis", "0.42", "pebble", "1.25", "sqlite", "4.80", "bleve"},
+	}
+	for _, c := range cmds {
+		s.store.Execute(dbIdx, c, true)
+	}
+}
+
+func optString(m map[string]any, key, def string) string {
+	if m == nil {
+		return def
+	}
+	if v, ok := m[key]; ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return def
+}
+
+func optBool(m map[string]any, key string, def bool) bool {
+	if m == nil {
+		return def
+	}
+	if v, ok := m[key]; ok {
+		if b, ok := v.(bool); ok {
+			return b
+		}
+	}
+	return def
+}
+
+func optInt(m map[string]any, key string, def int) int {
+	if m == nil {
+		return def
+	}
+	v, ok := m[key]
+	if !ok {
+		return def
+	}
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case string:
+		if parsed, err := strconv.Atoi(n); err == nil {
+			return parsed
+		}
+	}
+	return def
+}
