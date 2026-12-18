@@ -65,7 +65,7 @@ func runCLI(args []string, streams ioStreams) int {
 	// Preserve backwards-compatibility: `midbox --addr ... --enable ...` runs `serve`.
 	if strings.HasPrefix(first, "-") {
 		if err := cmdServe(args, streams); err != nil {
-			writeErrorOutput(streams.err, wantsJSON(args), err)
+			writeErrorOutput(streams.err, wantsJSON("serve", args), err)
 			return exitCodeForError(err)
 		}
 		return exitOK
@@ -110,7 +110,7 @@ func runCLI(args []string, streams ioStreams) int {
 	}
 
 	if err != nil {
-		writeErrorOutput(streams.err, wantsJSON(rest), err)
+		writeErrorOutput(streams.err, wantsJSON(first, rest), err)
 		return exitCodeForError(err)
 	}
 	return exitOK

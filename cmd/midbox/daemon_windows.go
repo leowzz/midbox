@@ -6,13 +6,21 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
+	"unsafe"
 )
 
 const (
 	winCreateNewProcessGroup = 0x00000200
 	winProcessQueryLimited   = 0x1000
 	winStillActive           = 259
+)
+
+var (
+	modKernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	procQueryFullProcessImageNam = modKernel32.NewProc("QueryFullProcessImageNameW")
 )
 
 func configureDetachedCmd(cmd *exec.Cmd) {
@@ -35,6 +43,35 @@ func processAlive(pid int) bool {
 		return false
 	}
 	return code == winStillActive
+}
+
+func processIsMidbox(pid int, meta pidMetadata) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := syscall.OpenProcess(winProcessQueryLimited, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+
+	buf := make([]uint16, 32768)
+	size := uint32(len(buf))
+	r1, _, _ := procQueryFullProcessImageNam.Call(
+		uintptr(h),
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+	)
+	if r1 == 0 || size == 0 {
+		return false
+	}
+	imgPath := syscall.UTF16ToString(buf[:size])
+	if meta.Exe != "" && strings.EqualFold(filepath.Clean(imgPath), filepath.Clean(meta.Exe)) {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(imgPath))
+	return strings.Contains(base, "midbox")
 }
 
 func signalStop(pid int) error {

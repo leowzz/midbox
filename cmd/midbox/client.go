@@ -49,20 +49,34 @@ func runtimeError(format string, args ...any) error {
 
 // wantsJSON performs a lightweight pre-parse scan of raw arguments so error output
 // can honor --json even when flag parsing or subcommand dispatch fails.
-func wantsJSON(args []string) bool {
+// For `redis`, scanning stops at the first non-flag token so Redis arguments like `--json`
+// after the command name do not toggle CLI JSON output.
+func wantsJSON(cmd string, args []string) bool {
+	stopAtPositional := cmd == "redis"
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
 			return false
 		}
-		if a == "--json" || a == "-json" || a == "--json=true" || a == "-json=true" {
+		if stopAtPositional && (!strings.HasPrefix(a, "-") || a == "-") {
+			return false
+		}
+		lower := strings.ToLower(a)
+		if lower == "--json" || lower == "-json" || lower == "--json=true" || lower == "-json=true" {
 			return true
 		}
-		if a == "--format=json" || a == "-format=json" {
+		if lower == "--format=json" || lower == "-format=json" {
 			return true
 		}
-		if (a == "--format" || a == "-format") && i+1 < len(args) && strings.EqualFold(args[i+1], "json") {
+		if (lower == "--format" || lower == "-format") && i+1 < len(args) && strings.EqualFold(args[i+1], "json") {
 			return true
+		}
+		if stopAtPositional && !strings.Contains(a, "=") {
+			// Skip the value token of known value-taking flags on `midbox redis`.
+			switch strings.TrimLeft(lower, "-") {
+			case "db", "addr", "ns", "project", "config", "timeout":
+				i++
+			}
 		}
 	}
 	return false

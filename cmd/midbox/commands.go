@@ -443,11 +443,23 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 		user := optStr(svc.Options, "username", "guest")
 		pass := optStr(svc.Options, "password", "guest")
 		vhost := strings.TrimSpace(optStr(svc.Options, "vhost", "/"))
-		path := "/"
-		if vhost != "" && vhost != "/" {
-			path = "/" + strings.TrimPrefix(vhost, "/")
+		u := url.URL{
+			Scheme: "amqp",
+			Host:   hostPort,
+			Path:   "/",
 		}
-		amqpURL := buildURLWithAuth("amqp", user, pass, host, port, path)
+		if user != "" && pass != "" {
+			u.User = url.UserPassword(user, pass)
+		} else if user != "" {
+			u.User = url.User(user)
+		} else if pass != "" {
+			u.User = url.UserPassword("", pass)
+		}
+		if vhost != "" && vhost != "/" {
+			u.Path = "/" + vhost
+			u.RawPath = "/" + url.PathEscape(vhost)
+		}
+		amqpURL := u.String()
 		return []envEntry{
 			{Key: "AMQP_URL", Value: amqpURL},
 			{Key: "RABBITMQ_URL", Value: amqpURL},
@@ -1288,27 +1300,23 @@ Flags:
 		return runtimeError("%v", err)
 	}
 
-	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
-		_, _ = streams.out.Write(raw)
-		_, _ = fmt.Fprintln(streams.out)
-		return nil
-	}
-
 	var resp struct {
 		Reply any    `json:"reply"`
 		Type  string `json:"type"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
+		if cf.jsonOut {
+			return runtimeError("decode redis response: %v", err)
+		}
 		_, _ = streams.out.Write(raw)
 		_, _ = fmt.Fprintln(streams.out)
 		return nil
 	}
 	if resp.Type == "-" {
 		return runtimeError("%v", resp.Reply)
+	}
+	if cf.jsonOut {
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 	printRedisReply(streams.out, resp.Reply, "")
 	return nil
@@ -1435,10 +1443,7 @@ func cmdMailList(args []string, streams ioStreams) error {
 	}
 
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 
 	var resp struct {
@@ -1488,10 +1493,7 @@ func cmdMailGet(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 
 	var detail struct {
@@ -1648,10 +1650,7 @@ func cmdMailSend(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 	var resp struct {
 		ID string `json:"id"`
@@ -1684,10 +1683,7 @@ func cmdMailClear(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 	var resp struct {
 		Deleted int `json:"deleted"`
@@ -1772,10 +1768,7 @@ func cmdOTLPSummary(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 	var sm struct {
 		Spans        int      `json:"spans"`
@@ -1830,10 +1823,7 @@ func cmdOTLPTraces(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 
 	var resp struct {
@@ -1886,10 +1876,7 @@ func cmdOTLPTrace(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 
 	var detail struct {
@@ -1956,10 +1943,7 @@ func cmdOTLPMetrics(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 
 	var resp struct {
@@ -2036,10 +2020,7 @@ func cmdOTLPLogs(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 
 	var resp struct {
@@ -2100,11 +2081,16 @@ func cmdOTLPClear(args []string, streams ioStreams) error {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
-		var decoded any
-		if json.Unmarshal(raw, &decoded) == nil {
-			return writePrettyJSON(streams.out, decoded)
-		}
+		return writeRawPrettyJSON(streams.out, raw)
 	}
 	_, _ = fmt.Fprintf(streams.out, "cleared otlp signal=%s\n", *signalFlag)
 	return nil
+}
+
+func writeRawPrettyJSON(w io.Writer, raw json.RawMessage) error {
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return runtimeError("decode inspector JSON response: %v", err)
+	}
+	return writePrettyJSON(w, decoded)
 }

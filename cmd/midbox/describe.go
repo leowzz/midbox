@@ -201,9 +201,9 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "delete_bucket", Params: []string{"bucket"}, Summary: "Delete bucket"},
 			{Action: "list_objects", Params: []string{"bucket", "prefix", "limit"}, Summary: "List objects in bucket"},
 			{Action: "get_object", Params: []string{"bucket", "key"}, Summary: "Read object content/metadata"},
-			{Action: "put_object", Params: []string{"bucket", "key", "content", "content_type"}, Summary: "Upload object"},
+			{Action: "put_object", Params: []string{"bucket", "key", "body", "body_base64", "content_type"}, Summary: "Upload object"},
 			{Action: "delete_object", Params: []string{"bucket", "key"}, Summary: "Delete object"},
-			{Action: "presign", Params: []string{"bucket", "key", "method", "expires"}, Summary: "Generate presigned URL"},
+			{Action: "presign", Params: []string{"bucket", "key", "method", "expires_seconds"}, Summary: "Generate presigned URL"},
 			{Action: "seed_demo", Summary: "Seed demo buckets and objects"},
 		}
 	case "kafka":
@@ -212,11 +212,11 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "topics", Summary: "List topics"},
 			{Action: "create_topic", Params: []string{"name", "partitions"}, Summary: "Create topic"},
 			{Action: "delete_topic", Params: []string{"name"}, Summary: "Delete topic"},
-			{Action: "messages", Params: []string{"topic", "partition", "offset", "limit"}, Summary: "Browse topic messages"},
+			{Action: "messages", Params: []string{"topic", "partition", "seek", "offset", "limit"}, Summary: "Browse topic messages"},
 			{Action: "produce", Params: []string{"topic", "key", "value", "partition"}, Summary: "Produce message"},
 			{Action: "groups", Summary: "List consumer groups"},
-			{Action: "group_offsets", Params: []string{"group"}, Summary: "Inspect consumer group offsets"},
-			{Action: "reset_offset", Params: []string{"group", "topic", "partition", "offset"}, Summary: "Reset consumer group offset"},
+			{Action: "group_offsets", Params: []string{"group_id"}, Summary: "Inspect consumer group offsets"},
+			{Action: "reset_offset", Params: []string{"group_id", "topic", "partition", "mode", "offset"}, Summary: "Reset consumer group offset"},
 			{Action: "seed_demo", Summary: "Seed demo topics and messages"},
 		}
 	case "es":
@@ -237,7 +237,7 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "databases", Summary: "List databases"},
 			{Action: "collections", Params: []string{"db"}, Summary: "List collections"},
 			{Action: "find", Params: []string{"db", "collection", "filter", "limit"}, Summary: "Query documents"},
-			{Action: "insert_doc", Params: []string{"db", "collection", "doc"}, Summary: "Insert document"},
+			{Action: "insert_doc", Params: []string{"db", "collection", "document"}, Summary: "Insert document"},
 			{Action: "update_doc", Params: []string{"db", "collection", "filter", "update"}, Summary: "Update document"},
 			{Action: "delete_doc", Params: []string{"db", "collection", "filter"}, Summary: "Delete document"},
 			{Action: "aggregate", Params: []string{"db", "collection", "pipeline"}, Summary: "Run aggregation pipeline"},
@@ -247,9 +247,9 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 	case "mqtt":
 		return []inspectActionDesc{
 			{Action: "overview", Summary: "Broker overview"},
-			{Action: "messages", Params: []string{"topic", "limit"}, Summary: "Recent live messages"},
+			{Action: "messages", Params: []string{"topic_filter", "limit"}, Summary: "Recent live messages"},
 			{Action: "publish", Params: []string{"topic", "payload", "qos", "retain"}, Summary: "Publish MQTT message"},
-			{Action: "retained", Params: []string{"topic"}, Summary: "List retained messages"},
+			{Action: "retained", Params: []string{"filter"}, Summary: "List retained messages"},
 			{Action: "delete_retained", Params: []string{"topic"}, Summary: "Delete retained message"},
 			{Action: "clients", Summary: "List connected clients"},
 			{Action: "topics", Summary: "List active topics"},
@@ -271,14 +271,14 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 		return []inspectActionDesc{
 			{Action: "overview", Summary: "Broker overview"},
 			{Action: "exchanges", Summary: "List exchanges"},
-			{Action: "declare_exchange", Params: []string{"name", "kind", "durable"}, Summary: "Declare exchange"},
+			{Action: "declare_exchange", Params: []string{"name", "type", "durable"}, Summary: "Declare exchange"},
 			{Action: "queues", Summary: "List queues"},
 			{Action: "declare_queue", Params: []string{"name", "durable"}, Summary: "Declare queue"},
 			{Action: "purge_queue", Params: []string{"name"}, Summary: "Purge queue"},
 			{Action: "bindings", Summary: "List bindings"},
 			{Action: "bind_queue", Params: []string{"queue", "exchange", "routing_key"}, Summary: "Bind queue to exchange"},
 			{Action: "publish", Params: []string{"exchange", "routing_key", "payload"}, Summary: "Publish message"},
-			{Action: "peek", Params: []string{"queue", "count"}, Summary: "Peek queued messages"},
+			{Action: "peek", Params: []string{"queue", "limit"}, Summary: "Peek queued messages"},
 			{Action: "seed_demo", Summary: "Seed demo exchanges, queues, and messages"},
 		}
 	case "nats":

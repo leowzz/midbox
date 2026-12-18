@@ -195,10 +195,131 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 		t.Fatalf("unexpected REDIS_URL: %q", kv["REDIS_URL"])
 	}
 
-	// Shell single-quote escaping test.
-	quoted := shellSingleQuote("a'b$c")
-	if quoted != `'a'\''b$c'` {
+	// Shell single-quote escaping test (including single quotes, $, backticks, newlines).
+	quoted := shellSingleQuote("a'b$c`d\ne")
+	if quoted != "'a'\\''b$c`d\ne'" {
 		t.Fatalf("shellSingleQuote got %q", quoted)
+	}
+
+	// RabbitMQ vhost escaping + special chars in credentials.
+	vhostCases := []struct {
+		vhost string
+		want  string
+	}{
+		{"/", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/"},
+		{"app", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/app"},
+		{"/app", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/%2Fapp"},
+		{"team/app", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/team%2Fapp"},
+	}
+	for _, tc := range vhostCases {
+		vars := buildServiceEnvVars(core.ServiceSnapshot{
+			Meta:  core.ServiceMeta{Type: "rabbitmq", DefaultPort: 5672},
+			Host:  "127.0.0.1",
+			Port:  5672,
+			State: core.StateRunning,
+			Options: map[string]any{
+				"username": "u:1",
+				"password": "p@'$`\n",
+				"vhost":    tc.vhost,
+			},
+		})
+		if len(vars) != 2 || vars[0].Value != tc.want || vars[1].Value != tc.want {
+			t.Fatalf("rabbitmq vhost=%q got %+v, want %q", tc.vhost, vars, tc.want)
+		}
+	}
+}
+
+func TestWantsJSONAndDescribeParams(t *testing.T) {
+	if !wantsJSON("env", []string{"--format=JSON"}) {
+		t.Fatalf("expected --format=JSON to enable JSON error output")
+	}
+	if wantsJSON("redis", []string{"SET", "k", "--json"}) {
+		t.Fatalf("redis positional arg --json must not enable CLI JSON mode")
+	}
+	if !wantsJSON("redis", []string{"--db", "1", "--json", "GET", "k"}) {
+		t.Fatalf("leading --json on redis must enable CLI JSON mode")
+	}
+
+	desc := buildFullDescription()
+	findAction := func(svc, act string) []string {
+		for _, s := range desc.Services {
+			if s.Type != svc {
+				continue
+			}
+			for _, a := range s.InspectActions {
+				if a.Action == act {
+					return a.Params
+				}
+			}
+		}
+		return nil
+	}
+	checks := map[[2]string]string{
+		{"s3", "put_object"}:           "body",
+		{"s3", "presign"}:              "expires_seconds",
+		{"kafka", "group_offsets"}:     "group_id",
+		{"kafka", "reset_offset"}:      "mode",
+		{"mongo", "insert_doc"}:        "document",
+		{"mqtt", "messages"}:           "topic_filter",
+		{"mqtt", "retained"}:           "filter",
+		{"rabbitmq", "declare_exchange"}: "type",
+		{"rabbitmq", "peek"}:           "limit",
+	}
+	for k, wantParam := range checks {
+		params := findAction(k[0], k[1])
+		found := false
+		for _, p := range params {
+			if p == wantParam {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("describe %s.%s params=%v missing %q", k[0], k[1], params, wantParam)
+		}
+	}
+}
+
+func TestDownRefusesToKillUnrelatedRecycledPID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX sleep binary")
+	}
+	sleepCmd := exec.Command("sleep", "30")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sleepCmd.Process.Kill()
+		_ = sleepCmd.Wait()
+	})
+
+	pidFile := filepath.Join(t.TempDir(), "midbox.pid")
+	if err := writePIDFileAtomic(pidFile, pidMetadata{
+		PID:       sleepCmd.Process.Pid,
+		Addr:      "127.0.0.1:8080",
+		Exe:       "/nonexistent/path/to/midbox",
+		StartedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runCLI([]string{"down", "--pid-file", pidFile, "--json"}, ioStreams{
+		in:  strings.NewReader(""),
+		out: &out,
+		err: &errBuf,
+	})
+	if code != exitOK {
+		t.Fatalf("expected exit 0 for stale recycled PID, got %d err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"stale_pid_removed": true`) || !strings.Contains(out.String(), `"stopped": false`) {
+		t.Fatalf("unexpected down output: %s", out.String())
+	}
+	if !processAlive(sleepCmd.Process.Pid) {
+		t.Fatalf("down must NOT kill unrelated recycled PID %d", sleepCmd.Process.Pid)
+	}
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale pid file to be removed")
 	}
 }
 
@@ -498,6 +619,49 @@ func TestEndToEndCLIDaemonWorkflow(t *testing.T) {
 	if !strings.Contains(zrangeOut, "redis") || !strings.Contains(zrangeOut, "bleve") {
 		t.Fatalf("redis ZRANGE 0 -1 failed: %s", zrangeOut)
 	}
+	// Redis RESP error under --json must exit 1 with {"error":"..."} on stderr and empty stdout.
+	code, redisErrOut, redisErrStderr := runBin("", "redis", "--json", "INCR", "cli:hello")
+	if code != exitErr || redisErrOut != "" || !strings.Contains(redisErrStderr, `"error"`) {
+		t.Fatalf("expected exit 1 JSON error on redis RESP error, got code=%d out=%q stderr=%q", code, redisErrOut, redisErrStderr)
+	}
+
+	// Verify spawning a second daemon on a different addr with the same pid-file does NOT clobber Daemon A's PID file.
+	consolePort2 := allocFreePort(t)
+	consoleAddr2 := net.JoinHostPort("127.0.0.1", itoa(consolePort2))
+	cfgPath2 := filepath.Join(tmp, "midbox2.json")
+	dataDir2 := filepath.Join(tmp, "data2")
+	up2Out := mustRun("up", "--config", cfgPath2, "--data", dataDir2, "--addr", consoleAddr2, "--no-autostart", "--wait", "10s", "--pid-file", pidFile, "--json")
+	var up2Res upResult
+	if err := json.Unmarshal([]byte(up2Out), &up2Res); err != nil {
+		t.Fatalf("decode second daemon up json: %v\n%s", err, up2Out)
+	}
+	t.Cleanup(func() {
+		if up2Res.PID > 0 && processAlive(up2Res.PID) {
+			_ = signalStop(up2Res.PID)
+			time.Sleep(150 * time.Millisecond)
+			if processAlive(up2Res.PID) {
+				_ = signalForceKill(up2Res.PID)
+			}
+		}
+	})
+	if up2Res.PIDFile != "" {
+		t.Fatalf("expected second daemon not to claim existing live pid_file, got %q", up2Res.PIDFile)
+	}
+	pidAfter2, err := readPIDFile(pidFile)
+	if err != nil || pidAfter2.PID != upRes.PID {
+		t.Fatalf("Daemon A's pid file was clobbered: got %+v (err=%v), want PID %d", pidAfter2, err, upRes.PID)
+	}
+	// Also verify alreadyHealthy on consoleAddr2 does NOT adopt Daemon A's PID/log file.
+	up2AgainOut := mustRun("up", "--config", cfgPath2, "--data", dataDir2, "--addr", consoleAddr2, "--pid-file", pidFile, "--json")
+	var up2Again upResult
+	if err := json.Unmarshal([]byte(up2AgainOut), &up2Again); err != nil {
+		t.Fatalf("decode up2Again: %v", err)
+	}
+	if !up2Again.AlreadyRunning || up2Again.PID != 0 || up2Again.PIDFile != "" {
+		t.Fatalf("alreadyHealthy on different addr must not adopt Daemon A's PID metadata: %+v", up2Again)
+	}
+	// Stop Daemon B cleanly right away.
+	_ = signalStop(up2Res.PID)
 
 	// 12. Mail shortcut: clear -> send -> otp -> otp --json -> list -> get.
 	mustRun("mail", "clear", "--json")

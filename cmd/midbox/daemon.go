@@ -19,10 +19,22 @@ import (
 type pidMetadata struct {
 	PID        int       `json:"pid"`
 	Addr       string    `json:"addr"`
+	Exe        string    `json:"exe,omitempty"`
 	ConfigPath string    `json:"config_path,omitempty"`
 	DataDir    string    `json:"data_dir,omitempty"`
 	LogFile    string    `json:"log_file,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
+}
+
+func currentExecutablePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return resolved
+	}
+	return exe
 }
 
 func resolveDataDir(dataFlag, configFlag string) string {
@@ -104,7 +116,7 @@ func removePIDFileIfMatches(path string, pid int) {
 	}
 }
 
-// registerServePIDFile records the running `midbox serve` PID unless another live PID owns the file.
+// registerServePIDFile records the running `midbox serve` PID unless another live MidBox process owns the file.
 // The returned cleanup removes the PID file on graceful exit if it still belongs to this process.
 func registerServePIDFile(pidFile string, meta pidMetadata) func() {
 	if strings.TrimSpace(pidFile) == "" {
@@ -112,11 +124,14 @@ func registerServePIDFile(pidFile string, meta pidMetadata) func() {
 	}
 	selfPID := os.Getpid()
 	meta.PID = selfPID
+	if meta.Exe == "" {
+		meta.Exe = currentExecutablePath()
+	}
 	if meta.StartedAt.IsZero() {
 		meta.StartedAt = time.Now().UTC()
 	}
 	if existing, err := readPIDFile(pidFile); err == nil {
-		if existing.PID > 0 && existing.PID != selfPID && processAlive(existing.PID) {
+		if existing.PID > 0 && existing.PID != selfPID && processAlive(existing.PID) && processIsMidbox(existing.PID, existing) {
 			return func() {}
 		}
 		if existing.PID == selfPID && meta.LogFile == "" && existing.LogFile != "" {
@@ -232,25 +247,49 @@ func cmdUp(args []string, streams ioStreams) error {
 		}
 
 		pid := 0
-		if meta, err := readPIDFile(pidFile); err == nil && processAlive(meta.PID) {
-			pid = meta.PID
-			if meta.LogFile != "" {
-				logFile = meta.LogFile
+		reportedLog := ""
+		reportedPIDFile := ""
+		if meta, err := readPIDFile(pidFile); err == nil && processAlive(meta.PID) && processIsMidbox(meta.PID, meta) {
+			_, metaDisp := normalizeBaseURL(meta.Addr)
+			if metaDisp == displayAddr {
+				pid = meta.PID
+				reportedPIDFile = pidFile
+				if meta.LogFile != "" {
+					reportedLog = meta.LogFile
+				}
 			}
 		}
-		return printUpResult(ctx, api, streams, *jsonOut, pid, displayAddr, baseURL, logFile, pidFile, true, targetNS)
+		return printUpResult(ctx, api, streams, *jsonOut, pid, displayAddr, baseURL, reportedLog, reportedPIDFile, true, targetNS)
 	}
 
-	// 2. Spawn detached `midbox serve` child process.
+	// 2. Check existing PID file ownership before spawning:
+	//    - If another live MidBox owns pidFile, do not clobber it.
+	//    - If stale (dead or recycled unrelated PID), clean it up before spawn to avoid races.
+	ownsPIDFile := true
+	if existing, err := readPIDFile(pidFile); err == nil {
+		if processAlive(existing.PID) && processIsMidbox(existing.PID, existing) {
+			ownsPIDFile = false
+		} else {
+			removePIDFileIfMatches(pidFile, existing.PID)
+		}
+	}
+
+	// 3. Spawn detached `midbox serve` child process.
 	exe, err := os.Executable()
 	if err != nil {
 		return runtimeError("locate midbox binary: %v", err)
 	}
+	resolvedExe := currentExecutablePath()
+	if resolvedExe == "" {
+		resolvedExe = exe
+	}
 	if err := os.MkdirAll(filepath.Dir(logFile), 0o755); err != nil {
 		return runtimeError("create log dir: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(pidFile), 0o755); err != nil {
-		return runtimeError("create pid dir: %v", err)
+	if ownsPIDFile {
+		if err := os.MkdirAll(filepath.Dir(pidFile), 0o755); err != nil {
+			return runtimeError("create pid dir: %v", err)
+		}
 	}
 
 	logF, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -258,7 +297,10 @@ func cmdUp(args []string, streams ioStreams) error {
 		return runtimeError("open log file %s: %v", logFile, err)
 	}
 
-	serveArgs := []string{"serve", "--config", absConfig, "--pid-file", pidFile}
+	serveArgs := []string{"serve", "--config", absConfig}
+	if ownsPIDFile {
+		serveArgs = append(serveArgs, "--pid-file", pidFile)
+	}
 	listenAddr := strings.TrimSpace(*addrFlag)
 	if listenAddr == "" {
 		listenAddr = strings.TrimSpace(os.Getenv("MIDBOX_ADDR"))
@@ -299,14 +341,19 @@ func cmdUp(args []string, streams ioStreams) error {
 	_ = logF.Close()
 
 	childPID := cmd.Process.Pid
-	_ = writePIDFileAtomic(pidFile, pidMetadata{
-		PID:        childPID,
-		Addr:       displayAddr,
-		ConfigPath: absConfig,
-		DataDir:    resolvedData,
-		LogFile:    logFile,
-		StartedAt:  time.Now().UTC(),
-	})
+	reportedPIDFile := ""
+	if ownsPIDFile {
+		reportedPIDFile = pidFile
+		_ = writePIDFileAtomic(pidFile, pidMetadata{
+			PID:        childPID,
+			Addr:       displayAddr,
+			Exe:        resolvedExe,
+			ConfigPath: absConfig,
+			DataDir:    resolvedData,
+			LogFile:    logFile,
+			StartedAt:  time.Now().UTC(),
+		})
+	}
 
 	exitCh := make(chan error, 1)
 	go func() {
@@ -328,12 +375,14 @@ func cmdUp(args []string, streams ioStreams) error {
 		if err == nil {
 			// Detach from child wait goroutine; child lives independently.
 			api := newAPIClient(baseURL, displayAddr, 15*time.Second)
-			return printUpResult(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, pidFile, false, targetNS)
+			return printUpResult(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, reportedPIDFile, false, targetNS)
 		}
 
 		select {
 		case waitErr := <-exitCh:
-			removePIDFileIfMatches(pidFile, childPID)
+			if ownsPIDFile {
+				removePIDFileIfMatches(pidFile, childPID)
+			}
 			tail := tailFile(logFile, 30)
 			if tail != "" {
 				return runtimeError("midbox exited before becoming ready (%v)\n--- log tail (%s) ---\n%s", waitErr, logFile, tail)
@@ -452,8 +501,8 @@ func cmdDown(args []string, streams ioStreams) error {
 		return runtimeError("read pid file %s: %v", pidFile, err)
 	}
 
-	if !processAlive(meta.PID) {
-		_ = os.Remove(pidFile)
+	if !processAlive(meta.PID) || !processIsMidbox(meta.PID, meta) {
+		removePIDFileIfMatches(pidFile, meta.PID)
 		if *jsonOut {
 			return writePrettyJSON(streams.out, map[string]any{
 				"status":            "not_running",
@@ -476,15 +525,15 @@ func cmdDown(args []string, streams ioStreams) error {
 		waitLimit = 10 * time.Second
 	}
 	deadline := time.Now().Add(waitLimit)
-	for processAlive(meta.PID) {
+	for processAlive(meta.PID) && processIsMidbox(meta.PID, meta) {
 		if time.Now().After(deadline) {
 			if *force {
 				_ = signalForceKill(meta.PID)
 				forceDeadline := time.Now().Add(2 * time.Second)
-				for processAlive(meta.PID) && time.Now().Before(forceDeadline) {
+				for processAlive(meta.PID) && processIsMidbox(meta.PID, meta) && time.Now().Before(forceDeadline) {
 					time.Sleep(50 * time.Millisecond)
 				}
-				if !processAlive(meta.PID) {
+				if !processAlive(meta.PID) || !processIsMidbox(meta.PID, meta) {
 					break
 				}
 			}
@@ -493,7 +542,7 @@ func cmdDown(args []string, streams ioStreams) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	_ = os.Remove(pidFile)
+	removePIDFileIfMatches(pidFile, meta.PID)
 	if *jsonOut {
 		return writePrettyJSON(streams.out, map[string]any{
 			"status":   "stopped",
