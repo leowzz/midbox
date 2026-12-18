@@ -29,6 +29,10 @@ type Service struct {
 	fsync    string
 	running  atomic.Bool
 
+	aofRewriteMinBytes atomic.Int64
+	aofRewritePct      atomic.Int64
+	lastRewriteErrAt   atomic.Int64
+
 	conns      atomic.Int64
 	totalOps   atomic.Int64
 	errorCount atomic.Int64
@@ -78,6 +82,20 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Balance durability vs throughput.",
 			},
 			{
+				Key:         "aof_rewrite_min_mb",
+				Label:       "AOF Rewrite Min Size (MiB)",
+				Type:        "int",
+				Default:     16,
+				Description: "Minimum AOF size in MiB before triggering automatic background rewrite (0 disables auto-rewrite).",
+			},
+			{
+				Key:         "aof_rewrite_percentage",
+				Label:       "AOF Rewrite Growth (%)",
+				Type:        "int",
+				Default:     100,
+				Description: "Trigger automatic AOF rewrite when AOF grows by this percentage over the base size (0 disables auto-rewrite).",
+			},
+			{
 				Key:         "databases",
 				Label:       "Databases",
 				Type:        "int",
@@ -109,6 +127,22 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 	enableAOF := optBool(opts.Options, "aof", true)
 	s.fsync = optString(opts.Options, "fsync", "everysec")
+	rewriteMinMB := optInt(opts.Options, "aof_rewrite_min_mb", 16)
+	if rewriteMinMB < 0 {
+		rewriteMinMB = 0
+	} else if rewriteMinMB > 1024 {
+		rewriteMinMB = 1024
+	}
+	rewritePct := optInt(opts.Options, "aof_rewrite_percentage", 100)
+	if rewritePct < 0 {
+		rewritePct = 0
+	} else if rewritePct > 1000 {
+		rewritePct = 1000
+	}
+	s.aofRewriteMinBytes.Store(int64(rewriteMinMB) * 1024 * 1024)
+	s.aofRewritePct.Store(int64(rewritePct))
+	s.lastRewriteErrAt.Store(0)
+
 	luaLimitMs := optInt(opts.Options, "lua_time_limit_ms", 5000)
 	if luaLimitMs < 50 {
 		luaLimitMs = 5000
@@ -213,9 +247,18 @@ func (s *Service) Stop(ctx context.Context) error {
 }
 
 func (s *Service) Metrics() core.ServiceMetrics {
-	var storageBytes int64
+	var (
+		storageBytes int64
+		aofBaseBytes int64
+		aofRewriting bool
+		rewriteCount int64
+	)
 	if s.aof != nil {
-		storageBytes = s.aof.Size()
+		st := s.aof.Stats()
+		storageBytes = st.FileSize
+		aofBaseBytes = st.BaseSize
+		aofRewriting = st.Rewriting
+		rewriteCount = st.RewriteCount
 	}
 	var keys int64
 	if s.store != nil {
@@ -230,9 +273,12 @@ func (s *Service) Metrics() core.ServiceMetrics {
 		ItemCount:     keys,
 		UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
 		Extra: map[string]any{
-			"aof_enabled": s.aof != nil,
-			"aof_fsync":   s.fsync,
-			"databases":   s.numDBs,
+			"aof_enabled":       s.aof != nil,
+			"aof_fsync":         s.fsync,
+			"aof_base_bytes":    aofBaseBytes,
+			"aof_rewriting":     aofRewriting,
+			"aof_rewrite_count": rewriteCount,
+			"databases":         s.numDBs,
 		},
 	}
 }
@@ -252,10 +298,33 @@ func (s *Service) opsMeterLoop() {
 				diff = 0
 			}
 			s.opsPerSec.Store(uint64(diff * 100))
+			s.maybeTriggerAutoRewrite()
 		case <-s.stopCh:
 			return
 		}
 	}
+}
+
+func (s *Service) maybeTriggerAutoRewrite() {
+	if s.aof == nil || s.store == nil || !s.running.Load() {
+		return
+	}
+	minBytes := s.aofRewriteMinBytes.Load()
+	pct := int(s.aofRewritePct.Load())
+	if minBytes <= 0 || pct <= 0 {
+		return
+	}
+	if lastErr := s.lastRewriteErrAt.Load(); lastErr > 0 && time.Since(time.Unix(0, lastErr)) < 5*time.Second {
+		return
+	}
+	if !s.aof.ShouldAutoRewrite(minBytes, pct) {
+		return
+	}
+	s.store.StartBackgroundRewrite(func(err error) {
+		if err != nil {
+			s.lastRewriteErrAt.Store(time.Now().UnixNano())
+		}
+	})
 }
 
 func (s *Service) acceptLoop() {
@@ -751,8 +820,15 @@ func (s *Service) buildInfo() string {
 	sb.WriteString(fmt.Sprintf("instantaneous_ops_per_sec:%.0f\r\n", m.OpsPerSec))
 	sb.WriteString("\r\n# Persistence\r\n")
 	if s.aof != nil {
+		st := s.aof.Stats()
 		sb.WriteString("aof_enabled:1\r\n")
-		sb.WriteString(fmt.Sprintf("aof_current_size:%d\r\n", m.StorageBytes))
+		if st.Rewriting {
+			sb.WriteString("aof_rewrite_in_progress:1\r\n")
+		} else {
+			sb.WriteString("aof_rewrite_in_progress:0\r\n")
+		}
+		sb.WriteString(fmt.Sprintf("aof_current_size:%d\r\n", st.FileSize))
+		sb.WriteString(fmt.Sprintf("aof_base_size:%d\r\n", st.BaseSize))
 	} else {
 		sb.WriteString("aof_enabled:0\r\n")
 	}
@@ -843,11 +919,11 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"type":       string(rep.Type),
 			"elapsed_us": time.Since(start).Microseconds(),
 		}, nil
-	case "rewrite":
+	case "rewrite", "rewrite_aof":
 		if s.aof == nil {
 			return map[string]any{"status": "aof disabled"}, nil
 		}
-		if err := s.aof.Rewrite(s.store.SnapshotCommands()); err != nil {
+		if err := s.store.RewriteAOFSync(ctx); err != nil {
 			return nil, err
 		}
 		return map[string]any{"status": "ok", "size_bytes": s.aof.Size()}, nil

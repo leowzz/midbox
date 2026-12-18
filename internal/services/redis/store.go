@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -250,6 +251,69 @@ func (s *Store) DBStats(dbIdx int) (keys, expires int64) {
 func (s *Store) SnapshotCommands() [][]string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.snapshotCommandsLocked()
+}
+
+// SnapshotForRewrite atomically starts an AOF rewrite under Store.mu.RLock and captures all live
+// commands at that exact boundary. Because every mutating command appends to AOF while holding
+// Store.mu.Lock, no write can slip between the snapshot and the rewrite delta buffer.
+func (s *Store) SnapshotForRewrite(begin func() bool) ([][]string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !begin() {
+		return nil, false
+	}
+	return s.snapshotCommandsLocked(), true
+}
+
+// StartBackgroundRewrite initiates a non-blocking Snapshot + Delta AOF rewrite in a background goroutine.
+// Returns false if AOF is disabled, closed, or a rewrite is already in progress.
+func (s *Store) StartBackgroundRewrite(onDone func(error)) bool {
+	if s.aof == nil {
+		return false
+	}
+	cmds, ok := s.SnapshotForRewrite(s.aof.BeginRewrite)
+	if !ok {
+		return false
+	}
+	go func() {
+		err := s.aof.finishRewrite(cmds)
+		if onDone != nil {
+			onDone(err)
+		}
+	}()
+	return true
+}
+
+// RewriteAOFSync performs a synchronous Snapshot + Delta AOF rewrite. If a background rewrite
+// is already in progress, it safely awaits that rewrite's completion instead of colliding on
+// the temp file; because deltas capture every write up to swap time, awaiting guarantees all
+// prior writes are included in the compacted AOF.
+func (s *Store) RewriteAOFSync(ctx context.Context) error {
+	if s.aof == nil {
+		return nil
+	}
+	for {
+		if cmds, ok := s.SnapshotForRewrite(s.aof.BeginRewrite); ok {
+			return s.aof.finishRewrite(cmds)
+		}
+		waiter, closed := s.aof.currentRewriteWaiter()
+		if closed {
+			return nil
+		}
+		if waiter == nil {
+			continue
+		}
+		select {
+		case <-waiter.done:
+			return waiter.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (s *Store) snapshotCommandsLocked() [][]string {
 	now := time.Now().UnixMilli()
 	var cmds [][]string
 

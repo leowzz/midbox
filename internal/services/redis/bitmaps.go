@@ -75,9 +75,9 @@ func (s *Store) cmdSetBit(ctx execContext, args []string) Reply {
 	}
 	e.strVal = string(b)
 	s.touchKeyLocked(db, key)
+	s.recordAOF(ctx, []string{"SETBIT", key, args[1], args[2]})
 	s.mu.Unlock()
 
-	s.recordAOF(ctx, []string{"SETBIT", key, args[1], args[2]})
 	return IntReply(old)
 }
 
@@ -420,8 +420,8 @@ func (s *Store) cmdBitOp(ctx execContext, args []string) Reply {
 		if _, existed := db.data[destKey]; existed {
 			delete(db.data, destKey)
 			s.touchKeyLocked(db, destKey)
-			s.mu.Unlock()
 			s.recordAOF(ctx, []string{"DEL", destKey})
+			s.mu.Unlock()
 			return replyZero
 		}
 		s.mu.Unlock()
@@ -463,8 +463,8 @@ func (s *Store) cmdBitOp(ctx execContext, args []string) Reply {
 	resStr := string(res)
 	db.data[destKey] = &entry{kind: kindString, strVal: resStr}
 	s.touchKeyLocked(db, destKey)
+	s.recordAOF(ctx, []string{"SET", destKey, resStr})
 	s.mu.Unlock()
 
-	s.recordAOF(ctx, []string{"SET", destKey, resStr})
 	return IntReply(int64(maxLen))
 }

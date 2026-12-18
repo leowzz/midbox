@@ -7,8 +7,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -416,5 +419,354 @@ func TestPermissiveAuthAndHello(t *testing.T) {
 	// HELLO 2 AUTH with arbitrary credentials succeeds.
 	if got := send("HELLO", "2", "AUTH", "other-user", "other-pass", "SETNAME", "dev-app"); !strings.HasPrefix(got, "*8") {
 		t.Fatalf("HELLO 2 AUTH got %q, want *8 array header", got)
+	}
+}
+
+func TestAutoAOFRewriteTriggersAndShrinks(t *testing.T) {
+	dir := t.TempDir()
+	port := freePort(t)
+	startOpts := core.StartOptions{
+		Project: "auto-rewrite",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: dir,
+		Options: map[string]any{
+			"aof":                    true,
+			"fsync":                  "no",
+			"databases":              4,
+			"aof_rewrite_min_mb":     1,
+			"aof_rewrite_percentage": 100,
+		},
+	}
+
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), startOpts); err != nil {
+		t.Fatalf("start redis: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	// Unit checks on ShouldAutoRewrite edge cases.
+	if svc.aof.ShouldAutoRewrite(0, 100) {
+		t.Fatalf("expected disabled auto-rewrite when minBytes == 0")
+	}
+	if svc.aof.ShouldAutoRewrite(1024, 0) {
+		t.Fatalf("expected disabled auto-rewrite when pct == 0")
+	}
+	if svc.aof.ShouldAutoRewrite(1024*1024, 100) {
+		t.Fatalf("expected false before reaching minBytes")
+	}
+
+	// Overwrite a small set of keys across DB 0 and DB 1 until AOF exceeds 1 MiB.
+	pad := strings.Repeat("x", 512)
+	const rounds = 2400
+	for i := 0; i < rounds; i++ {
+		k := fmt.Sprintf("hot:%d", i%10)
+		v := fmt.Sprintf("v-%d-%s", i, pad)
+		svc.store.Execute(i%2, []string{"SET", k, v}, true)
+	}
+
+	beforeSize := svc.aof.Size()
+	if beforeSize < 1024*1024 {
+		t.Fatalf("expected AOF size >= 1 MiB before auto-rewrite, got %d", beforeSize)
+	}
+
+	// Wait for the 1s background ticker to trigger and finish auto-rewrite.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := svc.aof.Stats()
+		if st.RewriteCount >= 1 && !st.Rewriting {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	st := svc.aof.Stats()
+	if st.RewriteCount < 1 || st.Rewriting {
+		t.Fatalf("auto-rewrite did not complete in time: stats=%+v", st)
+	}
+	if st.FileSize >= 64*1024 {
+		t.Fatalf("expected AOF to shrink dramatically below 64 KiB (was %d), got %d", beforeSize, st.FileSize)
+	}
+	if st.BaseSize != st.FileSize {
+		t.Fatalf("expected baseSize (%d) == fileSize (%d) after rewrite", st.BaseSize, st.FileSize)
+	}
+
+	// Verify Metrics().Extra exposes the new AOF rewrite gauges.
+	m := svc.Metrics()
+	if got, _ := m.Extra["aof_rewrite_count"].(int64); got < 1 {
+		t.Fatalf("Metrics().Extra[aof_rewrite_count] = %v, want >= 1", m.Extra["aof_rewrite_count"])
+	}
+	if got, _ := m.Extra["aof_base_bytes"].(int64); got != st.BaseSize {
+		t.Fatalf("Metrics().Extra[aof_base_bytes] = %v, want %d", m.Extra["aof_base_bytes"], st.BaseSize)
+	}
+	if got, _ := m.Extra["aof_rewriting"].(bool); got {
+		t.Fatalf("Metrics().Extra[aof_rewriting] = true, want false")
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "appendonly.aof.rewrite.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("expected no leftover .rewrite.tmp file, stat err = %v", err)
+	}
+
+	// Capture expected final values before restart.
+	expected := make(map[string]string)
+	for db := 0; db < 2; db++ {
+		for kIdx := 0; kIdx < 10; kIdx++ {
+			k := fmt.Sprintf("hot:%d", kIdx)
+			rep := svc.store.Execute(db, []string{"GET", k}, false)
+			if rep.Type == ReplyBulkString && !rep.Null {
+				expected[fmt.Sprintf("%d:%s", db, k)] = rep.Str
+			}
+		}
+	}
+
+	if err := svc.Stop(context.Background()); err != nil {
+		t.Fatalf("stop svc: %v", err)
+	}
+
+	// Restart fresh instance and verify replayed state matches exactly.
+	startOpts.Port = freePort(t)
+	svc2 := New().(*Service)
+	if err := svc2.Start(context.Background(), startOpts); err != nil {
+		t.Fatalf("restart svc2: %v", err)
+	}
+	defer func() { _ = svc2.Stop(context.Background()) }()
+
+	for db := 0; db < 2; db++ {
+		for kIdx := 0; kIdx < 10; kIdx++ {
+			k := fmt.Sprintf("hot:%d", kIdx)
+			want, exists := expected[fmt.Sprintf("%d:%s", db, k)]
+			rep := svc2.store.Execute(db, []string{"GET", k}, false)
+			if !exists {
+				if !rep.Null {
+					t.Fatalf("db%d %s: got %+v, want null", db, k, rep)
+				}
+				continue
+			}
+			if rep.Type != ReplyBulkString || rep.Null || rep.Str != want {
+				t.Fatalf("db%d %s: got %q, want %q", db, k, rep.Str, want)
+			}
+		}
+	}
+}
+
+func TestConcurrentWritesDuringAOFRewriteNoDataLoss(t *testing.T) {
+	dir := t.TempDir()
+	startOpts := core.StartOptions{
+		Project: "concurrent-rewrite",
+		Host:    "127.0.0.1",
+		Port:    freePort(t),
+		DataDir: dir,
+		Options: map[string]any{
+			"aof":                    true,
+			"fsync":                  "everysec",
+			"databases":              4,
+			"aof_rewrite_min_mb":     0, // controlled manually below
+			"aof_rewrite_percentage": 100,
+		},
+	}
+
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), startOpts); err != nil {
+		t.Fatalf("start redis: %v", err)
+	}
+
+	// Seed baseline keys across DB 0 and DB 1 so snapshot work takes non-trivial time.
+	for i := 0; i < 400; i++ {
+		svc.store.Execute(i%2, []string{"SET", fmt.Sprintf("seed:%d", i), fmt.Sprintf("init-%d", i)}, true)
+	}
+
+	const numWriters = 8
+	const opsPerWriter = 300
+
+	var stopRewriter atomic.Bool
+	var rewriteErrs sync.Mutex
+	var recordedErrs []error
+	var rewriteDoneWG sync.WaitGroup
+
+	// Background rewriter firing repeated BGREWRITEAOF & RewriteAOFSync calls under load.
+	rewriteDoneWG.Add(1)
+	go func() {
+		defer rewriteDoneWG.Done()
+		iter := 0
+		for !stopRewriter.Load() {
+			iter++
+			if iter%2 == 0 {
+				svc.store.StartBackgroundRewrite(func(err error) {
+					if err != nil {
+						rewriteErrs.Lock()
+						recordedErrs = append(recordedErrs, err)
+						rewriteErrs.Unlock()
+					}
+				})
+				time.Sleep(3 * time.Millisecond)
+			} else {
+				if err := svc.store.RewriteAOFSync(context.Background()); err != nil {
+					rewriteErrs.Lock()
+					recordedErrs = append(recordedErrs, err)
+					rewriteErrs.Unlock()
+				}
+			}
+		}
+	}()
+
+	var writerWG sync.WaitGroup
+	for w := 0; w < numWriters; w++ {
+		writerWG.Add(1)
+		go func(workerID int) {
+			defer writerWG.Done()
+			for i := 0; i < opsPerWriter; i++ {
+				db := (workerID + i) % 2
+				// Per-worker unique keys
+				k := fmt.Sprintf("w%d:k%d", workerID, i%40)
+				svc.store.Execute(db, []string{"SET", k, fmt.Sprintf("val-%d-%d", workerID, i)}, true)
+				// Shared contended key overwritten across goroutines (verifies strict store/AOF order!)
+				svc.store.Execute(db, []string{"SET", fmt.Sprintf("shared:hot:%d", i%5), fmt.Sprintf("w%d-i%d", workerID, i)}, true)
+				// Shared atomic counter (verifies zero double-apply or lost delta!)
+				svc.store.Execute(db, []string{"INCR", "shared:counter"}, true)
+				// Hash updates
+				svc.store.Execute(db, []string{"HSET", fmt.Sprintf("h:%d", workerID), fmt.Sprintf("f%d", i%20), fmt.Sprintf("hv-%d", i)}, true)
+				// Periodic DEL
+				if i%7 == 0 {
+					svc.store.Execute(db, []string{"DEL", fmt.Sprintf("w%d:k%d", workerID, (i+13)%40)}, true)
+				}
+			}
+		}(w)
+	}
+
+	writerWG.Wait()
+	stopRewriter.Store(true)
+	rewriteDoneWG.Wait()
+
+	// Wait for any final background rewrite to settle.
+	if err := svc.store.RewriteAOFSync(context.Background()); err != nil {
+		t.Fatalf("final RewriteAOFSync: %v", err)
+	}
+
+	rewriteErrs.Lock()
+	if len(recordedErrs) > 0 {
+		t.Fatalf("unexpected rewrite errors during concurrent load: %v", recordedErrs)
+	}
+	rewriteErrs.Unlock()
+
+	st := svc.aof.Stats()
+	if st.RewriteCount < 2 {
+		t.Fatalf("expected multiple rewrites to have completed, got %d", st.RewriteCount)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "appendonly.aof.rewrite.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("expected no leftover .rewrite.tmp file, stat err = %v", err)
+	}
+
+	// Snapshot entire in-memory state of DB 0 and DB 1.
+	captureDB := func(store *Store, db int) map[string]any {
+		keysRep := store.Execute(db, []string{"KEYS", "*"}, false)
+		out := make(map[string]any, len(keysRep.Array))
+		for _, kr := range keysRep.Array {
+			key := kr.Str
+			detail, ok := store.InspectKey(db, key)
+			if !ok {
+				continue
+			}
+			out[key] = detail["value"]
+		}
+		return out
+	}
+
+	wantDB0 := captureDB(svc.store, 0)
+	wantDB1 := captureDB(svc.store, 1)
+
+	// Sanity check shared counters sum to exact total increments across DB 0 + DB 1.
+	c0, _ := strconv.Atoi(fmt.Sprint(wantDB0["shared:counter"]))
+	c1, _ := strconv.Atoi(fmt.Sprint(wantDB1["shared:counter"]))
+	if c0+c1 != numWriters*opsPerWriter {
+		t.Fatalf("in-memory shared:counter sum = %d + %d = %d, want %d", c0, c1, c0+c1, numWriters*opsPerWriter)
+	}
+
+	if err := svc.Stop(context.Background()); err != nil {
+		t.Fatalf("stop svc: %v", err)
+	}
+
+	// Replay AOF into a fresh Store via restarted Service and assert 100% exact equality.
+	startOpts.Port = freePort(t)
+	svc2 := New().(*Service)
+	if err := svc2.Start(context.Background(), startOpts); err != nil {
+		t.Fatalf("restart svc2: %v", err)
+	}
+	defer func() { _ = svc2.Stop(context.Background()) }()
+
+	gotDB0 := captureDB(svc2.store, 0)
+	gotDB1 := captureDB(svc2.store, 1)
+
+	if !reflect.DeepEqual(gotDB0, wantDB0) {
+		t.Fatalf("DB 0 mismatch after AOF replay: got %d keys, want %d keys", len(gotDB0), len(wantDB0))
+	}
+	if !reflect.DeepEqual(gotDB1, wantDB1) {
+		t.Fatalf("DB 1 mismatch after AOF replay: got %d keys, want %d keys", len(gotDB1), len(wantDB1))
+	}
+}
+
+func TestAOFRewriteAbortsCleanlyOnStop(t *testing.T) {
+	for iter := 0; iter < 5; iter++ {
+		dir := t.TempDir()
+		startOpts := core.StartOptions{
+			Project: "abort-rewrite",
+			Host:    "127.0.0.1",
+			Port:    freePort(t),
+			DataDir: dir,
+			Options: map[string]any{
+				"aof":                    true,
+				"fsync":                  "no",
+				"databases":              2,
+				"aof_rewrite_min_mb":     0,
+				"aof_rewrite_percentage": 100,
+			},
+		}
+
+		svc := New().(*Service)
+		if err := svc.Start(context.Background(), startOpts); err != nil {
+			t.Fatalf("iter %d start: %v", iter, err)
+		}
+
+		payload := strings.Repeat("a", 256)
+		for i := 0; i < 1500; i++ {
+			svc.store.Execute(i%2, []string{"SET", fmt.Sprintf("k:%d", i), payload}, true)
+		}
+
+		// Launch background rewrite and immediately race with concurrent writes + Stop().
+		_ = svc.store.StartBackgroundRewrite(nil)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				svc.store.Execute(0, []string{"SET", fmt.Sprintf("tail:%d", i), "ok"}, true)
+			}
+		}()
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := svc.Stop(stopCtx)
+		cancel()
+		wg.Wait()
+		if err != nil {
+			t.Fatalf("iter %d stop: %v", iter, err)
+		}
+
+		// No temp file may linger after Stop().
+		if _, err := os.Stat(filepath.Join(dir, "appendonly.aof.rewrite.tmp")); !os.IsNotExist(err) {
+			t.Fatalf("iter %d: leftover .rewrite.tmp after Stop(), err=%v", iter, err)
+		}
+
+		// Restarting on the same DataDir must cleanly replay without error and retain baseline keys.
+		startOpts.Port = freePort(t)
+		svc2 := New().(*Service)
+		if err := svc2.Start(context.Background(), startOpts); err != nil {
+			t.Fatalf("iter %d restart after abort: %v", iter, err)
+		}
+		if rep := svc2.store.Execute(0, []string{"GET", "k:0"}, false); rep.Str != payload {
+			_ = svc2.Stop(context.Background())
+			t.Fatalf("iter %d k:0 after restart = len %d, want %d", iter, len(rep.Str), len(payload))
+		}
+		if err := svc2.Stop(context.Background()); err != nil {
+			t.Fatalf("iter %d stop svc2: %v", iter, err)
+		}
 	}
 }

@@ -393,7 +393,6 @@ func (s *Store) cmdXAdd(ctx execContext, args []string) Reply {
 		st.trimMinID(trim.minID)
 	}
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 
 	aofCmd := make([]string, 0, 6+len(fieldsCopy))
 	aofCmd = append(aofCmd, "XADD", key)
@@ -405,6 +404,8 @@ func (s *Store) cmdXAdd(ctx execContext, args []string) Reply {
 	aofCmd = append(aofCmd, id.String())
 	aofCmd = append(aofCmd, fieldsCopy...)
 	s.recordAOF(ctx, aofCmd)
+	s.mu.Unlock()
+
 	s.notifyStreamWaiters(ctx.db, key)
 
 	return BulkString(id.String())
@@ -470,12 +471,10 @@ func (s *Store) cmdXDel(ctx execContext, args []string) Reply {
 	if removed > 0 {
 		st.entries = next
 		s.touchKeyLocked(db, key)
+		s.recordAOF(ctx, append([]string{"XDEL"}, args...))
 	}
 	s.mu.Unlock()
 
-	if removed > 0 {
-		s.recordAOF(ctx, append([]string{"XDEL"}, args...))
-	}
 	return IntReply(removed)
 }
 
@@ -512,16 +511,14 @@ func (s *Store) cmdXTrim(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, key)
-	}
-	s.mu.Unlock()
-
-	if removed > 0 {
 		if trim.mode == "MAXLEN" {
 			s.recordAOF(ctx, []string{"XTRIM", key, "MAXLEN", "=", strconv.Itoa(trim.maxLen)})
 		} else {
 			s.recordAOF(ctx, []string{"XTRIM", key, "MINID", "=", trim.minID.String()})
 		}
 	}
+	s.mu.Unlock()
+
 	return IntReply(removed)
 }
 
@@ -877,9 +874,9 @@ func (s *Store) cmdXGroup(ctx execContext, args []string) Reply {
 		}
 		st.groups[group] = newStreamGroup(group, lastID)
 		s.touchKeyLocked(db, key)
+		s.recordAOF(ctx, []string{"XGROUP", "CREATE", key, group, lastID.String(), "MKSTREAM"})
 		s.mu.Unlock()
 
-		s.recordAOF(ctx, []string{"XGROUP", "CREATE", key, group, lastID.String(), "MKSTREAM"})
 		return replyOK
 
 	case "DESTROY":
@@ -905,9 +902,9 @@ func (s *Store) cmdXGroup(ctx execContext, args []string) Reply {
 		}
 		delete(e.streamVal.groups, group)
 		s.touchKeyLocked(db, key)
+		s.recordAOF(ctx, []string{"XGROUP", "DESTROY", key, group})
 		s.mu.Unlock()
 
-		s.recordAOF(ctx, []string{"XGROUP", "DESTROY", key, group})
 		return replyOne
 
 	case "SETID":
@@ -946,9 +943,9 @@ func (s *Store) cmdXGroup(ctx execContext, args []string) Reply {
 		}
 		grp.lastDeliveredID = lastID
 		s.touchKeyLocked(db, key)
+		s.recordAOF(ctx, []string{"XGROUP", "SETID", key, group, lastID.String()})
 		s.mu.Unlock()
 
-		s.recordAOF(ctx, []string{"XGROUP", "SETID", key, group, lastID.String()})
 		return replyOK
 
 	default:
@@ -1141,8 +1138,6 @@ func (s *Store) tryXReadGroupLocked(ctx execContext, p xreadGroupParsed) (Reply,
 			}))
 		}
 	}
-	s.mu.Unlock()
-
 	for _, rec := range aofRecs {
 		cmd := []string{"XREADGROUP", "GROUP", p.group, p.consumer, "COUNT", strconv.Itoa(rec.count)}
 		if p.noack {
@@ -1151,6 +1146,7 @@ func (s *Store) tryXReadGroupLocked(ctx execContext, p xreadGroupParsed) (Reply,
 		cmd = append(cmd, "STREAMS", rec.key, ">")
 		s.recordAOF(ctx, cmd)
 	}
+	s.mu.Unlock()
 
 	if len(results) == 0 {
 		return NullArray(), false
@@ -1260,12 +1256,10 @@ func (s *Store) cmdXAck(ctx execContext, args []string) Reply {
 	}
 	if acked > 0 {
 		s.touchKeyLocked(db, key)
+		s.recordAOF(ctx, append([]string{"XACK", key, group}, ackedIDs...))
 	}
 	s.mu.Unlock()
 
-	if acked > 0 {
-		s.recordAOF(ctx, append([]string{"XACK", key, group}, ackedIDs...))
-	}
 	return IntReply(acked)
 }
 

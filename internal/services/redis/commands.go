@@ -415,14 +415,25 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 			return ArrayReply([]Reply{})
 		}
 		return replyOK
-	case "BGREWRITEAOF", "SAVE":
+	case "BGREWRITEAOF":
 		if s.aof == nil {
 			return SimpleString("OK (AOF disabled)")
 		}
-		if err := s.aof.Rewrite(s.SnapshotCommands()); err != nil {
+		if s.StartBackgroundRewrite(nil) {
+			return SimpleString("Background append only file rewriting started")
+		}
+		if s.aof.IsRewriting() {
+			return ErrorReply("ERR Background append only file rewriting already in progress")
+		}
+		return ErrorReply("ERR AOF is closed")
+	case "SAVE":
+		if s.aof == nil {
+			return SimpleString("OK (AOF disabled)")
+		}
+		if err := s.RewriteAOFSync(context.Background()); err != nil {
 			return ErrorReply("ERR " + err.Error())
 		}
-		return SimpleString("Background append only file rewriting started")
+		return replyOK
 	default:
 		return ErrorReply(fmt.Sprintf("ERR unknown command '%s'", args[0]))
 	}
@@ -446,8 +457,8 @@ func (s *Store) cmdFlushDB(ctx execContext) Reply {
 	db.data = make(map[string]*entry)
 	db.keyVersions = make(map[string]uint64)
 	db.flushGen++
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"FLUSHDB"})
+	s.mu.Unlock()
 	return replyOK
 }
 
@@ -458,8 +469,8 @@ func (s *Store) cmdFlushAll(ctx execContext) Reply {
 		db.keyVersions = make(map[string]uint64)
 		db.flushGen++
 	}
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"FLUSHALL"})
+	s.mu.Unlock()
 	return replyOK
 }
 
@@ -480,10 +491,10 @@ func (s *Store) cmdDel(ctx execContext, keys []string) Reply {
 			deletedKeys = append(deletedKeys, k)
 		}
 	}
-	s.mu.Unlock()
 	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"DEL"}, deletedKeys...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -652,14 +663,14 @@ func (s *Store) cmdExpire(ctx execContext, args []string, unit time.Duration, ab
 	if expireAt <= now {
 		delete(db.data, key)
 		s.touchKeyLocked(db, key)
-		s.mu.Unlock()
 		s.recordAOF(ctx, []string{"DEL", key})
+		s.mu.Unlock()
 		return replyOne
 	}
 	e.expireAt = expireAt
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"PEXPIREAT", key, strconv.FormatInt(expireAt, 10)})
+	s.mu.Unlock()
 	return replyOne
 }
 
@@ -701,8 +712,8 @@ func (s *Store) cmdPersist(ctx execContext, args []string) Reply {
 	}
 	e.expireAt = 0
 	s.touchKeyLocked(db, args[0])
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"PERSIST", args[0]})
+	s.mu.Unlock()
 	return replyOne
 }
 
@@ -736,8 +747,8 @@ func (s *Store) cmdRename(ctx execContext, args []string, nx bool) Reply {
 	delete(db.data, src)
 	s.touchKeyLocked(db, src)
 	s.touchKeyLocked(db, dst)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"RENAME", src, dst})
+	s.mu.Unlock()
 	if nx {
 		return replyOne
 	}
@@ -790,9 +801,9 @@ func (s *Store) cmdCopy(ctx execContext, args []string) Reply {
 	}
 	dstDB.data[dst] = cloneEntry(e)
 	s.touchKeyLocked(dstDB, dst)
+	s.recordAOF(ctx, []string{"COPY", src, dst, "DB", strconv.Itoa(dstDBIdx), "REPLACE"})
 	s.mu.Unlock()
 
-	s.recordAOF(ctx, []string{"COPY", src, dst, "DB", strconv.Itoa(dstDBIdx), "REPLACE"})
 	return replyOne
 }
 
@@ -904,13 +915,13 @@ func (s *Store) cmdSet(ctx execContext, args []string) Reply {
 		expireAt: finalExp,
 	}
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
-
 	if finalExp > 0 {
 		s.recordAOF(ctx, []string{"SET", key, val, "PXAT", strconv.FormatInt(finalExp, 10)})
 	} else {
 		s.recordAOF(ctx, []string{"SET", key, val})
 	}
+	s.mu.Unlock()
+
 	if getOld {
 		return oldReply
 	}
@@ -957,8 +968,8 @@ func (s *Store) cmdGetDel(ctx execContext, args []string) Reply {
 	val := e.strVal
 	delete(db.data, args[0])
 	s.touchKeyLocked(db, args[0])
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"DEL", args[0]})
+	s.mu.Unlock()
 	return BulkString(val)
 }
 
@@ -1032,10 +1043,10 @@ func (s *Store) cmdGetEx(ctx execContext, args []string) Reply {
 			aofCmd = []string{"PEXPIREAT", key, strconv.FormatInt(expireAt, 10)}
 		}
 	}
-	s.mu.Unlock()
 	if len(aofCmd) > 0 {
 		s.recordAOF(ctx, aofCmd)
 	}
+	s.mu.Unlock()
 	return BulkString(val)
 }
 
@@ -1049,8 +1060,8 @@ func (s *Store) cmdMSet(ctx execContext, args []string) Reply {
 		db.data[args[i]] = &entry{kind: kindString, strVal: args[i+1]}
 		s.touchKeyLocked(db, args[i])
 	}
-	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"MSET"}, args...))
+	s.mu.Unlock()
 	return replyOK
 }
 
@@ -1071,8 +1082,8 @@ func (s *Store) cmdMSetNX(ctx execContext, args []string) Reply {
 		db.data[args[i]] = &entry{kind: kindString, strVal: args[i+1]}
 		s.touchKeyLocked(db, args[i])
 	}
-	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"MSET"}, args...))
+	s.mu.Unlock()
 	return replyOne
 }
 
@@ -1120,8 +1131,8 @@ func (s *Store) cmdIncrBy(ctx execContext, key string, delta int64) Reply {
 	next := cur + delta
 	e.strVal = strconv.FormatInt(next, 10)
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"INCRBY", key, strconv.FormatInt(delta, 10)})
+	s.mu.Unlock()
 	return IntReply(next)
 }
 
@@ -1162,8 +1173,8 @@ func (s *Store) cmdIncrByFloat(ctx execContext, args []string) Reply {
 	res := formatFloat(next)
 	e.strVal = res
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"INCRBYFLOAT", key, args[1]})
+	s.mu.Unlock()
 	return BulkString(res)
 }
 
@@ -1187,8 +1198,8 @@ func (s *Store) cmdAppend(ctx execContext, args []string) Reply {
 	}
 	n := int64(len(e.strVal))
 	s.touchKeyLocked(db, args[0])
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"APPEND", args[0], args[1]})
+	s.mu.Unlock()
 	return IntReply(n)
 }
 
@@ -1309,9 +1320,9 @@ func (s *Store) cmdSetRange(ctx execContext, args []string) Reply {
 	e.strVal = string(b)
 	s.touchKeyLocked(db, key)
 	n := int64(len(b))
+	s.recordAOF(ctx, []string{"SETRANGE", key, args[1], val})
 	s.mu.Unlock()
 
-	s.recordAOF(ctx, []string{"SETRANGE", key, args[1], val})
 	return IntReply(n)
 }
 
@@ -1341,8 +1352,8 @@ func (s *Store) cmdHSet(ctx execContext, args []string, isHMSet bool) Reply {
 		e.hashVal[args[i]] = args[i+1]
 	}
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"HSET"}, args...))
+	s.mu.Unlock()
 	if isHMSet {
 		return replyOK
 	}
@@ -1371,8 +1382,8 @@ func (s *Store) cmdHSetNX(ctx execContext, args []string) Reply {
 	}
 	e.hashVal[field] = val
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"HSET", key, field, val})
+	s.mu.Unlock()
 	return replyOne
 }
 
@@ -1484,11 +1495,9 @@ func (s *Store) cmdHDel(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, key)
-	}
-	s.mu.Unlock()
-	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"HDEL"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -1597,8 +1606,8 @@ func (s *Store) cmdHIncrBy(ctx execContext, args []string) Reply {
 	next := cur + delta
 	e.hashVal[field] = strconv.FormatInt(next, 10)
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"HINCRBY", key, field, args[2]})
+	s.mu.Unlock()
 	return IntReply(next)
 }
 
@@ -1635,8 +1644,8 @@ func (s *Store) cmdHIncrByFloat(ctx execContext, args []string) Reply {
 	res := formatFloat(next)
 	e.hashVal[field] = res
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	s.recordAOF(ctx, []string{"HINCRBYFLOAT", key, field, args[2]})
+	s.mu.Unlock()
 	return BulkString(res)
 }
 
@@ -1720,12 +1729,12 @@ func (s *Store) cmdListPush(ctx execContext, args []string, left bool) Reply {
 	}
 	n := int64(len(e.listVal))
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	if left {
 		s.recordAOF(ctx, append([]string{"LPUSH"}, args...))
 	} else {
 		s.recordAOF(ctx, append([]string{"RPUSH"}, args...))
 	}
+	s.mu.Unlock()
 	s.notifyListWaiters(ctx.db, key)
 	return IntReply(n)
 }
@@ -1778,10 +1787,6 @@ func (s *Store) cmdListPop(ctx execContext, args []string, left bool) Reply {
 	}
 	if count > 0 {
 		s.touchKeyLocked(db, key)
-	}
-	s.mu.Unlock()
-
-	if count > 0 {
 		op := "RPOP"
 		if left {
 			op = "LPOP"
@@ -1792,6 +1797,8 @@ func (s *Store) cmdListPop(ctx execContext, args []string, left bool) Reply {
 			s.recordAOF(ctx, []string{op, key})
 		}
 	}
+	s.mu.Unlock()
+
 	if !multi {
 		return BulkString(popped[0])
 	}
@@ -1851,13 +1858,13 @@ func (s *Store) tryBlockingPopLocked(ctx execContext, keys []string, left bool) 
 			delete(db.data, key)
 		}
 		s.touchKeyLocked(db, key)
-		s.mu.Unlock()
-
 		op := "RPOP"
 		if left {
 			op = "LPOP"
 		}
 		s.recordAOF(ctx, []string{op, key})
+		s.mu.Unlock()
+
 		return ArrayReply([]Reply{BulkString(key), BulkString(val)}), true
 	}
 	s.mu.Unlock()
@@ -2051,8 +2058,8 @@ func (s *Store) cmdLSet(ctx execContext, args []string) Reply {
 	}
 	e.listVal[idx] = args[2]
 	s.touchKeyLocked(db, args[0])
-	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"LSET"}, args...))
+	s.mu.Unlock()
 	return replyOK
 }
 
@@ -2113,11 +2120,9 @@ func (s *Store) cmdLRem(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, args[0])
-	}
-	s.mu.Unlock()
-	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"LREM"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -2163,8 +2168,8 @@ func (s *Store) cmdLTrim(ctx execContext, args []string) Reply {
 		e.listVal = trimmed
 	}
 	s.touchKeyLocked(db, args[0])
-	s.mu.Unlock()
 	s.recordAOF(ctx, append([]string{"LTRIM"}, args...))
+	s.mu.Unlock()
 	return replyOK
 }
 
@@ -2195,11 +2200,9 @@ func (s *Store) cmdSAdd(ctx execContext, args []string) Reply {
 	}
 	if added > 0 {
 		s.touchKeyLocked(db, key)
-	}
-	s.mu.Unlock()
-	if added > 0 {
 		s.recordAOF(ctx, append([]string{"SADD"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(added)
 }
 
@@ -2232,11 +2235,9 @@ func (s *Store) cmdSRem(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, key)
-	}
-	s.mu.Unlock()
-	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"SREM"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -2382,11 +2383,9 @@ func (s *Store) cmdSPop(ctx execContext, args []string) Reply {
 	}
 	if len(popped) > 0 {
 		s.touchKeyLocked(db, args[0])
-	}
-	s.mu.Unlock()
-	if len(popped) > 0 {
 		s.recordAOF(ctx, append([]string{"SREM", args[0]}, popped...))
 	}
+	s.mu.Unlock()
 	if !multi {
 		return BulkString(popped[0])
 	}
@@ -2604,10 +2603,10 @@ func (s *Store) cmdSetOpStore(ctx execContext, args []string, op string) Reply {
 		db.data[dest] = &entry{kind: kindSet, setVal: result}
 	}
 	s.touchKeyLocked(db, dest)
-	s.mu.Unlock()
-
 	cmdName := "S" + strings.ToUpper(op) + "STORE"
 	s.recordAOF(ctx, append([]string{cmdName}, args...))
+	s.mu.Unlock()
+
 	return IntReply(int64(len(result)))
 }
 
@@ -2748,12 +2747,10 @@ parsePairs:
 	}
 	if len(aofArgs) > 0 {
 		s.touchKeyLocked(db, key)
+		s.recordAOF(ctx, append([]string{"ZADD", key}, aofArgs...))
 	}
 	s.mu.Unlock()
 
-	if len(aofArgs) > 0 {
-		s.recordAOF(ctx, append([]string{"ZADD", key}, aofArgs...))
-	}
 	if ch {
 		return IntReply(changed)
 	}
@@ -2788,11 +2785,9 @@ func (s *Store) cmdZRem(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, key)
-	}
-	s.mu.Unlock()
-	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"ZREM"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -2848,9 +2843,9 @@ func (s *Store) cmdZIncrBy(ctx execContext, args []string) Reply {
 	}
 	e.zsetVal.Add(next, member)
 	s.touchKeyLocked(db, key)
-	s.mu.Unlock()
 	res := formatFloat(next)
 	s.recordAOF(ctx, []string{"ZADD", key, res, member})
+	s.mu.Unlock()
 	return BulkString(res)
 }
 
@@ -3105,11 +3100,9 @@ func (s *Store) cmdZRemRangeByScore(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, args[0])
-	}
-	s.mu.Unlock()
-	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"ZREMRANGEBYSCORE"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -3146,11 +3139,9 @@ func (s *Store) cmdZRemRangeByRank(ctx execContext, args []string) Reply {
 	}
 	if removed > 0 {
 		s.touchKeyLocked(db, args[0])
-	}
-	s.mu.Unlock()
-	if removed > 0 {
 		s.recordAOF(ctx, append([]string{"ZREMRANGEBYRANK"}, args...))
 	}
+	s.mu.Unlock()
 	return IntReply(removed)
 }
 
@@ -3196,11 +3187,9 @@ func (s *Store) cmdZPop(ctx execContext, args []string, max bool) Reply {
 	}
 	if len(removedMembers) > 0 {
 		s.touchKeyLocked(db, args[0])
-	}
-	s.mu.Unlock()
-	if len(removedMembers) > 0 {
 		s.recordAOF(ctx, append([]string{"ZREM", args[0]}, removedMembers...))
 	}
+	s.mu.Unlock()
 	return formatZItems(items, true)
 }
 
@@ -3361,9 +3350,9 @@ func (s *Store) cmdZStore(ctx execContext, args []string, inter bool) Reply {
 	}
 	s.touchKeyLocked(db, dest)
 	n := int64(res.Len())
+	s.recordAOF(ctx, append([]string{strings.ToUpper(cmdName)}, args...))
 	s.mu.Unlock()
 
-	s.recordAOF(ctx, append([]string{strings.ToUpper(cmdName)}, args...))
 	return IntReply(n)
 }
 
