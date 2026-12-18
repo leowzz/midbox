@@ -230,7 +230,7 @@
 ## 10. OTLP Telemetry（`otlp`）— 对标 OpenTelemetry Collector（OTLP/HTTP v1）
 
 - **默认地址**：`127.0.0.1:4318`（OTLP/HTTP JSON & Protobuf，内置 `/v1/traces`、`/v1/metrics`、`/v1/logs`、`/health`）
-- **配置参数（`Options`）**：`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-100000`，默认 `5000`）、`max_metrics`（int `100-100000`，默认 `5000`）、`max_logs`（int `100-100000`，默认 `5000`）、`persist`（bool，默认 `true`）
+- **配置参数（`Options`）**：`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-100000`，默认 `5000`）、`max_metrics`（int `100-100000`，默认 `5000`）、`max_logs`（int `100-100000`，默认 `5000`）、`retention_hours`（int `0-8760`，默认 `168` 即 7 天，`0` 禁用按时间过期）、`persist`（bool，默认 `true`）
 - **控制台工作台（`observability`）**：Traces（过滤列表 + 父子 Trace Waterfall 瀑布图 + Span Attributes/Events 抽屉）、Metrics（高亮 `midbox.*` 序列 + 响应式 SVG Sparkline + 采样点表）、Logs（严重级/服务/Trace 过滤 + 点击 `trace_id` 跳转 Waterfall）与 Quick Start（自监控说明、`seed_demo` 及 `curl`/Go/Python/Node OTel SDK 示例）。
 
 ### 与官方 OpenTelemetry Collector 横向对比
@@ -239,7 +239,7 @@
 | :--- | :--- | :--- | :--- |
 | **OTLP/HTTP 摄入与编码** | `/v1/traces`、`/v1/metrics`、`/v1/logs`（JSON & Protobuf、gzip、CORS） | **✅ 已支持** | ✅ 完整支持 `POST /v1/traces`、`/v1/metrics`、`/v1/logs` 与 `GET /health`；同时支持 OTLP JSON（`application/json`）与零外部依赖手写 OTLP Protobuf v1 解码（`application/x-protobuf`）、`Content-Encoding: gzip` 解压及浏览器 CORS 预检；Metrics 支持 `Gauge`、`Sum` 与 `Histogram`（含 packed/unpacked 桶边界）<br>❌ 不支持 `Summary`、`ExponentialHistogram` 与 OTLP/gRPC（`:4317`） |
 | **MidBox 零开销自监控** | Collector 自监控指标、内部 Trace 与日志 | **✅ 已支持** | ✅ 通过 `core.TelemetryHub`（关闭时 `atomic.Bool` 零开销快路径）自动采集宿主进程指标（`midbox.process.*`）、各运行中间件指标（`midbox.service.*`）、控制台 `/api/*` HTTP Trace、Supervisor 生命周期 Span/Log 与 `slog` 日志镜像；显式排除 `/api/health` 与 `/services/otlp/inspect` 彻底避免自监控反馈死循环 |
-| **持久化与查询能力** | 后端存储（Jaeger/Tempo/Prometheus/Loki）、PromQL/TraceQL/LogQL、导出管线 | **🟡 部分支持** | ✅ 有界环形内存存储 + 原子 JSONL WAL 落盘与自动压缩（`traces.jsonl`/`metrics.jsonl`/`logs.jsonl`），支持按服务/Trace/时间/严重级/关键词过滤检索<br>❌ 不支持 PromQL/TraceQL/LogQL、尾部采样、告警规则与外部导出管线 |
+| **持久化与查询能力** | 后端存储（Jaeger/Tempo/Prometheus/Loki）、PromQL/TraceQL/LogQL、导出管线 | **🟡 部分支持** | ✅ O(1) 有界环形内存存储 + 异步无阻塞 Snapshot+Delta JSONL WAL 压缩（`traces.jsonl`/`metrics.jsonl`/`logs.jsonl`）+ 滚动时间保留（默认 7 天 `retention_hours: 168`），支持按服务/Trace/时间窗口（`15m`/`1h`/`6h`/`24h`/`7d`/`all`）/严重级/关键词过滤检索<br>❌ 不支持 PromQL/TraceQL/LogQL、尾部采样、告警规则与外部导出管线 |
 | **未支持报错行为** | 标准 HTTP / OTLP 状态码 | **✅ 对齐** | 非 `POST` 返回 `405`，畸形 JSON/Protobuf/gzip 返回 `400`，未知路径返回 `404`，超请求体上限返回 `413` |
 
 ---

@@ -49,6 +49,7 @@ interface OtlpSummary {
   services: string[];
   self_monitor: boolean;
   scrape_interval_sec: number;
+  retention_hours?: number;
   persist: boolean;
   storage_bytes: number;
 }
@@ -180,6 +181,23 @@ interface OtlpSeedResult {
 
 type OtlpTab = "traces" | "metrics" | "logs" | "quickstart";
 type SnippetLang = "curl" | "go" | "python" | "node";
+type TimeWindowKey = "15m" | "1h" | "6h" | "24h" | "7d" | "all";
+
+const TIME_WINDOW_OPTIONS: Array<{ id: TimeWindowKey; label: string }> = [
+  { id: "15m", label: "15m" },
+  { id: "1h", label: "1h" },
+  { id: "6h", label: "6h" },
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+  { id: "all", label: "All" },
+];
+
+function formatRetentionLabel(hours?: number): string {
+  if (hours === undefined || hours === null || Number.isNaN(hours)) return "7d";
+  if (hours <= 0) return "Unlimited";
+  if (hours % 24 === 0) return `${hours / 24}d`;
+  return `${hours}h`;
+}
 
 // --- Formatting Helpers ---
 
@@ -677,6 +695,7 @@ export default function OtlpWorkbench({
 
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [summary, setSummary] = useState<OtlpSummary | null>(null);
+  const [timeWindow, setTimeWindow] = useState<TimeWindowKey>("all");
 
   // Traces tab state
   const [traceService, setTraceService] = useState("");
@@ -734,6 +753,7 @@ export default function OtlpWorkbench({
         service: traceService,
         status: traceStatus === "all" ? "" : traceStatus,
         q: traceQuery,
+        window: timeWindow,
         limit: 150,
       });
       setTraces(res.traces || []);
@@ -741,7 +761,7 @@ export default function OtlpWorkbench({
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [inspect, onToast, running, traceService, traceStatus, traceQuery]);
+  }, [inspect, onToast, running, timeWindow, traceService, traceStatus, traceQuery]);
 
   const openTraceDetail = useCallback(
     async (traceId: string) => {
@@ -768,6 +788,7 @@ export default function OtlpWorkbench({
         const res = await inspect<OtlpMetricsResult>("metrics", {
           service: metricService,
           q,
+          window: timeWindow,
           limit: 500,
         });
         const list = res.series || [];
@@ -782,7 +803,7 @@ export default function OtlpWorkbench({
         onToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [inspect, metricFilter, metricService, onToast, running],
+    [inspect, metricFilter, metricService, onToast, running, timeWindow],
   );
 
   const loadMetricPoints = useCallback(
@@ -799,6 +820,7 @@ export default function OtlpWorkbench({
         const res = await inspect<OtlpMetricsResult>("metrics", {
           name,
           service: svc,
+          window: timeWindow,
           limit: 1000,
         });
         setSelectedMetricPoints(res.points || []);
@@ -807,7 +829,7 @@ export default function OtlpWorkbench({
         onToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [inspect, onToast, running],
+    [inspect, onToast, running, timeWindow],
   );
 
   const loadLogs = useCallback(async () => {
@@ -818,6 +840,7 @@ export default function OtlpWorkbench({
         severity: logSeverity === "ALL" ? "" : logSeverity,
         trace_id: logTraceId,
         q: logQuery,
+        window: timeWindow,
         limit: 250,
       });
       setLogs(res.logs || []);
@@ -825,7 +848,7 @@ export default function OtlpWorkbench({
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [inspect, logQuery, logService, logSeverity, logTraceId, onToast, running]);
+  }, [inspect, logQuery, logService, logSeverity, logTraceId, onToast, running, timeWindow]);
 
   const refreshActiveView = useCallback(async () => {
     if (!running) return;
@@ -1519,6 +1542,18 @@ sdk.start();`,
                     <option value="ok">OK only</option>
                     <option value="error">Errors only</option>
                   </select>
+                  <select
+                    aria-label="Filter traces by time window"
+                    value={timeWindow}
+                    onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
+                    className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
+                  >
+                    {TIME_WINDOW_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.id === "all" ? "All time" : opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               }
               columns={traceColumns}
@@ -1651,19 +1686,33 @@ sdk.start();`,
           onFilterSubmit={(override) => void loadMetricSeries(override)}
           countLabel={`${metricSeries.length} series`}
           toolbarExtra={
-            <select
-              aria-label="Filter metrics by service"
-              value={metricService}
-              onChange={(e) => setMetricService(e.target.value)}
-              className="field-input h-7 !py-0 !px-1.5 text-[11.5px] font-mono max-w-[100px]"
-            >
-              <option value="">All</option>
-              {discoveredServices.map((svc) => (
-                <option key={svc} value={svc}>
-                  {svc}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1 shrink-0">
+              <select
+                aria-label="Filter metrics by service"
+                value={metricService}
+                onChange={(e) => setMetricService(e.target.value)}
+                className="field-input h-7 !py-0 !px-1.5 text-[11.5px] font-mono max-w-[82px]"
+              >
+                <option value="">All</option>
+                {discoveredServices.map((svc) => (
+                  <option key={svc} value={svc}>
+                    {svc}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter metrics by time window"
+                value={timeWindow}
+                onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
+                className="field-input h-7 !py-0 !px-1.5 text-[11.5px] font-mono max-w-[66px]"
+              >
+                {TIME_WINDOW_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           }
           items={metricBrowserItems}
           selectedId={selectedMetricKey}
@@ -1859,6 +1908,18 @@ sdk.start();`,
                   <option value="ERROR">ERROR</option>
                   <option value="FATAL">FATAL</option>
                 </select>
+                <select
+                  aria-label="Filter logs by time window"
+                  value={timeWindow}
+                  onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
+                  className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
+                >
+                  {TIME_WINDOW_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.id === "all" ? "All time" : opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             }
             columns={logColumns}
@@ -1964,6 +2025,8 @@ sdk.start();`,
                   <Clock className="w-3.5 h-3.5" />
                   Scrape: {summary?.scrape_interval_sec ?? 5}s
                 </span>
+                <span>·</span>
+                <span>Retention: {formatRetentionLabel(summary?.retention_hours)}</span>
                 <span>·</span>
                 <span>WAL: {summary?.persist ? formatBytes(summary.storage_bytes) : "In-memory"}</span>
               </div>

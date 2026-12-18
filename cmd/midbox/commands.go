@@ -1842,12 +1842,12 @@ Query OpenTelemetry traces, metrics, and logs stored in MidBox's embedded OTLP r
 
 Subcommands:
   summary                                                   Telemetry counts and service summary (default)
-  traces [--service ...] [--status ok|error] [--q ...] [--limit N]
+  traces [--service ...] [--status ok|error] [--q ...] [--window ...] [--limit N]
                                                             List grouped traces
   trace <trace_id>                                          Show ordered span waterfall for one trace
-  metrics [--name ...] [--service ...] [--q ...] [--limit N]
+  metrics [--name ...] [--service ...] [--q ...] [--window ...] [--limit N]
                                                             List metric series or time-series points
-  logs [--service ...] [--severity ...] [--trace-id ...] [--q ...] [--limit N]
+  logs [--service ...] [--severity ...] [--trace-id ...] [--q ...] [--window ...] [--limit N]
                                                             Query structured log records
   clear [--signal all|traces|metrics|logs]                  Clear captured telemetry signals
 
@@ -1910,6 +1910,7 @@ func cmdOTLPTraces(args []string, streams ioStreams) error {
 	serviceFlag := fs.String("service", "", "Filter by service name")
 	statusFlag := fs.String("status", "", "Filter by status (ok | error)")
 	qFlag := fs.String("q", "", "Free-text search across span names, attributes, and errors")
+	windowFlag := fs.String("window", "", "Time window filter (e.g. 15m, 1h, 6h, 24h, 7d, all)")
 	limitFlag := fs.Int("limit", 50, "Maximum traces to return")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -1932,6 +1933,7 @@ func cmdOTLPTraces(args []string, streams ioStreams) error {
 		"service": *serviceFlag,
 		"status":  *statusFlag,
 		"q":       *qFlag,
+		"window":  *windowFlag,
 		"limit":   *limitFlag,
 	})
 	if err != nil {
@@ -2036,6 +2038,7 @@ func cmdOTLPMetrics(args []string, streams ioStreams) error {
 	nameFlag := fs.String("name", "", "Metric name to fetch time-series points (empty lists metric catalog)")
 	serviceFlag := fs.String("service", "", "Filter by service name")
 	qFlag := fs.String("q", "", "Search metric names")
+	windowFlag := fs.String("window", "", "Time window filter (e.g. 15m, 1h, 6h, 24h, 7d, all)")
 	limitFlag := fs.Int("limit", 100, "Maximum points/series to return")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -2058,6 +2061,7 @@ func cmdOTLPMetrics(args []string, streams ioStreams) error {
 		"name":    *nameFlag,
 		"service": *serviceFlag,
 		"q":       *qFlag,
+		"window":  *windowFlag,
 		"limit":   *limitFlag,
 	})
 	if err != nil {
@@ -2115,6 +2119,7 @@ func cmdOTLPLogs(args []string, streams ioStreams) error {
 	severityFlag := fs.String("severity", "", "Filter by severity (INFO, WARN, ERROR, ...)")
 	traceIDFlag := fs.String("trace-id", "", "Filter by trace_id")
 	qFlag := fs.String("q", "", "Search log body and attributes")
+	windowFlag := fs.String("window", "", "Time window filter (e.g. 15m, 1h, 6h, 24h, 7d, all)")
 	limitFlag := fs.Int("limit", 100, "Maximum log records to return")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -2138,6 +2143,7 @@ func cmdOTLPLogs(args []string, streams ioStreams) error {
 		"severity": *severityFlag,
 		"trace_id": *traceIDFlag,
 		"q":        *qFlag,
+		"window":   *windowFlag,
 		"limit":    *limitFlag,
 	})
 	if err != nil {

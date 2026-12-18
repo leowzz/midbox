@@ -77,6 +77,7 @@ type SummaryResult struct {
 	Services          []string `json:"services"`
 	SelfMonitor       bool     `json:"self_monitor"`
 	ScrapeIntervalSec int      `json:"scrape_interval_sec"`
+	RetentionHours    int      `json:"retention_hours"`
 	Persist           bool     `json:"persist"`
 	StorageBytes      int64    `json:"storage_bytes"`
 }
@@ -203,6 +204,8 @@ type SelfDashboardTotals struct {
 type SelfDashboardResult struct {
 	SelfMonitor       bool                           `json:"self_monitor"`
 	ScrapeIntervalSec int                            `json:"scrape_interval_sec"`
+	RetentionHours    int                            `json:"retention_hours"`
+	Window            string                         `json:"window"`
 	OtlpAddr          string                         `json:"otlp_addr"`
 	Process           map[string]SelfDashboardSeries `json:"process"`
 	Services          []SelfDashboardService         `json:"services"`

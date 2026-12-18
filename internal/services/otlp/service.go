@@ -30,6 +30,7 @@ type Service struct {
 	maxSpans          int
 	maxMetrics        int
 	maxLogs           int
+	retentionHours    int
 	persist           bool
 	running           atomic.Bool
 
@@ -103,6 +104,13 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Maximum log records retained in memory and compacted WAL (100-100000).",
 			},
 			{
+				Key:         "retention_hours",
+				Label:       "Retention (hours)",
+				Type:        "int",
+				Default:     DefaultRetentionHours,
+				Description: "Rolling retention period in hours (0-8760; default 168 = 7d, 0 disables time-based expiry).",
+			},
+			{
 				Key:         "persist",
 				Label:       "Persist JSONL WAL",
 				Type:        "bool",
@@ -126,9 +134,17 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.maxSpans = clampInt(optInt(opts.Options, "max_spans", 5000), 100, 100000)
 	s.maxMetrics = clampInt(optInt(opts.Options, "max_metrics", 5000), 100, 100000)
 	s.maxLogs = clampInt(optInt(opts.Options, "max_logs", 5000), 100, 100000)
+	s.retentionHours = clampInt(optInt(opts.Options, "retention_hours", DefaultRetentionHours), 0, 8760)
 	s.persist = optBool(opts.Options, "persist", true)
 
-	store, err := OpenStore(opts.DataDir, s.persist, s.maxSpans, s.maxMetrics, s.maxLogs)
+	store, err := OpenStoreWithRetention(
+		opts.DataDir,
+		s.persist,
+		s.maxSpans,
+		s.maxMetrics,
+		s.maxLogs,
+		time.Duration(s.retentionHours)*time.Hour,
+	)
 	if err != nil {
 		return fmt.Errorf("open otlp store: %w", err)
 	}
@@ -170,7 +186,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.stopCh = stopCh
 	s.running.Store(true)
 
-	s.wg.Add(2)
+	s.wg.Add(3)
 	go func() {
 		defer s.wg.Done()
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -178,6 +194,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		}
 	}()
 	go s.opsMeterLoop(stopCh)
+	go s.retentionSweeperLoop(stopCh, store)
 
 	return nil
 }
@@ -240,6 +257,23 @@ func (s *Service) opsMeterLoop(stopCh <-chan struct{}) {
 	}
 }
 
+func (s *Service) retentionSweeperLoop(stopCh <-chan struct{}, store *Store) {
+	defer s.wg.Done()
+	if store == nil || store.RetentionHours() <= 0 {
+		return
+	}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			store.ExpireNow()
+		}
+	}
+}
+
 func (s *Service) Metrics() core.ServiceMetrics {
 	store, release := s.acquireStore()
 	var spans, traces, metricsCount, logs int
@@ -254,6 +288,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	startedAt := s.startedAt
 	selfMon := s.selfMonitor
 	scrapeSec := s.scrapeIntervalSec
+	retentionHours := s.retentionHours
 	persist := s.persist
 	running := s.running.Load()
 	s.mu.Unlock()
@@ -282,6 +317,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 			"logs":                logs,
 			"self_monitor":        selfMon,
 			"scrape_interval_sec": scrapeSec,
+			"retention_hours":     retentionHours,
 			"persist":             persist,
 		},
 	}
@@ -403,14 +439,22 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		limit := optInt(params, "limit", 120)
 		recentLimit := optInt(params, "recent_limit", 15)
 		project := optString(params, "project", "")
-		return store.QuerySelfDashboard(selfMon, scrapeSec, otlpAddr, project, limit, recentLimit), nil
+		sinceNs, window, err := resolveTimeWindow(params)
+		if err != nil {
+			return nil, err
+		}
+		return store.QuerySelfDashboard(selfMon, scrapeSec, otlpAddr, project, window, limit, recentLimit, sinceNs), nil
 
 	case "traces":
 		service := optString(params, "service", "")
 		status := optString(params, "status", "")
 		q := optString(params, "q", "")
 		limit := optInt(params, "limit", 100)
-		return store.QueryTraces(service, status, q, limit), nil
+		sinceNs, _, err := resolveTimeWindow(params)
+		if err != nil {
+			return nil, err
+		}
+		return store.QueryTraces(service, status, q, limit, sinceNs), nil
 
 	case "trace":
 		traceID := optString(params, "trace_id", "")
@@ -428,7 +472,11 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		service := optString(params, "service", "")
 		q := optString(params, "q", "")
 		limit := optInt(params, "limit", 500)
-		return store.QueryMetrics(name, service, q, limit), nil
+		sinceNs, _, err := resolveTimeWindow(params)
+		if err != nil {
+			return nil, err
+		}
+		return store.QueryMetrics(name, service, q, limit, sinceNs), nil
 
 	case "logs":
 		service := optString(params, "service", "")
@@ -436,7 +484,11 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		traceID := optString(params, "trace_id", "")
 		q := optString(params, "q", "")
 		limit := optInt(params, "limit", 200)
-		return store.QueryLogs(service, severity, traceID, q, limit), nil
+		sinceNs, _, err := resolveTimeWindow(params)
+		if err != nil {
+			return nil, err
+		}
+		return store.QueryLogs(service, severity, traceID, q, limit, sinceNs), nil
 
 	case "clear":
 		signal := optString(params, "signal", "all")
@@ -668,6 +720,53 @@ func optInt(m map[string]any, key string, def int) int {
 		}
 	}
 	return def
+}
+
+func optInt64(m map[string]any, key string, def int64) int64 {
+	if m == nil {
+		return def
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return def
+	}
+	switch tv := v.(type) {
+	case int64:
+		return tv
+	case int:
+		return int64(tv)
+	case uint64:
+		return int64(tv)
+	case float64:
+		return int64(tv)
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(tv), 10, 64); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func resolveTimeWindow(params map[string]any) (int64, string, error) {
+	rawWindow := strings.ToLower(strings.TrimSpace(optString(params, "window", "")))
+	if sinceNs := optInt64(params, "since_ns", 0); sinceNs > 0 {
+		win := rawWindow
+		if win == "" {
+			win = "custom"
+		}
+		return sinceNs, win, nil
+	}
+	if rawWindow == "" || rawWindow == "all" {
+		return 0, "all", nil
+	}
+	dur, err := parseTimeWindow(rawWindow)
+	if err != nil {
+		return 0, "", err
+	}
+	if dur <= 0 {
+		return 0, "all", nil
+	}
+	return time.Now().Add(-dur).UnixNano(), rawWindow, nil
 }
 
 func clampInt(v, minV, maxV int) int {

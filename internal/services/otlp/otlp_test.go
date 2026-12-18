@@ -380,7 +380,8 @@ func TestHTTPGzipPersistenceAndCompaction(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 
 	// Send gzip-compressed JSON trace
-	tracePayload := `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"gzip-svc"}}]},"scopeSpans":[{"spans":[{"traceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spanId":"1111111111111111","name":"gzip-op","startTimeUnixNano":"1700000000000000000","endTimeUnixNano":"1700000000050000000"}]}]}]}`
+	nowNs := uint64(time.Now().UnixNano())
+	tracePayload := fmt.Sprintf(`{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"gzip-svc"}}]},"scopeSpans":[{"spans":[{"traceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spanId":"1111111111111111","name":"gzip-op","startTimeUnixNano":"%d","endTimeUnixNano":"%d"}]}]}]}`, nowNs, nowNs+50_000_000)
 	var gzBuf bytes.Buffer
 	gw := gzip.NewWriter(&gzBuf)
 	_, _ = gw.Write([]byte(tracePayload))
@@ -400,7 +401,7 @@ func TestHTTPGzipPersistenceAndCompaction(t *testing.T) {
 	}
 
 	// Send protobuf trace
-	pbPayload := buildSampleTracesProtobuf("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "2222222222222222", "", "proto-svc", "proto-op", 1700000000000000000, 1700000000030000000)
+	pbPayload := buildSampleTracesProtobuf("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "2222222222222222", "", "proto-svc", "proto-op", nowNs, nowNs+30_000_000)
 	pbResp, err := client.Post(base+"/v1/traces", "application/x-protobuf", bytes.NewReader(pbPayload))
 	if err != nil {
 		t.Fatalf("post protobuf trace: %v", err)
@@ -532,7 +533,8 @@ func BenchmarkOTLPIngestJSON(b *testing.B) {
 	}
 	defer st.Close()
 	h := newHTTPHandler(st, false, nil, nil)
-	payload := []byte(`{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"bench-json"}}]},"scopeSpans":[{"spans":[{"traceId":"0102030405060708090a0b0c0d0e0f10","spanId":"1112131415161718","name":"GET /bench","kind":2,"startTimeUnixNano":"1700000000000000000","endTimeUnixNano":"1700000000010000000","status":{"code":1}}]}]}]}`)
+	nowNs := time.Now().UnixNano()
+	payload := []byte(fmt.Sprintf(`{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"bench-json"}}]},"scopeSpans":[{"spans":[{"traceId":"0102030405060708090a0b0c0d0e0f10","spanId":"1112131415161718","name":"GET /bench","kind":2,"startTimeUnixNano":"%d","endTimeUnixNano":"%d","status":{"code":1}}]}]}]}`, nowNs, nowNs+10_000_000))
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -554,7 +556,8 @@ func BenchmarkOTLPIngestProtobuf(b *testing.B) {
 	}
 	defer st.Close()
 	h := newHTTPHandler(st, false, nil, nil)
-	payload := buildSampleTracesProtobuf("0102030405060708090a0b0c0d0e0f10", "1112131415161718", "", "bench-pb", "GET /bench", 1700000000000000000, 1700000000010000000)
+	nowNs := uint64(time.Now().UnixNano())
+	payload := buildSampleTracesProtobuf("0102030405060708090a0b0c0d0e0f10", "1112131415161718", "", "bench-pb", "GET /bench", nowNs, nowNs+10_000_000)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -592,10 +595,10 @@ func TestInspectorJSONSerialization(t *testing.T) {
 	}
 	for _, val := range []any{
 		st.Summary(true, 5),
-		st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", 120, 15),
-		st.QueryTraces("", "", "", 10),
-		st.QueryMetrics("", "", "", 10),
-		st.QueryLogs("", "", "", "", 10),
+		st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", "all", 120, 15, 0),
+		st.QueryTraces("", "", "", 10, 0),
+		st.QueryMetrics("", "", "", 10, 0),
+		st.QueryLogs("", "", "", "", 10, 0),
 	} {
 		if _, err := json.Marshal(val); err != nil {
 			t.Fatalf("marshal %T failed: %v", val, err)
@@ -633,11 +636,11 @@ func TestStartupCompactionAndCleanClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore with oversized WAL: %v", err)
 	}
-	if st.tracesFile == nil {
-		t.Fatalf("expected tracesFile to be open after startup compaction")
+	if st.tracesWAL.file == nil {
+		t.Fatalf("expected tracesWAL.file to be open after startup compaction")
 	}
-	if st.tracesLines != maxSpans {
-		t.Fatalf("expected startup compaction to trim tracesLines to %d, got %d", maxSpans, st.tracesLines)
+	if st.tracesWAL.lines != maxSpans {
+		t.Fatalf("expected startup compaction to trim tracesWAL.lines to %d, got %d", maxSpans, st.tracesWAL.lines)
 	}
 
 	// Verify compacted WAL file on disk has exactly maxSpans lines.
@@ -828,7 +831,590 @@ func TestSelfDashboardInspectorAction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal(SelfDashboardResult): %v", err)
 	}
-	if !strings.Contains(string(blob), `"otlp_addr"`) || !strings.Contains(string(blob), `"recent_traces"`) {
+	if !strings.Contains(string(blob), `"otlp_addr"`) || !strings.Contains(string(blob), `"recent_traces"`) || !strings.Contains(string(blob), `"retention_hours"`) {
 		t.Fatalf("unexpected JSON output: %s", string(blob))
+	}
+}
+
+func TestRingBufO1WrapAndPopFront(t *testing.T) {
+	r := newRingBuf[*int](4)
+	vals := make([]*int, 10)
+	for i := range vals {
+		v := i + 1
+		vals[i] = &v
+	}
+
+	// Fill to capacity without evictions.
+	for i := 0; i < 4; i++ {
+		if evicted, ok := r.Push(vals[i]); ok || evicted != nil {
+			t.Fatalf("unexpected eviction at i=%d: %v %v", i, evicted, ok)
+		}
+	}
+	if r.Len() != 4 || *r.At(0) != 1 || *r.At(3) != 4 {
+		t.Fatalf("unexpected ring state after fill: len=%d at0=%d at3=%d", r.Len(), *r.At(0), *r.At(3))
+	}
+
+	// Wrap around with O(1) overwrites.
+	for i := 4; i < 10; i++ {
+		evicted, ok := r.Push(vals[i])
+		if !ok || evicted != vals[i-4] {
+			t.Fatalf("push %d: expected eviction %d, got %v (ok=%v)", i, *vals[i-4], evicted, ok)
+		}
+	}
+	snap := r.Snapshot()
+	if len(snap) != 4 || *snap[0] != 7 || *snap[1] != 8 || *snap[2] != 9 || *snap[3] != 10 {
+		t.Fatalf("unexpected wrapped snapshot: %+v", snap)
+	}
+
+	// PopFront in FIFO order and verify vacated backing slots are zeroed for GC.
+	v, ok := r.PopFront()
+	if !ok || *v != 7 || r.Len() != 3 {
+		t.Fatalf("PopFront 1 failed: v=%v ok=%v len=%d", v, ok, r.Len())
+	}
+	// Previous head slot must be nil.
+	prevSlot := (r.head + len(r.buf) - 1) % len(r.buf)
+	if r.buf[prevSlot] != nil {
+		t.Fatalf("expected vacated ring slot to be zeroed for GC")
+	}
+
+	// Compact out middle element (9) while wrapped.
+	removed := r.Compact(func(p *int) bool { return *p != 9 }, nil)
+	if removed != 1 || r.Len() != 2 || *r.At(0) != 8 || *r.At(1) != 10 {
+		t.Fatalf("unexpected state after Compact: removed=%d len=%d", removed, r.Len())
+	}
+
+	// Verify Clear empties ring cleanly.
+	r.Clear()
+	if r.Len() != 0 {
+		t.Fatalf("expected len=0 after Clear, got %d", r.Len())
+	}
+	if _, ok := r.PopFront(); ok {
+		t.Fatalf("expected PopFront false on empty ring")
+	}
+
+	// Verify ptrQueue FIFO fast-path, out-of-order fallback, and compaction.
+	var q ptrQueue[int]
+	for i := 0; i < 200; i++ {
+		q.Push(i)
+	}
+	// Remove an out-of-order item first.
+	if !q.Remove(5) || q.Len() != 199 {
+		t.Fatalf("out-of-order Remove(5) failed: len=%d", q.Len())
+	}
+	// Pop 150 items from front to exercise head-compaction threshold (head >= 64 && head*2 >= len(buf)).
+	for i := 0; i < 150; i++ {
+		if i == 5 {
+			continue
+		}
+		if !q.Remove(i) {
+			t.Fatalf("FIFO Remove(%d) failed", i)
+		}
+	}
+	if q.Len() != 50 {
+		t.Fatalf("expected 50 remaining items in ptrQueue, got %d", q.Len())
+	}
+	if q.head >= 64 && q.head*2 >= len(q.buf) {
+		t.Fatalf("expected ptrQueue to compact backing slice, head=%d len=%d", q.head, len(q.buf))
+	}
+	items := q.Items()
+	if len(items) != 50 || items[0] != 150 || items[49] != 199 {
+		t.Fatalf("unexpected ptrQueue remaining items: len=%d first=%d last=%d", len(items), items[0], items[len(items)-1])
+	}
+}
+
+func TestRetentionTTLExpiryStartupAndLive(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	oldTs := now.Add(-8 * 24 * time.Hour).UnixNano() // 8 days ago (> 7d default)
+	midTs := now.Add(-2 * time.Hour).UnixNano()      // 2 hours ago
+	newTs := now.Add(-5 * time.Minute).UnixNano()    // 5 minutes ago
+
+	// 1. Seed WAL directly with 60 expired (>7d) records + 5 fresh records across all 3 signals.
+	stInit, err := OpenStoreWithRetention(dir, true, 500, 500, 500, 0) // retention disabled while seeding
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	var seedSpans []SpanRecord
+	var seedMetrics []MetricRecord
+	var seedLogs []LogRecord
+	for i := 0; i < 60; i++ {
+		seedSpans = append(seedSpans, SpanRecord{
+			TraceID: fmt.Sprintf("%032x", i+1), SpanID: fmt.Sprintf("%016x", i+1),
+			Name: "old-span", Service: "legacy-svc", StartTimeUnixNano: oldTs + int64(i), EndTimeUnixNano: oldTs + int64(i) + 1000, StatusCode: "ERROR",
+		})
+		seedMetrics = append(seedMetrics, MetricRecord{
+			Name: "old.metric", Type: "gauge", Service: "legacy-svc", TimeUnixNano: oldTs + int64(i), Value: float64(i),
+		})
+		seedLogs = append(seedLogs, LogRecord{
+			TimeUnixNano: oldTs + int64(i), SeverityNumber: 9, SeverityText: "INFO", Body: "old log " + strings.Repeat("x", 120), Service: "legacy-svc",
+		})
+	}
+	for i := 0; i < 5; i++ {
+		seedSpans = append(seedSpans, SpanRecord{
+			TraceID: fmt.Sprintf("%032x", 1000+i), SpanID: fmt.Sprintf("%016x", 1000+i),
+			Name: "fresh-span", Service: "live-svc", StartTimeUnixNano: midTs + int64(i), EndTimeUnixNano: midTs + int64(i) + 1000, StatusCode: "OK",
+		})
+		seedMetrics = append(seedMetrics, MetricRecord{
+			Name: "fresh.metric", Type: "gauge", Service: "live-svc", TimeUnixNano: midTs + int64(i), Value: float64(i),
+		})
+		seedLogs = append(seedLogs, LogRecord{
+			TimeUnixNano: midTs + int64(i), SeverityNumber: 9, SeverityText: "INFO", Body: "fresh log", Service: "live-svc",
+		})
+	}
+	stInit.AppendSpans(seedSpans)
+	stInit.AppendMetrics(seedMetrics)
+	stInit.AppendLogs(seedLogs)
+	bytesBeforeStartup := stInit.StorageBytes()
+	if err := stInit.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	// 2. Reopen with default 7d retention: >7d records must be evicted on load and WAL compacted on disk.
+	st, err := OpenStore(dir, true, 500, 500, 500)
+	if err != nil {
+		t.Fatalf("reopen with 7d retention: %v", err)
+	}
+	defer st.Close()
+
+	sp, tr, me, lg := st.Counts()
+	if sp != 5 || tr != 5 || me != 5 || lg != 5 {
+		t.Fatalf("expected 5 fresh records per signal after startup expiry, got spans=%d traces=%d metrics=%d logs=%d", sp, tr, me, lg)
+	}
+	if sum := st.Summary(false, 5); sum.ErrorSpans != 0 || sum.RetentionHours != DefaultRetentionHours {
+		t.Fatalf("unexpected summary after startup expiry: %+v", sum)
+	}
+	bytesAfterStartup := st.StorageBytes()
+	if bytesAfterStartup >= bytesBeforeStartup/2 {
+		t.Fatalf("expected WAL disk bytes to shrink markedly after startup expiry: before=%d after=%d", bytesBeforeStartup, bytesAfterStartup)
+	}
+
+	// 3. Append a fresh record + an out-of-order older record (2h ago) + a zero-timestamp record,
+	// then call ExpireBefore(1h ago) and verify out-of-order expiry and live WAL reclamation.
+	st.AppendSpans([]SpanRecord{
+		{TraceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SpanID: "1111111111111111", Name: "newest", Service: "live-svc", StartTimeUnixNano: newTs, EndTimeUnixNano: newTs + 1000, StatusCode: "OK"},
+		{TraceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", SpanID: "2222222222222222", Name: "ooo-old", Service: "live-svc", StartTimeUnixNano: midTs, EndTimeUnixNano: midTs + 1000, StatusCode: "ERROR"},
+		{TraceID: "cccccccccccccccccccccccccccccccc", SpanID: "3333333333333333", Name: "zero-ts", Service: "live-svc", StatusCode: "OK"},
+	})
+	st.AppendMetrics([]MetricRecord{
+		{Name: "fresh.metric", Type: "gauge", Service: "live-svc", TimeUnixNano: newTs, Value: 99},
+		{Name: "fresh.metric", Type: "gauge", Service: "live-svc", TimeUnixNano: midTs, Value: 1},
+		{Name: "zero.metric", Type: "gauge", Service: "live-svc", Value: 7},
+	})
+	st.AppendLogs([]LogRecord{
+		{TimeUnixNano: newTs, SeverityNumber: 9, SeverityText: "INFO", Body: "newest log", Service: "live-svc"},
+		{TimeUnixNano: midTs, SeverityNumber: 9, SeverityText: "INFO", Body: "ooo old log", Service: "live-svc"},
+		{SeverityNumber: 9, SeverityText: "INFO", Body: "zero ts log", Service: "live-svc"},
+	})
+
+	cutoff1h := now.Add(-1 * time.Hour).UnixNano()
+	expSp, expMe, expLg := st.ExpireBefore(cutoff1h)
+	if expSp != 6 || expMe != 6 || expLg != 6 {
+		t.Fatalf("expected 6 expired per signal (5 initial + 1 out-of-order), got spans=%d metrics=%d logs=%d", expSp, expMe, expLg)
+	}
+	st.WaitCompaction()
+
+	sp, tr, me, lg = st.Counts()
+	if sp != 2 || tr != 2 || me != 2 || lg != 2 {
+		t.Fatalf("expected 2 remaining records per signal (newest + zero-ts stamped), got spans=%d traces=%d metrics=%d logs=%d", sp, tr, me, lg)
+	}
+	// Verify WAL on disk was actually compacted down to 2 lines per file.
+	for _, fn := range []string{tracesFileName, metricsFileName, logsFileName} {
+		raw, err := os.ReadFile(filepath.Join(dir, fn))
+		if err != nil {
+			t.Fatalf("read %s: %v", fn, err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected %s to have 2 compacted lines on disk, got %d", fn, len(lines))
+		}
+	}
+}
+
+func TestConcurrentAppendDuringAsyncCompaction(t *testing.T) {
+	dir := t.TempDir()
+	const capSize = 100
+	st, err := OpenStoreWithRetention(dir, true, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+
+	const writers = 6
+	const perWriter = 120 // total 720 records per signal -> triggers multiple async compactions (> 200 lines)
+	now := time.Now().UnixNano()
+
+	var wg sync.WaitGroup
+	stopReaders := make(chan struct{})
+
+	// Concurrent readers exercising QueryTraces/Metrics/Logs/SelfDashboard under -race.
+	for r := 0; r < 2; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+					_ = st.QueryTraces("", "", "", 20, 0)
+					_ = st.QueryMetrics("", "", "", 20, 0)
+					_ = st.QueryLogs("", "", "", "", 20, 0)
+					_ = st.Summary(true, 5)
+				}
+			}
+		}()
+	}
+
+	// Concurrent writers pushing spans, metrics, and logs simultaneously.
+	var writerWG sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		writerWG.Add(1)
+		go func(wid int) {
+			defer writerWG.Done()
+			for i := 0; i < perWriter; i++ {
+				seq := wid*10000 + i
+				ts := now + int64(seq)
+				st.AppendSpans([]SpanRecord{{
+					TraceID:           fmt.Sprintf("%032x", seq+1),
+					SpanID:            fmt.Sprintf("%016x", seq+1),
+					Name:              fmt.Sprintf("op-%d", seq),
+					Service:           "race-svc",
+					StartTimeUnixNano: ts,
+					EndTimeUnixNano:   ts + 1000,
+					StatusCode:        "OK",
+				}})
+				st.AppendMetrics([]MetricRecord{{
+					Name:         "race.metric",
+					Type:         "gauge",
+					Service:      "race-svc",
+					TimeUnixNano: ts,
+					Value:        float64(seq),
+				}})
+				st.AppendLogs([]LogRecord{{
+					TimeUnixNano:   ts,
+					SeverityNumber: 9,
+					SeverityText:   "INFO",
+					Body:           fmt.Sprintf("log-%d", seq),
+					Service:        "race-svc",
+				}})
+			}
+		}(w)
+	}
+
+	writerWG.Wait()
+	close(stopReaders)
+	wg.Wait()
+
+	// Append a sentinel batch after concurrent burst, wait for any in-flight compaction, and close cleanly.
+	sentinelTs := now + 999_999_999
+	st.AppendSpans([]SpanRecord{{
+		TraceID: "deadbeefdeadbeefdeadbeefdeadbeef", SpanID: "1234567890abcdef",
+		Name: "sentinel-span", Service: "race-svc", StartTimeUnixNano: sentinelTs, EndTimeUnixNano: sentinelTs + 5000, StatusCode: "OK",
+	}})
+	st.AppendMetrics([]MetricRecord{{
+		Name: "sentinel.metric", Type: "gauge", Service: "race-svc", TimeUnixNano: sentinelTs, Value: 777,
+	}})
+	st.AppendLogs([]LogRecord{{
+		TimeUnixNano: sentinelTs, SeverityNumber: 17, SeverityText: "ERROR", Body: "sentinel-log", Service: "race-svc",
+	}})
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Verify zero leaked .tmp files in dataDir.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leaked temp compaction file: %s", e.Name())
+		}
+	}
+
+	// Reopen and verify all recent records including sentinels survived with zero loss.
+	st2, err := OpenStoreWithRetention(dir, true, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer st2.Close()
+
+	sp, _, me, lg := st2.Counts()
+	if sp != capSize || me != capSize || lg != capSize {
+		t.Fatalf("expected full rings (%d) after reload, got spans=%d metrics=%d logs=%d", capSize, sp, me, lg)
+	}
+	if _, ok := st2.GetTrace("deadbeefdeadbeefdeadbeefdeadbeef"); !ok {
+		t.Fatalf("sentinel span lost during async compaction")
+	}
+	mRes := st2.QueryMetrics("sentinel.metric", "", "", 10, 0)
+	if len(mRes.Points) != 1 || mRes.Points[0].Value != 777 {
+		t.Fatalf("sentinel metric lost during async compaction: %+v", mRes)
+	}
+	lRes := st2.QueryLogs("", "ERROR", "", "sentinel-log", 10, 0)
+	if len(lRes.Logs) != 1 || lRes.Logs[0].Body != "sentinel-log" {
+		t.Fatalf("sentinel log lost during async compaction: %+v", lRes)
+	}
+}
+
+func TestTimeWindowFiltering(t *testing.T) {
+	// Validate parseTimeWindow helper first.
+	for _, tc := range []struct {
+		raw     string
+		want    time.Duration
+		wantErr bool
+	}{
+		{"", 0, false},
+		{"all", 0, false},
+		{"ALL", 0, false},
+		{"15m", 15 * time.Minute, false},
+		{"30m", 30 * time.Minute, false},
+		{"1h", time.Hour, false},
+		{"6h", 6 * time.Hour, false},
+		{"24h", 24 * time.Hour, false},
+		{"48h", 48 * time.Hour, false},
+		{"3d", 72 * time.Hour, false},
+		{"7d", 168 * time.Hour, false},
+		{"-5m", 0, true},
+		{"bogus", 0, true},
+		{"d", 0, true},
+	} {
+		got, err := parseTimeWindow(tc.raw)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("parseTimeWindow(%q): err=%v wantErr=%v", tc.raw, err, tc.wantErr)
+		}
+		if !tc.wantErr && got != tc.want {
+			t.Fatalf("parseTimeWindow(%q): got=%v want=%v", tc.raw, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	port := freePort(t)
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), core.StartOptions{
+		Project: "default",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: dir,
+		Options: map[string]any{
+			"self_monitor":        true,
+			"scrape_interval_sec": 5,
+			"retention_hours":     168,
+			"persist":             false,
+		},
+	}); err != nil {
+		t.Fatalf("start otlp: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	now := time.Now()
+	t5m := now.Add(-5 * time.Minute).UnixNano()
+	t30m := now.Add(-30 * time.Minute).UnixNano()
+	t2d := now.Add(-48 * time.Hour).UnixNano()
+
+	// Seed 3 age buckets (5m, 30m, 2d) for midbox traces, metrics (process + services), and logs.
+	svc.IngestInternalSpans([]core.TelemetrySpan{
+		{TraceID: "00000000000000000000000000000011", SpanID: "0000000000000011", Name: "span-2d", Service: "midbox", StartTimeUnixNano: t2d, EndTimeUnixNano: t2d + 1e6, StatusCode: "OK"},
+		{TraceID: "00000000000000000000000000000022", SpanID: "0000000000000022", Name: "span-30m", Service: "midbox", StartTimeUnixNano: t30m, EndTimeUnixNano: t30m + 1e6, StatusCode: "OK"},
+		{TraceID: "00000000000000000000000000000033", SpanID: "0000000000000033", Name: "span-5m", Service: "midbox", StartTimeUnixNano: t5m, EndTimeUnixNano: t5m + 1e6, StatusCode: "OK"},
+	})
+	svc.IngestInternalMetrics([]core.TelemetryMetric{
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: t2d, Value: 10},
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: t30m, Value: 20},
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: t5m, Value: 30},
+		// redis only has a 2d-old point (to verify empty series safety on 15m window!)
+		{Name: "midbox.service.ops_per_sec", Unit: "ops/s", Type: "gauge", Service: "midbox", TimeUnixNano: t2d, Value: 50, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		// kafka has a 5m-old point
+		{Name: "midbox.service.ops_per_sec", Unit: "ops/s", Type: "gauge", Service: "midbox", TimeUnixNano: t5m, Value: 12, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+	})
+	svc.IngestInternalLogs([]core.TelemetryLog{
+		{TimeUnixNano: t2d, SeverityNumber: 9, SeverityText: "INFO", Body: "log-2d", Service: "midbox"},
+		{TimeUnixNano: t30m, SeverityNumber: 9, SeverityText: "INFO", Body: "log-30m", Service: "midbox"},
+		{TimeUnixNano: t5m, SeverityNumber: 9, SeverityText: "INFO", Body: "log-5m", Service: "midbox"},
+	})
+
+	// Traces window assertions: 15m -> 1, 1h -> 2, 7d -> 3, all -> 3
+	for _, tc := range []struct {
+		win  string
+		want int
+	}{
+		{"15m", 1},
+		{"1h", 2},
+		{"7d", 3},
+		{"all", 3},
+	} {
+		rawTr, err := svc.Inspect(context.Background(), "traces", map[string]any{"window": tc.win})
+		if err != nil {
+			t.Fatalf("traces window=%s: %v", tc.win, err)
+		}
+		if got := len(rawTr.(TracesResult).Traces); got != tc.want {
+			t.Fatalf("traces window=%s: got %d want %d", tc.win, got, tc.want)
+		}
+
+		rawMet, err := svc.Inspect(context.Background(), "metrics", map[string]any{"name": "midbox.process.memory_mb", "window": tc.win})
+		if err != nil {
+			t.Fatalf("metrics series window=%s: %v", tc.win, err)
+		}
+		if got := len(rawMet.(MetricsResult).Points); got != tc.want {
+			t.Fatalf("metrics series window=%s: got %d want %d", tc.win, got, tc.want)
+		}
+
+		rawCat, err := svc.Inspect(context.Background(), "metrics", map[string]any{"window": tc.win})
+		if err != nil {
+			t.Fatalf("metrics catalog window=%s: %v", tc.win, err)
+		}
+		for _, s := range rawCat.(MetricsResult).Series {
+			if s.Name == "midbox.process.memory_mb" && s.PointCount != tc.want {
+				t.Fatalf("metrics catalog window=%s: memory_mb PointCount=%d want %d", tc.win, s.PointCount, tc.want)
+			}
+		}
+
+		rawLg, err := svc.Inspect(context.Background(), "logs", map[string]any{"window": tc.win})
+		if err != nil {
+			t.Fatalf("logs window=%s: %v", tc.win, err)
+		}
+		if got := len(rawLg.(LogsResult).Logs); got != tc.want {
+			t.Fatalf("logs window=%s: got %d want %d", tc.win, got, tc.want)
+		}
+
+		rawDash, err := svc.Inspect(context.Background(), "self_dashboard", map[string]any{"window": tc.win})
+		if err != nil {
+			t.Fatalf("self_dashboard window=%s: %v", tc.win, err)
+		}
+		dash := rawDash.(SelfDashboardResult)
+		if dash.Window != tc.win || dash.RetentionHours != 168 {
+			t.Fatalf("self_dashboard window=%s metadata mismatch: window=%q retention=%d", tc.win, dash.Window, dash.RetentionHours)
+		}
+		if got := len(dash.Process["midbox.process.memory_mb"].Points); got != tc.want {
+			t.Fatalf("self_dashboard process window=%s: got %d want %d", tc.win, got, tc.want)
+		}
+		if got := len(dash.RecentTraces); got != tc.want {
+			t.Fatalf("self_dashboard traces window=%s: got %d want %d", tc.win, got, tc.want)
+		}
+		if got := len(dash.RecentLogs); got != tc.want {
+			t.Fatalf("self_dashboard logs window=%s: got %d want %d", tc.win, got, tc.want)
+		}
+		if tc.win == "15m" {
+			// redis points are outside 15m; must return clean empty slice without crashing.
+			foundRedis := false
+			for _, se := range dash.Services {
+				if se.Service == "redis" {
+					foundRedis = true
+					if se.Series["ops_per_sec"] == nil || len(se.Series["ops_per_sec"]) != 0 {
+						t.Fatalf("expected non-nil empty series for redis on 15m window, got %+v", se.Series["ops_per_sec"])
+					}
+				}
+			}
+			if !foundRedis {
+				t.Fatalf("expected redis entry with empty series on 15m window")
+			}
+		}
+	}
+
+	// Verify explicit since_ns overrides window.
+	rawSince, err := svc.Inspect(context.Background(), "logs", map[string]any{"since_ns": now.Add(-10 * time.Minute).UnixNano()})
+	if err != nil || len(rawSince.(LogsResult).Logs) != 1 {
+		t.Fatalf("expected 1 log with since_ns=10m ago, err=%v res=%+v", err, rawSince)
+	}
+
+	// Verify invalid window returns an error.
+	if _, err := svc.Inspect(context.Background(), "traces", map[string]any{"window": "not-a-window"}); err == nil {
+		t.Fatalf("expected error on invalid window")
+	}
+}
+
+func BenchmarkStoreAppendMetricsAtCap50k(b *testing.B) {
+	const capSize = 50_000
+	st, err := OpenStoreWithRetention(b.TempDir(), false, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+
+	baseTs := time.Now().UnixNano()
+	// Pre-fill ring to full 50,000 capacity so every benchmark op performs steady-state eviction.
+	batch := make([]MetricRecord, 1000)
+	for filled := 0; filled < capSize; filled += len(batch) {
+		for j := range batch {
+			idx := filled + j
+			batch[j] = MetricRecord{
+				Name:         fmt.Sprintf("midbox.metric.%d", idx%32),
+				Type:         "gauge",
+				Service:      "midbox",
+				TimeUnixNano: baseTs + int64(idx),
+				Value:        float64(idx),
+			}
+		}
+		st.AppendMetrics(batch)
+	}
+
+	metricNames := make([]string, 32)
+	for i := range metricNames {
+		metricNames[i] = fmt.Sprintf("midbox.metric.%d", i)
+	}
+	rec := []MetricRecord{{
+		Name:         metricNames[0],
+		Type:         "gauge",
+		Service:      "midbox",
+		TimeUnixNano: baseTs + capSize + 1,
+		Value:        42.5,
+	}}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec[0].Name = metricNames[i%len(metricNames)]
+		rec[0].TimeUnixNano = baseTs + int64(capSize+i+1)
+		st.AppendMetrics(rec)
+	}
+}
+
+func BenchmarkStoreAppendSpansAtCap50k(b *testing.B) {
+	const capSize = 50_000
+	st, err := OpenStoreWithRetention(b.TempDir(), false, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+
+	baseTs := time.Now().UnixNano()
+	// Pre-fill ring to full 50,000 capacity so every benchmark op performs steady-state eviction.
+	batch := make([]SpanRecord, 1000)
+	for filled := 0; filled < capSize; filled += len(batch) {
+		for j := range batch {
+			idx := filled + j
+			batch[j] = SpanRecord{
+				TraceID:           fmt.Sprintf("%032x", idx%1000+1),
+				SpanID:            fmt.Sprintf("%016x", idx+1),
+				Name:              "GET /bench",
+				Service:           "midbox",
+				StartTimeUnixNano: baseTs + int64(idx),
+				EndTimeUnixNano:   baseTs + int64(idx) + 1000,
+				StatusCode:        "OK",
+			}
+		}
+		st.AppendSpans(batch)
+	}
+
+	traceIDs := make([]string, 1000)
+	for i := range traceIDs {
+		traceIDs[i] = fmt.Sprintf("%032x", i+1)
+	}
+	rec := []SpanRecord{{
+		TraceID:           traceIDs[0],
+		SpanID:            "0000000000000001",
+		Name:              "GET /bench",
+		Service:           "midbox",
+		StartTimeUnixNano: baseTs + capSize + 1,
+		EndTimeUnixNano:   baseTs + capSize + 1001,
+		StatusCode:        "OK",
+	}}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec[0].TraceID = traceIDs[i%len(traceIDs)]
+		rec[0].StartTimeUnixNano = baseTs + int64(capSize+i+1)
+		rec[0].EndTimeUnixNano = rec[0].StartTimeUnixNano + 1000
+		st.AppendSpans(rec)
 	}
 }

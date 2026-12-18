@@ -297,12 +297,12 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 		}
 	case "otlp":
 		return []inspectActionDesc{
-			{Action: "summary", Summary: "Telemetry counts, services, and self-monitor status"},
-			{Action: "self_dashboard", Params: []string{"limit", "recent_limit", "project"}, Summary: "Aggregated MidBox self-monitoring metrics, service telemetry, traces, and logs"},
-			{Action: "traces", Params: []string{"service", "status", "q", "limit"}, Summary: "Query grouped traces"},
+			{Action: "summary", Summary: "Telemetry counts, services, retention, and self-monitor status"},
+			{Action: "self_dashboard", Params: []string{"limit", "recent_limit", "project", "window", "since_ns"}, Summary: "Aggregated MidBox self-monitoring metrics, service telemetry, traces, and logs"},
+			{Action: "traces", Params: []string{"service", "status", "q", "window", "since_ns", "limit"}, Summary: "Query grouped traces"},
 			{Action: "trace", Params: []string{"trace_id"}, Summary: "Get ordered waterfall spans for a trace"},
-			{Action: "metrics", Params: []string{"name", "service", "q", "limit"}, Summary: "List metric series or query points"},
-			{Action: "logs", Params: []string{"service", "severity", "trace_id", "q", "limit"}, Summary: "Query structured logs"},
+			{Action: "metrics", Params: []string{"name", "service", "q", "window", "since_ns", "limit"}, Summary: "List metric series or query points"},
+			{Action: "logs", Params: []string{"service", "severity", "trace_id", "q", "window", "since_ns", "limit"}, Summary: "Query structured logs"},
 			{Action: "clear", Params: []string{"signal"}, Summary: "Clear traces, metrics, logs, or all"},
 			{Action: "seed_demo", Summary: "Seed demo traces, metrics, and logs"},
 		}

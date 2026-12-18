@@ -125,6 +125,8 @@ interface DashboardTotals {
 interface SelfDashboardResponse {
   self_monitor: boolean;
   scrape_interval_sec: number;
+  retention_hours?: number;
+  window?: string;
   otlp_addr: string;
   process: Record<string, DashboardSeries>;
   services: DashboardServiceEntry[];
@@ -134,6 +136,7 @@ interface SelfDashboardResponse {
 }
 
 type EngineMetricKey = "ops_per_sec" | "storage_bytes" | "items" | "connections" | "errors_total";
+type TimeWindowKey = "15m" | "1h" | "6h" | "24h" | "7d" | "all";
 
 const ENGINE_METRIC_TABS: Array<{ id: EngineMetricKey; label: string }> = [
   { id: "ops_per_sec", label: "Ops/s" },
@@ -142,6 +145,22 @@ const ENGINE_METRIC_TABS: Array<{ id: EngineMetricKey; label: string }> = [
   { id: "connections", label: "Connections" },
   { id: "errors_total", label: "Errors" },
 ];
+
+const TIME_WINDOW_TABS: Array<{ id: TimeWindowKey; label: string }> = [
+  { id: "15m", label: "15m" },
+  { id: "1h", label: "1h" },
+  { id: "6h", label: "6h" },
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+  { id: "all", label: "All" },
+];
+
+function formatRetentionHours(hours?: number): string {
+  if (hours === undefined || hours === null || Number.isNaN(hours)) return "7d";
+  if (hours <= 0) return "Off";
+  if (hours % 24 === 0) return `${hours / 24}d`;
+  return `${hours}h`;
+}
 
 // --- Formatting Helpers ---
 
@@ -1051,6 +1070,7 @@ export function DashboardPage({
 
   const [selectedMetric, setSelectedMetric] = useState<EngineMetricKey>("ops_per_sec");
   const [selectedEngineKey, setSelectedEngineKey] = useState<string | null>(null);
+  const [timeWindow, setTimeWindow] = useState<TimeWindowKey>("all");
 
   // SlideDrawer detail state for traces & logs
   const [drawerTrace, setDrawerTrace] = useState<DashboardTraceDetail | null>(null);
@@ -1079,7 +1099,7 @@ export function DashboardPage({
           activeProject,
           "otlp",
           "self_dashboard",
-          { limit: 120, recent_limit: 15 },
+          { limit: 120, recent_limit: 15, window: timeWindow },
         );
         if (reqId !== reqSeqRef.current) return;
         setData(res);
@@ -1108,7 +1128,7 @@ export function DashboardPage({
         }
       }
     },
-    [activeProject, clearWarmupTimer, onToast, otlpRunning, selfMonitorConfiguredOff],
+    [activeProject, clearWarmupTimer, onToast, otlpRunning, selfMonitorConfiguredOff, timeWindow],
   );
 
   // Initial fetch & reset when OTLP state or active project changes.
@@ -1389,6 +1409,14 @@ export function DashboardPage({
     Number(otlp?.metrics?.extra?.scrape_interval_sec) ||
     Number(otlp?.options?.scrape_interval_sec) ||
     5;
+  const retentionHours =
+    data?.retention_hours !== undefined
+      ? data.retention_hours
+      : otlp?.metrics?.extra?.retention_hours !== undefined
+        ? Number(otlp.metrics.extra.retention_hours)
+        : otlp?.options?.retention_hours !== undefined
+          ? Number(otlp.options.retention_hours)
+          : 168;
   const otlpAddr = data?.otlp_addr || (otlp ? `${otlp.host}:${otlp.port}` : "127.0.0.1:4318");
 
   const totals = data?.totals;
@@ -1409,7 +1437,10 @@ export function DashboardPage({
             <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em] text-ink">
               Self-Monitoring Dashboard
             </h1>
-            <StatusPill state="running" label={`Every ${scrapeSec}s · ${otlpAddr}`} />
+            <StatusPill
+              state="running"
+              label={`Every ${scrapeSec}s · Retention ${formatRetentionHours(retentionHours)} · ${otlpAddr}`}
+            />
             {isWarming && (
               <span className="inline-flex items-center gap-1.5 text-[11.5px] font-mono text-muted px-2 py-0.5 rounded-full bg-subtle border border-line">
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -1419,6 +1450,11 @@ export function DashboardPage({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <SegmentedTabs
+              items={TIME_WINDOW_TABS}
+              value={timeWindow}
+              onChange={(id) => setTimeWindow(id as TimeWindowKey)}
+            />
             <Button
               size="sm"
               variant={autoRefresh ? "default" : "subtle"}
