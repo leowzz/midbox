@@ -56,11 +56,12 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		limit := optInt(params, "limit", 120)
 		recentLimit := optInt(params, "recent_limit", 15)
 		project := optString(params, "project", "")
+		seriesMetric := optString(params, "series_metric", "")
 		sinceNs, window, err := resolveTimeWindow(params)
 		if err != nil {
 			return nil, err
 		}
-		dash := store.QuerySelfDashboard(selfMon, scrapeSec, otlpAddr, project, window, limit, recentLimit, sinceNs)
+		dash := store.QuerySelfDashboardFiltered(selfMon, scrapeSec, otlpAddr, project, window, limit, recentLimit, sinceNs, seriesMetric)
 		dash.GRPCAddr = grpcAddr
 		return dash, nil
 

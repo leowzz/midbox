@@ -56,6 +56,9 @@ type Service struct {
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
+
+	telemetryMu     sync.Mutex
+	telemetryClient *WireClient
 }
 
 // New creates a new unstarted Managed Native PostgreSQL middleware instance.
@@ -294,6 +297,7 @@ func (s *Service) Stop(ctx context.Context) error {
 		close(stopCh)
 	}
 	s.wg.Wait()
+	s.closeTelemetryClient()
 
 	return s.shutdownProcessLocked(ctx)
 }
@@ -505,8 +509,14 @@ func (s *Service) isTLSEnabled() bool {
 	return s.tlsEnabled
 }
 
+const (
+	pgConnRefreshIntervalTicks    = 5
+	pgStorageRefreshIntervalTicks = 60
+)
+
 func (s *Service) metricsLoop(stopCh <-chan struct{}) {
 	defer s.wg.Done()
+	defer s.closeTelemetryClient()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -526,32 +536,83 @@ func (s *Service) metricsLoop(stopCh <-chan struct{}) {
 			s.opsPerSec.Store(uint64(delta * 100))
 
 			ticks++
-			if ticks%5 == 0 {
-				s.refreshTelemetry()
+			if ticks%pgConnRefreshIntervalTicks == 0 {
+				s.refreshConnections()
+			}
+			if ticks%pgStorageRefreshIntervalTicks == 0 {
+				s.refreshStorageSize()
 			}
 		}
 	}
 }
 
-func (s *Service) refreshTelemetry() {
+func (s *Service) closeTelemetryClient() {
+	s.telemetryMu.Lock()
+	client := s.telemetryClient
+	s.telemetryClient = nil
+	s.telemetryMu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+}
+
+func (s *Service) refreshStorageSize() {
 	s.mu.RLock()
 	snapMgr := s.snapMgr
+	quiesced := s.quiesced
+	s.mu.RUnlock()
+
+	if snapMgr == nil || quiesced || !s.running.Load() {
+		return
+	}
+	s.storageBytes.Store(dirSizeBytes(snapMgr.ActiveDir()))
+}
+
+func (s *Service) refreshConnections() {
+	s.telemetryMu.Lock()
+	defer s.telemetryMu.Unlock()
+
+	s.mu.RLock()
 	quiesced := s.quiesced
 	proc := s.proc
 	s.mu.RUnlock()
 
-	if snapMgr != nil {
-		s.storageBytes.Store(dirSizeBytes(snapMgr.ActiveDir()))
-	}
 	if quiesced || proc == nil || !s.running.Load() {
+		if s.telemetryClient != nil {
+			_ = s.telemetryClient.Close()
+			s.telemetryClient = nil
+		}
 		return
 	}
 
+	const connQuery = "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'"
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	res, err := Query(ctx, s.wireConfig("postgres"),
-		"SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'")
-	if err == nil && len(res.Rows) > 0 && len(res.Rows[0]) > 0 {
-		s.conns.Store(asInt64(res.Rows[0][0]))
+
+	// Reuse a lightweight plaintext loopback connection to avoid per-tick TCP/TLS handshakes and bufio allocations.
+	for attempt := 0; attempt < 2; attempt++ {
+		if s.telemetryClient == nil {
+			cfg := s.wireConfig("postgres")
+			cfg.TLSMode = "disable"
+			cfg.Timeout = 500 * time.Millisecond
+			cfg.ApplicationName = "midbox-telemetry"
+			client, err := Dial(ctx, cfg)
+			if err != nil {
+				return
+			}
+			s.telemetryClient = client
+		}
+		res, err := s.telemetryClient.Query(ctx, connQuery)
+		if err == nil {
+			if len(res.Rows) > 0 && len(res.Rows[0]) > 0 {
+				s.conns.Store(asInt64(res.Rows[0][0]))
+			}
+			return
+		}
+		_ = s.telemetryClient.Close()
+		s.telemetryClient = nil
+		if ctx.Err() != nil {
+			return
+		}
 	}
 }

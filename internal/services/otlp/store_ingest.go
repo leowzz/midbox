@@ -2,6 +2,7 @@ package otlp
 
 import (
 	"encoding/json"
+	"math"
 	"time"
 )
 
@@ -181,25 +182,31 @@ func (s *Store) pushMetricPointLocked(pt metricPoint) {
 	if old, evicted := s.metrics.Push(pt); evicted {
 		s.removeMetricIndexesLocked(old)
 	}
-	q := s.metricsByName[pt.meta.Name]
-	if q == nil {
-		q = &ringQueue[metricPoint]{}
-		s.metricsByName[pt.meta.Name] = q
+	sp := seriesPoint{
+		hist:         pt.hist,
+		timeUnixNano: pt.timeUnixNano,
+		value:        pt.value,
 	}
-	q.Push(pt)
+	if pt.meta.points.Len() > 0 && sp.timeUnixNano < pt.meta.lastTs {
+		pt.meta.outOfOrder = true
+	} else {
+		pt.meta.lastTs = sp.timeUnixNano
+	}
+	pt.meta.points.Push(sp)
 }
 
 func (s *Store) removeMetricIndexesLocked(old metricPoint) {
 	if old.meta == nil {
 		return
 	}
-	if q := s.metricsByName[old.meta.Name]; q != nil {
-		q.RemoveMatch(func(p metricPoint) bool {
-			return metricPointsEqual(p, old)
-		})
-		if q.Len() == 0 {
-			delete(s.metricsByName, old.meta.Name)
-		}
+	old.meta.points.RemoveMatch(func(p seriesPoint) bool {
+		return p.timeUnixNano == old.timeUnixNano &&
+			p.hist == old.hist &&
+			math.Float64bits(p.value) == math.Float64bits(old.value)
+	})
+	if old.meta.points.Len() == 0 {
+		old.meta.lastTs = 0
+		old.meta.outOfOrder = false
 	}
 	s.releaseSeriesLocked(old.meta)
 }

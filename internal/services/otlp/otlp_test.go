@@ -2177,6 +2177,62 @@ func TestMetricsHighCardinalityRefCountPruning(t *testing.T) {
 	st.mu.RUnlock()
 }
 
+func TestSelfDashboardFilteredSeriesMetricAndShortHistory(t *testing.T) {
+	st, err := OpenStoreWithRetention(t.TempDir(), false, 1000, 10000, 1000, DefaultRetention)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	baseTs := time.Now().Add(-10 * time.Minute).UnixNano()
+	resAttrs := map[string]any{"service.name": "midbox"}
+
+	// Seed a short historical series in an archived project ("stag") far behind active data.
+	for i := 0; i < 3; i++ {
+		ts := baseTs + int64(i)*int64(5*time.Second)
+		attrs := map[string]any{"midbox.project": "stag", "midbox.service": "redis"}
+		st.AppendMetrics([]MetricRecord{
+			{Name: "midbox.service.ops_per_sec", Service: "midbox", TimeUnixNano: ts, Value: float64(i + 1), Attributes: attrs, ResourceAttributes: resAttrs},
+			{Name: "midbox.service.ops_total", Service: "midbox", TimeUnixNano: ts, Value: float64((i + 1) * 10), Attributes: attrs, ResourceAttributes: resAttrs},
+			{Name: "midbox.service.storage_bytes", Service: "midbox", TimeUnixNano: ts, Value: 1024, Attributes: attrs, ResourceAttributes: resAttrs},
+		})
+	}
+	// Seed 200 newer ticks for active "default" services.
+	for tick := 1; tick <= 200; tick++ {
+		ts := baseTs + int64(tick+10)*int64(5*time.Second)
+		st.AppendMetrics(buildSelfMonitorMetricBatch([]string{"redis", "postgres"}, resAttrs, ts, tick))
+	}
+
+	full := st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", "all", 50, 15, 0)
+	filtered := st.QuerySelfDashboardFiltered(true, 5, "127.0.0.1:4318", "", "all", 50, 15, 0, "storage_bytes")
+
+	if filtered.Totals != full.Totals {
+		t.Fatalf("totals mismatch:\nfiltered=%+v\nfull=%+v", filtered.Totals, full.Totals)
+	}
+	if len(filtered.Services) != len(full.Services) {
+		t.Fatalf("service count mismatch: got %d want %d", len(filtered.Services), len(full.Services))
+	}
+	for i := range full.Services {
+		fs, gs := full.Services[i], filtered.Services[i]
+		if gs.Service != fs.Service || gs.Project != fs.Project ||
+			gs.OpsPerSec != fs.OpsPerSec || gs.OpsTotal != fs.OpsTotal ||
+			gs.Connections != fs.Connections || gs.ErrorsTotal != fs.ErrorsTotal ||
+			gs.StorageBytes != fs.StorageBytes || gs.Items != fs.Items ||
+			gs.LastSeenNs != fs.LastSeenNs {
+			t.Fatalf("scalar mismatch for %s/%s: got %+v want %+v", fs.Project, fs.Service, gs, fs)
+		}
+		if len(gs.Series) != 1 {
+			t.Fatalf("expected only 1 series key for %s/%s, got %d (%v)", fs.Project, fs.Service, len(gs.Series), gs.Series)
+		}
+		if len(gs.Series["storage_bytes"]) != len(fs.Series["storage_bytes"]) {
+			t.Fatalf("storage_bytes len mismatch for %s/%s: got %d want %d", fs.Project, fs.Service, len(gs.Series["storage_bytes"]), len(fs.Series["storage_bytes"]))
+		}
+		if fs.Project == "stag" && len(gs.Series["storage_bytes"]) != 3 {
+			t.Fatalf("expected stag/redis short history to keep all 3 points, got %d", len(gs.Series["storage_bytes"]))
+		}
+	}
+}
+
 func BenchmarkSelfDashboard50k(b *testing.B) {
 	const capSize = 50_000
 	st, err := OpenStoreWithRetention(b.TempDir(), false, capSize, capSize, capSize, DefaultRetention)

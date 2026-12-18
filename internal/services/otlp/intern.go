@@ -76,6 +76,14 @@ type metricHistogram struct {
 // metricSeriesMeta holds immutable metadata shared by all points belonging to one
 // metric series. All fields except refCount are immutable after creation so background
 // WAL compaction goroutines can read them safely without holding Store.mu.
+// seriesPoint is a compact 24-byte value struct stored in each metricSeriesMeta's
+// per-series ringQueue, avoiding repeated meta pointers and enabling O(limit) tail reads.
+type seriesPoint struct {
+	hist         *metricHistogram // nil for gauge/sum
+	timeUnixNano int64
+	value        float64
+}
+
 type metricSeriesMeta struct {
 	ID                 uint32
 	Key                string
@@ -92,22 +100,19 @@ type metricSeriesMeta struct {
 	ResourceAttributes map[string]any
 	resEntry           *resourceEntry
 	refCount           int
+
+	points     ringQueue[seriesPoint]
+	lastTs     int64
+	outOfOrder bool
 }
 
 // metricPoint is a compact 32-byte value struct stored directly in ringBuf[metricPoint]
-// and metricsByName queues, avoiding per-point heap allocations and attribute maps.
+// for global FIFO eviction, avoiding per-point heap allocations and attribute maps.
 type metricPoint struct {
 	meta         *metricSeriesMeta
 	hist         *metricHistogram // nil for gauge/sum
 	timeUnixNano int64
 	value        float64
-}
-
-func metricPointsEqual(a, b metricPoint) bool {
-	return a.meta == b.meta &&
-		a.timeUnixNano == b.timeUnixNano &&
-		a.hist == b.hist &&
-		math.Float64bits(a.value) == math.Float64bits(b.value)
 }
 
 func (pt metricPoint) toRecord() MetricRecord {
@@ -216,6 +221,7 @@ func (s *Store) internSeriesWithIDLocked(rec MetricRecord, preferredID uint32) *
 	}
 	s.seriesByKey[key] = meta
 	s.seriesByID[id] = meta
+	s.seriesByName[meta.Name] = append(s.seriesByName[meta.Name], meta)
 	return meta
 }
 
@@ -228,6 +234,25 @@ func (s *Store) releaseSeriesLocked(meta *metricSeriesMeta) {
 		delete(s.seriesByKey, meta.Key)
 		delete(s.seriesByID, meta.ID)
 		delete(s.metricsWrittenSeries, meta.ID)
+		if list := s.seriesByName[meta.Name]; len(list) > 0 {
+			for i, m := range list {
+				if m == meta {
+					last := len(list) - 1
+					list[i] = list[last]
+					list[last] = nil
+					list = list[:last]
+					break
+				}
+			}
+			if len(list) == 0 {
+				delete(s.seriesByName, meta.Name)
+			} else {
+				s.seriesByName[meta.Name] = list
+			}
+		}
+		meta.points = ringQueue[seriesPoint]{}
+		meta.lastTs = 0
+		meta.outOfOrder = false
 		s.resources.release(meta.resEntry)
 	}
 }

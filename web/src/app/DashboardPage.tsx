@@ -108,7 +108,7 @@ export function DashboardPage({
           activeProject,
           "otlp",
           "self_dashboard",
-          { limit: 120, recent_limit: 15, window: timeWindow },
+          { limit: 120, recent_limit: 15, window: timeWindow, series_metric: selectedMetric },
         );
         if (reqId !== reqSeqRef.current) return;
         setData(res);
@@ -137,7 +137,15 @@ export function DashboardPage({
         }
       }
     },
-    [activeProject, clearWarmupTimer, onToast, otlpRunning, selfMonitorConfiguredOff, timeWindow],
+    [
+      activeProject,
+      clearWarmupTimer,
+      onToast,
+      otlpRunning,
+      selectedMetric,
+      selfMonitorConfiguredOff,
+      timeWindow,
+    ],
   );
 
   // Initial fetch & reset when OTLP state or active project changes.

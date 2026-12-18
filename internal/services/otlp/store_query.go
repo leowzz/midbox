@@ -59,7 +59,8 @@ func buildTraceSummary(traceID string, spans []*SpanRecord, filterService, filte
 	var minStart, maxEnd int64
 	var root *SpanRecord
 	errCount := 0
-	svcSet := make(map[string]struct{})
+	var firstSvc string
+	var svcSet map[string]struct{}
 	hasFilterSvc := filterService == ""
 	matchesQ := qLower == "" || strings.Contains(strings.ToLower(traceID), qLower)
 
@@ -74,7 +75,15 @@ func buildTraceSummary(traceID string, spans []*SpanRecord, filterService, filte
 			errCount++
 		}
 		if sp.Service != "" {
-			svcSet[sp.Service] = struct{}{}
+			if firstSvc == "" {
+				firstSvc = sp.Service
+			} else if sp.Service != firstSvc {
+				if svcSet == nil {
+					svcSet = map[string]struct{}{firstSvc: {}, sp.Service: {}}
+				} else {
+					svcSet[sp.Service] = struct{}{}
+				}
+			}
 			if sp.Service == filterService {
 				hasFilterSvc = true
 			}
@@ -114,11 +123,18 @@ func buildTraceSummary(traceID string, spans []*SpanRecord, filterService, filte
 		return TraceSummary{}, false
 	}
 
-	svcs := make([]string, 0, len(svcSet))
-	for svc := range svcSet {
-		svcs = append(svcs, svc)
+	var svcs []string
+	if svcSet != nil {
+		svcs = make([]string, 0, len(svcSet))
+		for svc := range svcSet {
+			svcs = append(svcs, svc)
+		}
+		sort.Strings(svcs)
+	} else if firstSvc != "" {
+		svcs = []string{firstSvc}
+	} else {
+		svcs = []string{}
 	}
-	sort.Strings(svcs)
 
 	durMs := 0.0
 	if maxEnd >= minStart {
@@ -278,18 +294,32 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 		if limit > 5000 {
 			limit = 5000
 		}
-		q := s.metricsByName[name]
-		pts := make([]metricPoint, 0, q.Len())
-		first, second := q.Segments()
-		for _, seg := range [2][]metricPoint{first, second} {
-			for _, pt := range seg {
-				if sinceNs > 0 && pt.timeUnixNano < sinceNs {
-					continue
+		metas := s.seriesByName[name]
+		totalCap := 0
+		for _, meta := range metas {
+			if service != "" && meta.Service != service {
+				continue
+			}
+			totalCap += meta.points.Len()
+		}
+		pts := make([]metricPoint, 0, totalCap)
+		for _, meta := range metas {
+			if service != "" && meta.Service != service {
+				continue
+			}
+			first, second := meta.points.Segments()
+			for _, seg := range [2][]seriesPoint{first, second} {
+				for _, sp := range seg {
+					if sinceNs > 0 && sp.timeUnixNano < sinceNs {
+						continue
+					}
+					pts = append(pts, metricPoint{
+						meta:         meta,
+						hist:         sp.hist,
+						timeUnixNano: sp.timeUnixNano,
+						value:        sp.value,
+					})
 				}
-				if service != "" && pt.meta.Service != service {
-					continue
-				}
-				pts = append(pts, pt)
 			}
 		}
 		sort.Slice(pts, func(i, j int) bool {
@@ -332,7 +362,7 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 		count    int
 		attrSigs map[string]struct{}
 	}
-	grouped := make(map[seriesKey]*seriesAcc, len(s.metricsByName))
+	grouped := make(map[seriesKey]*seriesAcc, len(s.seriesByName))
 	for i := 0; i < s.metrics.Len(); i++ {
 		pt := s.metrics.At(i)
 		if sinceNs > 0 && pt.timeUnixNano < sinceNs {

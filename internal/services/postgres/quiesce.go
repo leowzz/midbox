@@ -10,11 +10,12 @@ import (
 
 func (s *Service) beginQuiesce() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.quiesced {
 		s.quiesced = true
 		s.quiesceDone = make(chan struct{})
 	}
+	s.mu.Unlock()
+	s.closeTelemetryClient()
 }
 
 func (s *Service) endQuiesce() {

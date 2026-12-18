@@ -62,7 +62,7 @@ type Store struct {
 	spansOutOfOrder bool
 
 	metrics              ringBuf[metricPoint]
-	metricsByName        map[string]*ringQueue[metricPoint]
+	seriesByName         map[string][]*metricSeriesMeta
 	seriesByKey          map[string]*metricSeriesMeta
 	seriesByID           map[uint32]*metricSeriesMeta
 	nextSeriesID         uint32
@@ -115,7 +115,7 @@ func OpenStoreWithRetention(dataDir string, persist bool, maxSpans, maxMetrics, 
 		spans:                newRingBuf[*SpanRecord](maxSpans),
 		spansByTrace:         make(map[string]*ptrQueue[*SpanRecord]),
 		metrics:              newRingBuf[metricPoint](maxMetrics),
-		metricsByName:        make(map[string]*ringQueue[metricPoint]),
+		seriesByName:         make(map[string][]*metricSeriesMeta),
 		seriesByKey:          make(map[string]*metricSeriesMeta),
 		seriesByID:           make(map[uint32]*metricSeriesMeta),
 		metricsWrittenSeries: make(map[uint32]struct{}),
@@ -490,10 +490,11 @@ func (s *Store) Clear(signal string) error {
 			return nil
 		}
 		for _, meta := range s.seriesByID {
+			meta.points = ringQueue[seriesPoint]{}
 			s.resources.release(meta.resEntry)
 		}
 		s.metrics.Clear()
-		s.metricsByName = make(map[string]*ringQueue[metricPoint])
+		s.seriesByName = make(map[string][]*metricSeriesMeta)
 		s.seriesByKey = make(map[string]*metricSeriesMeta)
 		s.seriesByID = make(map[uint32]*metricSeriesMeta)
 		s.metricsWrittenSeries = make(map[uint32]struct{})
@@ -541,7 +542,7 @@ func (s *Store) Summary(selfMonitor bool, scrapeIntervalSec int) SummaryResult {
 	defer s.mu.RUnlock()
 
 	services := s.discoveredServicesLocked()
-	seriesSet := make(map[string]struct{}, len(s.metricsByName))
+	seriesSet := make(map[string]struct{}, len(s.seriesByName))
 	for _, meta := range s.seriesByID {
 		seriesSet[meta.Service+"\x00"+meta.Name] = struct{}{}
 	}
