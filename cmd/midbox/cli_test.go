@@ -1337,6 +1337,375 @@ func TestMultiInstanceDiscoveryAndCrossInstanceManagementE2E(t *testing.T) {
 	}
 }
 
+func TestPositionalTargetsAndLeadingPIDValidation(t *testing.T) {
+	t.Setenv("MIDBOX_REGISTRY_DIR", t.TempDir())
+	t.Setenv("MIDBOX_DISCOVERY_SCOPE", "registry")
+	t.Setenv("MIDBOX_ADDR", "")
+	t.Setenv("MIDBOX_INSTANCE", "")
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runCLI(args, ioStreams{in: strings.NewReader(""), out: &out, err: &errBuf})
+		return code, out.String(), errBuf.String()
+	}
+
+	// All invalid / conflicting invocations must exit 2 (usage error).
+	// When --json is passed, stdout must be empty and stderr must be valid JSON {"error":"..."}.
+	cases := [][]string{
+		{"down", "28390", "-i", "28390"},
+		{"down", "28390", "-a"},
+		{"down", "28390", "--all"},
+		{"down", "28390", "--pid", "28390"},
+		{"down", "28390", "--pid-file", "/tmp/midbox.pid"},
+		{"down", ""},
+		{"ps", "-a", "28390"},
+		{"ps", "28390", "29104"},
+		{"ps", "28390", "-i", "28390"},
+		{"ps", "28390", "--pid", "28390"},
+		{"ps", "28390", "--addr", "127.0.0.1:8080"},
+		{"status", "28390", "29104"},
+		{"health", "28390", "-i", "28390"},
+		{"health", "28390", "--pid", "28390"},
+		{"health", "28390", "--addr", "127.0.0.1:8080"},
+		{"health", "28390", "29104"},
+		{"env", "28390", "-i", "28390"},
+		{"env", "28390", "--pid", "28390"},
+		{"env", "28390", "--addr", "127.0.0.1:8080"},
+		{"env", "28390", "29104"},
+		{"0", "status"},
+		{"00", "status"},
+		{"28390"},
+		{"28390", "list"},
+		{"28390", "serve"},
+		{"28390", "up"},
+		{"28390", "describe"},
+		{"28390", "version"},
+		{"28390", "help"},
+		{"28390", "nonexistent-cmd"},
+		{"28390", "status", "--pid", "99999"},
+		{"28390", "status", "-i", "other"},
+		{"28390", "status", "--addr", "127.0.0.1:8080"},
+		{"28390", "status", "29104"},
+		{"28390", "ps", "-a"},
+		{"28390", "down", "-a"},
+		{"28390", "down", "--pid", "99999"},
+		{"28390", "down", "29104"},
+		{"28390", "config", "get", "redis", "--pid", "99999"},
+		{"28390", "ns", "list", "--pid", "99999"},
+		{"28390", "mail", "otp", "--pid", "99999"},
+		{"28390", "otlp", "traces", "--pid", "99999"},
+	}
+
+	for _, tc := range cases {
+		code, out, errOut := run(tc...)
+		if code != exitUsage {
+			t.Fatalf("cmd %v: expected exitUsage (%d), got %d (out=%q err=%q)", tc, exitUsage, code, out, errOut)
+		}
+		if errOut == "" {
+			t.Fatalf("cmd %v: expected non-empty stderr message", tc)
+		}
+
+		withJSON := append(append([]string(nil), tc...), "--json")
+		code, out, errOut = run(withJSON...)
+		if code != exitUsage || out != "" {
+			t.Fatalf("cmd %v: expected exitUsage (%d) and empty stdout, got code=%d out=%q err=%q", withJSON, exitUsage, code, out, errOut)
+		}
+		var errObj map[string]string
+		if err := json.Unmarshal([]byte(errOut), &errObj); err != nil || errObj["error"] == "" {
+			t.Fatalf("cmd %v: expected JSON error on stderr, got %q (unmarshal err=%v)", withJSON, errOut, err)
+		}
+	}
+
+	// Leading PID + redis conflict with --json BEFORE the Redis command emits clean JSON error.
+	for _, tc := range [][]string{
+		{"28390", "redis", "--json", "--pid", "99999", "GET", "k"},
+		{"28390", "redis", "--json", "-i", "other", "GET", "k"},
+		{"28390", "redis", "--json", "--addr", "127.0.0.1:8080", "GET", "k"},
+	} {
+		code, out, errOut := run(tc...)
+		if code != exitUsage || out != "" {
+			t.Fatalf("cmd %v: expected exitUsage and empty stdout, got code=%d out=%q err=%q", tc, code, out, errOut)
+		}
+		var errObj map[string]string
+		if err := json.Unmarshal([]byte(errOut), &errObj); err != nil || errObj["error"] == "" {
+			t.Fatalf("cmd %v: expected JSON error on stderr, got %q", tc, errOut)
+		}
+	}
+
+	// Leading PID + redis positional `--json` AFTER command name must NOT toggle JSON mode.
+	if wantsJSONLeadingPID([]string{"redis", "SET", "k", "--json"}) {
+		t.Fatalf("expected wantsJSONLeadingPID false when --json is a redis argument")
+	}
+	if !wantsJSONLeadingPID([]string{"redis", "--json", "SET", "k", "v"}) {
+		t.Fatalf("expected wantsJSONLeadingPID true when --json precedes redis command")
+	}
+
+	// Verify injectLeadingPID placement for subcommand-based commands.
+	gotCfg := injectLeadingPID("config", "28390", []string{"get", "redis", "--json"})
+	if strings.Join(gotCfg, " ") != "get --pid 28390 redis --json" {
+		t.Fatalf("unexpected injectLeadingPID(config): %v", gotCfg)
+	}
+	gotMail := injectLeadingPID("mail", "28390", []string{"otp", "--json"})
+	if strings.Join(gotMail, " ") != "otp --pid 28390 --json" {
+		t.Fatalf("unexpected injectLeadingPID(mail otp): %v", gotMail)
+	}
+	gotMailDefault := injectLeadingPID("mail", "28390", nil)
+	if strings.Join(gotMailDefault, " ") != "--pid 28390" {
+		t.Fatalf("unexpected injectLeadingPID(mail default): %v", gotMailDefault)
+	}
+	gotRedis := injectLeadingPID("redis", "28390", []string{"SET", "k", "v"})
+	if strings.Join(gotRedis, " ") != "--pid 28390 SET k v" {
+		t.Fatalf("unexpected injectLeadingPID(redis): %v", gotRedis)
+	}
+}
+
+func TestPositionalTargetsAndLeadingPIDE2E(t *testing.T) {
+	tmp := t.TempDir()
+	binName := "midbox"
+	if runtime.GOOS == "windows" {
+		binName = "midbox.exe"
+	}
+	binPath := filepath.Join(tmp, binName)
+
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build midbox failed: %v\n%s", err, string(out))
+	}
+
+	regDir := filepath.Join(tmp, "registry")
+	dirA := filepath.Join(tmp, "pos-alpha")
+	dirB := filepath.Join(tmp, "pos-beta")
+	dirNeutral := filepath.Join(tmp, "pos-neutral")
+	for _, d := range []string{regDir, dirA, dirB, dirNeutral} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setupDir := func(dir string) (consoleAddr string, redisPort int, cfgPath, dataDir, pidFile string) {
+		consolePort := allocFreePort(t)
+		redisPort = allocFreePort(t)
+		consoleAddr = net.JoinHostPort("127.0.0.1", itoa(consolePort))
+		cfgPath = filepath.Join(dir, "midbox.json")
+		dataDir = filepath.Join(dir, "data")
+		nsDir := filepath.Join(dir, "namespaces")
+		pidFile = filepath.Join(dataDir, "midbox.pid")
+		if err := os.MkdirAll(nsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rootJSON := map[string]any{
+			"console_addr":   consoleAddr,
+			"data_dir":       dataDir,
+			"namespaces_dir": nsDir,
+			"active_project": "default",
+		}
+		rawRoot, _ := json.MarshalIndent(rootJSON, "", "  ")
+		if err := os.WriteFile(cfgPath, rawRoot, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		nsJSON := map[string]any{
+			"name":        "default",
+			"description": "Positional target E2E",
+			"services": map[string]any{
+				"redis": map[string]any{
+					"enabled": false,
+					"host":    "127.0.0.1",
+					"port":    redisPort,
+					"options": map[string]any{"aof": false, "fsync": "no", "databases": 16, "password": ""},
+				},
+			},
+		}
+		rawNS, _ := json.MarshalIndent(nsJSON, "", "  ")
+		if err := os.WriteFile(filepath.Join(nsDir, "default.json"), rawNS, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	addrA, _, cfgA, dataA, pidFileA := setupDir(dirA)
+	addrB, redisPortB, cfgB, dataB, pidFileB := setupDir(dirB)
+
+	baseEnv := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "MIDBOX_") {
+			continue
+		}
+		baseEnv = append(baseEnv, kv)
+	}
+	registryScope := []string{"MIDBOX_DISCOVERY_SCOPE=registry"}
+
+	runInDir := func(dir string, extraEnv []string, args ...string) (int, string, string) {
+		cmd := exec.Command(binPath, args...)
+		cmd.Dir = dir
+		env := append([]string(nil), baseEnv...)
+		env = append(env, "MIDBOX_REGISTRY_DIR="+regDir)
+		env = append(env, extraEnv...)
+		cmd.Env = env
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				t.Fatalf("exec failed: %v", err)
+			}
+		}
+		return code, outBuf.String(), errBuf.String()
+	}
+
+	mustRunInDir := func(dir string, extraEnv []string, args ...string) string {
+		t.Helper()
+		code, out, errOut := runInDir(dir, extraEnv, args...)
+		if code != 0 {
+			t.Fatalf("command %v in %s exited %d\nstdout:\n%s\nstderr:\n%s", args, dir, code, out, errOut)
+		}
+		return out
+	}
+
+	var pidsToClean []int
+	t.Cleanup(func() {
+		for _, p := range pidsToClean {
+			if p > 0 && processAlive(p) {
+				_ = signalStop(p)
+				deadline := time.Now().Add(2 * time.Second)
+				for processAlive(p) && time.Now().Before(deadline) {
+					time.Sleep(40 * time.Millisecond)
+				}
+				if processAlive(p) {
+					_ = signalForceKill(p)
+				}
+			}
+		}
+	})
+
+	startInstance := func(dir, cfg, data, addr, pidFile string) int {
+		t.Helper()
+		out := mustRunInDir(dir, nil, "up", "--config", cfg, "--data", data, "--addr", addr, "--no-autostart", "--wait", "10s", "--pid-file", pidFile, "--json")
+		var res upResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil || res.PID <= 0 {
+			t.Fatalf("unexpected up result: err=%v out=%s", err, out)
+		}
+		pidsToClean = append(pidsToClean, res.PID)
+		return res.PID
+	}
+
+	pidA := startInstance(dirA, cfgA, dataA, addrA, pidFileA)
+	pidB := startInstance(dirB, cfgB, dataB, addrB, pidFileB)
+
+	// 1. Positional targets without `-i`: ps <pidB>, status <basenameB>, health <pidB>, env <pidB>.
+	psBOut := mustRunInDir(dirNeutral, registryScope, "ps", itoa(pidB), "--json")
+	if !strings.Contains(psBOut, `"active_project": "default"`) {
+		t.Fatalf("unexpected ps <pidB>: %s", psBOut)
+	}
+	statusBOut := mustRunInDir(dirNeutral, registryScope, "status", "pos-beta", "--json")
+	if !strings.Contains(statusBOut, `"active_project": "default"`) {
+		t.Fatalf("unexpected status pos-beta: %s", statusBOut)
+	}
+	healthBOut := mustRunInDir(dirNeutral, registryScope, "health", itoa(pidB), "--json")
+	if !strings.Contains(healthBOut, `"status": "ok"`) || !strings.Contains(healthBOut, addrB) {
+		t.Fatalf("unexpected health <pidB>: %s", healthBOut)
+	}
+
+	// 2. Leading PID prefix for control-plane commands: start, redis, config, ns, env, health, stop.
+	mustRunInDir(dirNeutral, registryScope, itoa(pidB), "start", "redis", "--json")
+	mustRunInDir(dirNeutral, registryScope, itoa(pidB), "redis", "SET", "k", "v-from-leading-pid")
+	if got := strings.TrimSpace(mustRunInDir(dirNeutral, registryScope, itoa(pidB), "redis", "GET", "k")); got != "v-from-leading-pid" {
+		t.Fatalf("leading PID redis GET k = %q, want v-from-leading-pid", got)
+	}
+
+	// Verify config get & ns list work under leading PID prefix too.
+	cfgOut := mustRunInDir(dirNeutral, registryScope, itoa(pidB), "config", "get", "redis", "--json")
+	if !strings.Contains(cfgOut, itoa(redisPortB)) {
+		t.Fatalf("unexpected leading PID config get redis: %s", cfgOut)
+	}
+	nsOut := mustRunInDir(dirNeutral, registryScope, itoa(pidB), "ns", "list", "--json")
+	if !strings.Contains(nsOut, `"default"`) {
+		t.Fatalf("unexpected leading PID ns list: %s", nsOut)
+	}
+
+	// Verify env <pidB> --format json and health <pidB> --services redis.
+	envBOut := mustRunInDir(dirNeutral, registryScope, "env", itoa(pidB), "--format", "json")
+	var envB map[string]string
+	if err := json.Unmarshal([]byte(envBOut), &envB); err != nil {
+		t.Fatalf("decode env <pidB>: %v\n%s", err, envBOut)
+	}
+	if envB["MIDBOX_CONSOLE_URL"] != "http://"+addrB || envB["REDIS_PORT"] != itoa(redisPortB) {
+		t.Fatalf("unexpected env <pidB>: %+v", envB)
+	}
+	healthRedisB := mustRunInDir(dirNeutral, registryScope, "health", itoa(pidB), "--services", "redis", "--json")
+	if !strings.Contains(healthRedisB, `"redis": "running"`) {
+		t.Fatalf("unexpected health <pidB> --services redis: %s", healthRedisB)
+	}
+
+	// Stop redis via leading PID prefix and confirm redis is stopped.
+	mustRunInDir(dirNeutral, registryScope, itoa(pidB), "stop", "redis", "--json")
+	code, _, _ := runInDir(dirNeutral, registryScope, "health", itoa(pidB), "--services", "redis", "--json")
+	if code != exitErr {
+		t.Fatalf("expected exit 1 after stopping redis on pidB, got %d", code)
+	}
+
+	// 3. Single positional `midbox down <pidB>` stops B only, leaving A alive.
+	downBOut := mustRunInDir(dirNeutral, registryScope, "down", itoa(pidB), "--timeout", "10s", "--json")
+	var downB map[string]any
+	if err := json.Unmarshal([]byte(downBOut), &downB); err != nil || downB["stopped"] != true {
+		t.Fatalf("unexpected down <pidB>: %s", downBOut)
+	}
+	if processAlive(pidB) {
+		t.Fatalf("pidB (%d) should be stopped", pidB)
+	}
+	if !processAlive(pidA) {
+		t.Fatalf("pidA (%d) must remain alive", pidA)
+	}
+
+	// 4. Restart B, then test multi-target `midbox down <pidA> <pidB> <pidB>` (with duplicate PID)
+	//    and partial failure (`midbox down <pid> 99999999 --json`).
+	pidB2 := startInstance(dirB, cfgB, dataB, addrB, pidFileB)
+	downMultiOut := mustRunInDir(dirNeutral, registryScope, "down", itoa(pidA), itoa(pidB2), itoa(pidB2), "--timeout", "10s", "--json")
+	var downMulti struct {
+		Stopped []struct {
+			PID int `json:"pid"`
+		} `json:"stopped"`
+		Failed []map[string]any `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(downMultiOut), &downMulti); err != nil {
+		t.Fatalf("decode multi down json: %v\n%s", err, downMultiOut)
+	}
+	if len(downMulti.Stopped) != 2 || len(downMulti.Failed) != 0 {
+		t.Fatalf("expected 2 deduplicated stopped and 0 failed, got: %s", downMultiOut)
+	}
+	if processAlive(pidA) || processAlive(pidB2) {
+		t.Fatalf("expected both pidA=%d and pidB2=%d stopped", pidA, pidB2)
+	}
+
+	// 5. Partial failure: one live target + one non-existent target exits 1 and still stops the live target.
+	pidA2 := startInstance(dirA, cfgA, dataA, addrA, pidFileA)
+	code, partialOut, partialErr := runInDir(dirNeutral, registryScope, "down", itoa(pidA2), "99999999", "--timeout", "10s", "--json")
+	if code != exitErr {
+		t.Fatalf("expected exit 1 for partial multi-down failure, got %d (out=%s err=%s)", code, partialOut, partialErr)
+	}
+	var partialResp struct {
+		Stopped []struct {
+			PID int `json:"pid"`
+		} `json:"stopped"`
+		Failed []struct {
+			Target string `json:"target"`
+			Error  string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(partialOut), &partialResp); err != nil {
+		t.Fatalf("decode partial down json: %v\n%s", err, partialOut)
+	}
+	if len(partialResp.Stopped) != 1 || partialResp.Stopped[0].PID != pidA2 || len(partialResp.Failed) != 1 || partialResp.Failed[0].Target != "99999999" {
+		t.Fatalf("unexpected partial multi-down response: %s", partialOut)
+	}
+	if processAlive(pidA2) {
+		t.Fatalf("pidA2 (%d) should have been stopped even when sibling target failed", pidA2)
+	}
+}
+
 func itoa(n int) string {
 	return strconvItoa(n)
 }

@@ -71,67 +71,147 @@ func runCLI(args []string, streams ioStreams) int {
 		return exitOK
 	}
 
-	var err error
-	switch first {
-	case "serve":
-		err = cmdServe(rest, streams)
-	case "up":
-		err = cmdUp(rest, streams)
-	case "down":
-		err = cmdDown(rest, streams)
-	case "list":
-		err = cmdList(rest, streams)
-	case "describe":
-		err = cmdDescribe(rest, streams)
-	case "status", "ps":
-		err = cmdStatus(rest, streams)
-	case "health":
-		err = cmdHealth(rest, streams)
-	case "env":
-		err = cmdEnv(rest, streams)
-	case "start", "stop", "restart":
-		err = cmdLifecycle(first, rest, streams)
-	case "config":
-		err = cmdConfig(rest, streams)
-	case "ns", "project":
-		err = cmdNS(rest, streams)
-	case "inspect":
-		err = cmdInspect(rest, streams)
-	case "seed":
-		err = cmdSeed(rest, streams)
-	case "redis":
-		err = cmdRedis(rest, streams)
-	case "mail":
-		err = cmdMail(rest, streams)
-	case "otlp":
-		err = cmdOTLP(rest, streams)
-	default:
-		err = usageError("unknown command %q (run 'midbox --help' for available commands)", first)
+	// Leading PID syntax: `midbox <pid> <command> [args...]` targets that instance without `-i`.
+	if isAllDigits(first) {
+		if _, ok := isPositiveIntString(first); !ok {
+			err := usageError("invalid instance PID %q (must be positive)", first)
+			writeErrorOutput(streams.err, wantsJSONLeadingPID(rest), err)
+			return exitCodeForError(err)
+		}
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			err := usageError("expected subcommand after instance PID %s (e.g. midbox %s status | down | start redis)", first, first)
+			writeErrorOutput(streams.err, wantsJSONLeadingPID(rest), err)
+			return exitCodeForError(err)
+		}
+		sub := rest[0]
+		subArgs := rest[1:]
+		switch sub {
+		case "serve", "up", "list", "describe", "version", "help":
+			err := usageError("command %q does not accept a target instance PID", sub)
+			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
+			return exitCodeForError(err)
+		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "mail", "otlp", "down":
+			injected := injectLeadingPID(sub, first, subArgs)
+			if err := dispatchCommand(sub, injected, streams); err != nil {
+				writeErrorOutput(streams.err, wantsJSON(sub, injected), err)
+				return exitCodeForError(err)
+			}
+			return exitOK
+		default:
+			err := usageError("unknown command %q (run 'midbox --help' for available commands)", sub)
+			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
+			return exitCodeForError(err)
+		}
 	}
 
-	if err != nil {
+	if err := dispatchCommand(first, rest, streams); err != nil {
 		writeErrorOutput(streams.err, wantsJSON(first, rest), err)
 		return exitCodeForError(err)
 	}
 	return exitOK
 }
 
+func dispatchCommand(cmd string, args []string, streams ioStreams) error {
+	switch cmd {
+	case "serve":
+		return cmdServe(args, streams)
+	case "up":
+		return cmdUp(args, streams)
+	case "down":
+		return cmdDown(args, streams)
+	case "list":
+		return cmdList(args, streams)
+	case "describe":
+		return cmdDescribe(args, streams)
+	case "status", "ps":
+		return cmdStatus(args, streams)
+	case "health":
+		return cmdHealth(args, streams)
+	case "env":
+		return cmdEnv(args, streams)
+	case "start", "stop", "restart":
+		return cmdLifecycle(cmd, args, streams)
+	case "config":
+		return cmdConfig(args, streams)
+	case "ns", "project":
+		return cmdNS(args, streams)
+	case "inspect":
+		return cmdInspect(args, streams)
+	case "seed":
+		return cmdSeed(args, streams)
+	case "redis":
+		return cmdRedis(args, streams)
+	case "mail":
+		return cmdMail(args, streams)
+	case "otlp":
+		return cmdOTLP(args, streams)
+	default:
+		return usageError("unknown command %q (run 'midbox --help' for available commands)", cmd)
+	}
+}
+
+func wantsJSONLeadingPID(rest []string) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	if strings.HasPrefix(rest[0], "-") {
+		return wantsJSON("", rest)
+	}
+	return wantsJSON(rest[0], rest[1:])
+}
+
+func injectLeadingPID(sub, pidStr string, subArgs []string) []string {
+	switch sub {
+	case "config", "ns", "project":
+		if len(subArgs) == 0 {
+			return subArgs
+		}
+		if subArgs[0] == "-h" || subArgs[0] == "--help" || subArgs[0] == "help" || strings.HasPrefix(subArgs[0], "-") {
+			return subArgs
+		}
+		out := make([]string, 0, len(subArgs)+2)
+		out = append(out, subArgs[0], "--pid", pidStr)
+		out = append(out, subArgs[1:]...)
+		return out
+	case "mail", "otlp":
+		if len(subArgs) > 0 && (subArgs[0] == "-h" || subArgs[0] == "--help" || subArgs[0] == "help") {
+			return subArgs
+		}
+		if len(subArgs) > 0 && !strings.HasPrefix(subArgs[0], "-") {
+			out := make([]string, 0, len(subArgs)+2)
+			out = append(out, subArgs[0], "--pid", pidStr)
+			out = append(out, subArgs[1:]...)
+			return out
+		}
+		out := make([]string, 0, len(subArgs)+2)
+		out = append(out, "--pid", pidStr)
+		out = append(out, subArgs...)
+		return out
+	default:
+		out := make([]string, 0, len(subArgs)+2)
+		out = append(out, "--pid", pidStr)
+		out = append(out, subArgs...)
+		return out
+	}
+}
+
 func printRootHelp(w io.Writer) {
 	_, _ = fmt.Fprintf(w, `MidBox v%s — Single-binary embedded middleware stack & Agent-friendly CLI
 
 Usage:
-  midbox [serve flags]                    Start control plane in foreground (default)
+  midbox [serve flags]                        Start control plane in foreground (default)
   midbox <command> [arguments] [flags]
+  midbox <pid> <command> [arguments] [flags]  Target another running MidBox by PID without -i
 
 Daemon & Server:
   serve       Run control plane in the foreground
   up          Start detached background daemon and wait until healthy
-  down        Gracefully stop background daemon (local, -i <instance>, or --all)
+  down        Gracefully stop background daemon (local, <target...>, -i <instance>, or --all)
 
 Discovery & Environment:
-  status, ps  Show control plane overview and middleware status (use -a to list all instances)
-  health      Check or wait for control plane and middleware readiness
-  env         Emit connection strings (dotenv | export | json)
+  status, ps  Show control plane overview and middleware status ([target] or -a for all instances)
+  health      Check or wait for control plane and middleware readiness ([target])
+  env         Emit connection strings ([target], dotenv | export | json)
   list        List compiled-in middleware catalog (offline)
   describe    Self-discovery of CLI commands, services, options, and actions
 
@@ -161,6 +241,14 @@ Global Client Flags (control-plane commands):
   --config <path>           Path to midbox.json (env: MIDBOX_CONFIG)
   --timeout <duration>      HTTP request timeout (default 15s)
   --json                    Machine-readable JSON output (errors go to stderr as {"error":"..."})
+
+Cross-Instance Shortcuts (no -i needed):
+  midbox ps 28390                         Inspect another instance by PID, dir, basename, or addr
+  midbox env 28390 --format export        Export connection strings for another instance
+  midbox health 28390 --services redis    Check readiness of another instance
+  midbox down 28390 [29104 ...]           Stop one or more instances directly
+  midbox 28390 start redis                Prefix any control-plane command with a PID
+  midbox 28390 mail otp                   Run shortcuts against a specific PID
 
 Run 'midbox <command> --help' for command-specific flags and examples.
 `, version)

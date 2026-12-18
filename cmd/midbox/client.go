@@ -192,6 +192,33 @@ func defaultConfigPath() string {
 	return filepath.Join(wd, "midbox.json")
 }
 
+// pidFlagValue parses --pid and rejects specifying a target PID more than once
+// (e.g. combining a leading PID prefix with an explicit --pid flag).
+type pidFlagValue struct {
+	target *int
+	count  int
+}
+
+func (p *pidFlagValue) String() string {
+	if p == nil || p.target == nil {
+		return "0"
+	}
+	return strconv.Itoa(*p.target)
+}
+
+func (p *pidFlagValue) Set(s string) error {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return err
+	}
+	p.count++
+	if p.count > 1 {
+		return fmt.Errorf("cannot specify target PID more than once")
+	}
+	*p.target = n
+	return nil
+}
+
 // commonClientFlags holds flags shared by all control-plane client commands.
 type commonClientFlags struct {
 	fs       *flag.FlagSet
@@ -210,12 +237,31 @@ func (c *commonClientFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.addr, "addr", "", "Control plane address or URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)")
 	fs.StringVar(&c.instance, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)")
 	fs.StringVar(&c.instance, "i", "", "Alias for --instance")
-	fs.IntVar(&c.pid, "pid", 0, "Target MidBox instance by PID")
+	fs.Var(&pidFlagValue{target: &c.pid}, "pid", "Target MidBox instance by PID")
 	fs.StringVar(&c.ns, "ns", "", "Target namespace (env: MIDBOX_NS, default: active namespace)")
 	fs.StringVar(&c.project, "project", "", "Alias for --ns")
 	fs.StringVar(&c.config, "config", "", "Path to midbox.json for console_addr lookup (env: MIDBOX_CONFIG)")
 	fs.BoolVar(&c.jsonOut, "json", false, "Emit clean machine-readable JSON to stdout")
 	fs.DurationVar(&c.timeout, "timeout", 15*time.Second, "HTTP request timeout")
+}
+
+func (c *commonClientFlags) applyPositionalTarget(pos []string) error {
+	if len(pos) == 0 {
+		return nil
+	}
+	if len(pos) > 1 {
+		return usageError("expected at most 1 instance target, got %d: %s", len(pos), strings.Join(pos, " "))
+	}
+	addrSet, instanceSet, pidSet := c.visitedTargetFlags()
+	if pidSet || instanceSet || addrSet {
+		return usageError("cannot combine positional target with --instance/--pid/--addr")
+	}
+	target := strings.TrimSpace(pos[0])
+	if target == "" {
+		return usageError("invalid empty instance target")
+	}
+	c.instance = target
+	return nil
 }
 
 func (c *commonClientFlags) visitedTargetFlags() (addrSet, instanceSet, pidSet bool) {

@@ -72,12 +72,15 @@ make build
 ./dist/midbox up --enable redis,smtp,otlp --json
 ./dist/midbox health --wait 10s --services redis,smtp,otlp
 
-# 2. 全局进程发现与跨实例管理（在任意目录查看并操作本机所有 MidBox 实例）
+# 2. 全局进程发现与跨实例管理（在任意目录查看并操作本机所有 MidBox 实例，常用操作免 -i）
 ./dist/midbox ps -a                                # 列出本机全部运行中的实例（含 PID、端口、服务数与工作目录）
 ./dist/midbox ps -a --json                         # 机器可读全局实例列表
-./dist/midbox status -i my-api                     # 按目录名/路径/PID/地址远程查看指定实例
-./dist/midbox redis -i my-api SET session:k "ok"   # 跨目录操作另一实例的中间件
-./dist/midbox down -i my-api                       # 仅停止指定实例（或 --pid <PID>）
+./dist/midbox ps 28390                             # 直接传 PID/目录名/路径/地址查看指定实例（免 -i）
+./dist/midbox env 28390 --format export            # 直接导出指定实例的连接串环境变量
+./dist/midbox health 28390 --services redis        # 直接检查指定实例与中间件健康状态
+./dist/midbox 28390 start redis                    # 任意控制面命令前直接加 PID 远程执行（如 28390 mail otp）
+./dist/midbox redis -i my-api SET session:k "ok"   # 多参数命令也支持 -i 按目录名/名称跨实例操作
+./dist/midbox down 28390                           # 直接停止单个或多个指定实例（如 midbox down 28390 29104）
 ./dist/midbox down --all                           # 一键优雅停止本机全部 MidBox 实例
 
 # 3. 一键注入全部运行中中间件的连接串环境变量

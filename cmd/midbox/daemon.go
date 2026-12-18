@@ -520,7 +520,8 @@ func cmdDown(args []string, streams ioStreams) error {
 	var instanceFlag string
 	fs.StringVar(&instanceFlag, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr")
 	fs.StringVar(&instanceFlag, "i", "", "Alias for --instance")
-	pidFlag := fs.Int("pid", 0, "Target MidBox instance by PID")
+	var pidFlag int
+	fs.Var(&pidFlagValue{target: &pidFlag}, "pid", "Target MidBox instance by PID")
 	var allFlag bool
 	fs.BoolVar(&allFlag, "all", false, "Stop all running MidBox instances on this machine")
 	fs.BoolVar(&allFlag, "a", false, "Alias for --all")
@@ -535,9 +536,6 @@ func cmdDown(args []string, streams ioStreams) error {
 	}
 	if err != nil {
 		return usageError("%v", err)
-	}
-	if len(pos) > 0 {
-		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
 	var pidSet, instanceSet, pidFileSet, dataSet bool
@@ -555,8 +553,8 @@ func cmdDown(args []string, streams ioStreams) error {
 	})
 
 	instanceSelector := strings.TrimSpace(instanceFlag)
-	if pidSet && *pidFlag <= 0 {
-		return usageError("invalid --pid %d (must be positive)", *pidFlag)
+	if pidSet && pidFlag <= 0 {
+		return usageError("invalid --pid %d (must be positive)", pidFlag)
 	}
 	if instanceSet && instanceSelector == "" {
 		return usageError("invalid empty --instance selector")
@@ -573,6 +571,22 @@ func cmdDown(args []string, streams ioStreams) error {
 	if (pidSet || instanceSet) && pidFileSet {
 		return usageError("cannot combine --pid-file with --instance/--pid")
 	}
+	if len(pos) > 0 {
+		if allFlag {
+			return usageError("cannot combine positional targets with --all")
+		}
+		if pidSet || instanceSet {
+			return usageError("cannot combine positional targets with --instance/--pid")
+		}
+		if pidFileSet {
+			return usageError("cannot combine positional targets with --pid-file")
+		}
+		for _, target := range pos {
+			if strings.TrimSpace(target) == "" {
+				return usageError("invalid empty instance target")
+			}
+		}
+	}
 
 	waitLimit := *timeout
 	if waitLimit <= 0 {
@@ -584,7 +598,16 @@ func cmdDown(args []string, streams ioStreams) error {
 		return cmdDownAll(streams, waitLimit, *force, *jsonOut)
 	}
 
-	// Mode 2: `midbox down -i <selector>` / `--pid <pid>` (or MIDBOX_INSTANCE when no local overrides passed).
+	// Mode 1b: `midbox down <target1> <target2> ...` stops multiple targets cleanly.
+	if len(pos) > 1 {
+		return cmdDownTargets(pos, streams, waitLimit, *force, *jsonOut)
+	}
+	if len(pos) == 1 {
+		instanceSelector = strings.TrimSpace(pos[0])
+		instanceSet = true
+	}
+
+	// Mode 2: `midbox down <target>` / `-i <selector>` / `--pid <pid>` (or MIDBOX_INSTANCE when no local overrides passed).
 	if !instanceSet && !pidSet && !pidFileSet && !dataSet {
 		if envInst := strings.TrimSpace(os.Getenv("MIDBOX_INSTANCE")); envInst != "" {
 			instanceSelector = envInst
@@ -592,7 +615,7 @@ func cmdDown(args []string, streams ioStreams) error {
 		}
 	}
 	if pidSet || instanceSet {
-		inst, _, err := resolveInstanceSelector(context.Background(), instanceSelector, *pidFlag, false)
+		inst, _, err := resolveInstanceSelector(context.Background(), instanceSelector, pidFlag, false)
 		if err != nil {
 			return runtimeError("%v", err)
 		}
@@ -677,6 +700,104 @@ func cmdDown(args []string, streams ioStreams) error {
 		})
 	}
 	_, _ = fmt.Fprintf(streams.out, "midbox stopped (pid=%d)\n", meta.PID)
+	return nil
+}
+
+func cmdDownTargets(targets []string, streams ioStreams, waitLimit time.Duration, force bool, jsonOut bool) error {
+	instances := discoverGlobalInstances(context.Background())
+
+	type resolvedTarget struct {
+		selector string
+		inst     discoveredInstance
+	}
+	var toStop []resolvedTarget
+	seenPID := make(map[int]bool, len(targets))
+	failedList := make([]map[string]any, 0)
+	var errMsgs []string
+
+	for _, rawTarget := range targets {
+		sel := strings.TrimSpace(rawTarget)
+		inst, _, err := matchInstanceSelector(instances, sel, 0, false)
+		if err != nil {
+			failedList = append(failedList, map[string]any{
+				"target": sel,
+				"error":  err.Error(),
+			})
+			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", sel, err))
+			continue
+		}
+		if seenPID[inst.PID] {
+			continue
+		}
+		seenPID[inst.PID] = true
+		toStop = append(toStop, resolvedTarget{selector: sel, inst: inst})
+	}
+
+	type stopOutcome struct {
+		target  resolvedTarget
+		stopped bool
+		err     error
+	}
+	outcomes := make([]stopOutcome, len(toStop))
+	var wg sync.WaitGroup
+	for i, rt := range toStop {
+		wg.Add(1)
+		go func(idx int, item resolvedTarget) {
+			defer wg.Done()
+			meta := pidMetadata{PID: item.inst.PID, Addr: item.inst.Addr, WorkDir: item.inst.WorkDir, Exe: item.inst.exe}
+			stopped, err := stopMidboxProcess(item.inst.PID, meta, item.inst.PIDFile, waitLimit, force)
+			outcomes[idx] = stopOutcome{target: item, stopped: stopped, err: err}
+		}(i, rt)
+	}
+	wg.Wait()
+
+	stoppedList := make([]map[string]any, 0, len(outcomes))
+	for _, o := range outcomes {
+		if o.err != nil {
+			failedList = append(failedList, map[string]any{
+				"target":  o.target.selector,
+				"pid":     o.target.inst.PID,
+				"addr":    o.target.inst.Addr,
+				"workdir": o.target.inst.WorkDir,
+				"error":   o.err.Error(),
+			})
+			errMsgs = append(errMsgs, fmt.Sprintf("pid=%d: %v", o.target.inst.PID, o.err))
+			continue
+		}
+		if o.stopped {
+			stoppedList = append(stoppedList, map[string]any{
+				"pid":      o.target.inst.PID,
+				"addr":     o.target.inst.Addr,
+				"workdir":  o.target.inst.WorkDir,
+				"pid_file": o.target.inst.PIDFile,
+			})
+		}
+	}
+
+	if jsonOut {
+		if err := writePrettyJSON(streams.out, map[string]any{
+			"stopped": stoppedList,
+			"failed":  failedList,
+		}); err != nil {
+			return runtimeError("encode down output: %v", err)
+		}
+		if len(failedList) > 0 {
+			return runtimeError("failed to stop %d MidBox target(s): %s", len(failedList), strings.Join(errMsgs, "; "))
+		}
+		return nil
+	}
+
+	for _, s := range stoppedList {
+		_, _ = fmt.Fprintf(streams.out, "stopped midbox pid=%v addr=%v workdir=%v\n", s["pid"], s["addr"], s["workdir"])
+	}
+	if len(failedList) > 0 {
+		return runtimeError("failed to stop %d MidBox target(s): %s", len(failedList), strings.Join(errMsgs, "; "))
+	}
+	if len(stoppedList) == 0 {
+		_, _ = fmt.Fprintln(streams.out, "No running MidBox instances stopped.")
+	} else {
+		_, _ = fmt.Fprintf(streams.out, "stopped %d MidBox instance(s)\n", len(stoppedList))
+	}
 	return nil
 }
 
@@ -786,10 +907,18 @@ Flags:
 }
 
 func printDownHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox down [flags]
+	_, _ = fmt.Fprint(w, `Usage: midbox down [target...] [flags]
 
-Gracefully stop a running MidBox daemon (local PID file by default, a specific instance via
--i/--instance/--pid, or all instances via -a/--all). Idempotent if not running.
+Gracefully stop a running MidBox daemon (local PID file by default, one or more positional
+targets <pid|dir|name|addr>, a targeted instance via -i/--instance/--pid, or all instances
+via -a/--all). Idempotent if the local daemon is not running.
+
+Examples:
+  midbox down
+  midbox down 28390
+  midbox down 28390 29104
+  midbox down other-repo
+  midbox down --all
 
 Flags:
   --instance, -i <sel>  Stop a discovered instance by PID, workdir, basename, or addr

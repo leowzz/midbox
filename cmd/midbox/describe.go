@@ -121,10 +121,10 @@ func buildFullDescription() fullDescription {
 		Commands: []cliCommandDesc{
 			{Name: "serve", Usage: "midbox serve [--config ...] [--addr ...] [--data ...] [--ns ...] [--enable a,b] [--no-autostart] [--debug]", Summary: "Run MidBox control plane in the foreground"},
 			{Name: "up", Usage: "midbox up [--enable a,b] [--ns ...] [--addr ...] [--wait 10s] [--log-file ...] [--pid-file ...] [--json]", Summary: "Start MidBox as a background daemon and wait until healthy (idempotent if already running)"},
-			{Name: "down", Usage: "midbox down [-i <sel>|--pid <pid>|-a|--all] [--pid-file ...] [--config ...] [--data ...] [--timeout 10s] [--force] [--json]", Summary: "Gracefully stop the local MidBox daemon, a targeted instance (-i/--pid), or all instances (--all)"},
-			{Name: "status", Aliases: []string{"ps"}, Usage: "midbox status [-a|--all] [-i <sel>|--pid <pid>] [--ns ...] [--addr ...] [--json]", Summary: "Show control plane overview and service states, or list all running MidBox instances (-a/--all)"},
-			{Name: "health", Usage: "midbox health [--wait 10s] [--services redis,smtp] [--ns ...] [--json]", Summary: "Check or wait for control plane and middleware readiness"},
-			{Name: "env", Usage: "midbox env [--format dotenv|export|json] [--services a,b] [--all] [--ns ...]", Summary: "Emit connection string environment variables for running services"},
+			{Name: "down", Usage: "midbox down [target...] [-i <sel>|--pid <pid>|-a|--all] [--pid-file ...] [--config ...] [--data ...] [--timeout 10s] [--force] [--json]", Summary: "Gracefully stop the local MidBox daemon, one or more positional targets, a targeted instance (-i/--pid), or all instances (--all)"},
+			{Name: "status", Aliases: []string{"ps"}, Usage: "midbox status [target] [-a|--all] [-i <sel>|--pid <pid>] [--ns ...] [--addr ...] [--json]", Summary: "Show control plane overview and service states (optionally for [target]), or list all running MidBox instances (-a/--all)"},
+			{Name: "health", Usage: "midbox health [target] [--wait 10s] [--services redis,smtp] [--ns ...] [--json]", Summary: "Check or wait for control plane and middleware readiness (optionally for [target])"},
+			{Name: "env", Usage: "midbox env [target] [--format dotenv|export|json] [--services a,b] [--all] [--ns ...]", Summary: "Emit connection string environment variables for running services (optionally for [target])"},
 			{Name: "start", Usage: "midbox start <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Start one or more middlewares (or all)"},
 			{Name: "stop", Usage: "midbox stop <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Stop one or more middlewares (or all)"},
 			{Name: "restart", Usage: "midbox restart <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Restart one or more middlewares (or all running)"},
@@ -318,6 +318,10 @@ func printFullDescriptionText(streams ioStreams, d fullDescription) {
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_REGISTRY_DIR  Override global per-user instance registry directory")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_NS            Target namespace (overridden by --ns / --project)")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG        Path to midbox.json (overridden by --config)")
+	_, _ = fmt.Fprintln(streams.out, "\nCross-Instance Targeting (no -i needed):")
+	_, _ = fmt.Fprintln(streams.out, "  midbox ps|status|health|env <pid|dir|name|addr> [flags]")
+	_, _ = fmt.Fprintln(streams.out, "  midbox down <target1> [target2 ...] [flags]")
+	_, _ = fmt.Fprintln(streams.out, "  midbox <pid> <command> [args...] [flags]  (e.g. midbox 28390 start redis, midbox 28390 mail otp)")
 	_, _ = fmt.Fprintln(streams.out, "\nCommands:")
 	for _, c := range d.Commands {
 		_, _ = fmt.Fprintf(streams.out, "  %-10s %s\n", c.Name, c.Summary)

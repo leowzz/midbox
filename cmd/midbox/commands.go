@@ -62,10 +62,16 @@ func cmdStatus(args []string, streams ioStreams) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprint(streams.out, `Usage: midbox status [flags]   (alias: ps)
+		_, _ = fmt.Fprint(streams.out, `Usage: midbox status [target] [flags]   (alias: ps)
 
 Show MidBox control plane overview and middleware service status.
-Use -a / --all to discover all MidBox instances running on this machine.
+Pass an optional target (<pid|dir|name|addr>) to inspect another instance without -i,
+or use -a / --all to discover all MidBox instances running on this machine.
+
+Examples:
+  midbox ps -a
+  midbox ps 28390
+  midbox status other-repo --json
 
 Flags:
   --all, -a                 List all discovered MidBox instances with PID and working directory
@@ -82,8 +88,14 @@ Flags:
 	if err != nil {
 		return usageError("%v", err)
 	}
-	if len(pos) > 0 {
-		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
+	if len(pos) > 1 {
+		return usageError("expected at most 1 instance target, got %d: %s", len(pos), strings.Join(pos, " "))
+	}
+	if len(pos) == 1 && allFlag {
+		return usageError("cannot combine positional target with --all")
+	}
+	if err := cf.applyPositionalTarget(pos); err != nil {
+		return err
 	}
 
 	if allFlag {
@@ -194,10 +206,15 @@ func cmdHealth(args []string, streams ioStreams) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprint(streams.out, `Usage: midbox health [flags]
+		_, _ = fmt.Fprint(streams.out, `Usage: midbox health [target] [flags]
 
 Check control plane health and optionally wait until listed middlewares are running.
+Pass an optional target (<pid|dir|name|addr>) to check another instance without -i.
 Exits 0 when ready, 1 on unhealthy/timeout.
+
+Examples:
+  midbox health --wait 10s --services redis,smtp
+  midbox health 28390 --services redis
 
 Flags:
   --wait <duration>       Poll until healthy or timeout (default 0, single check)
@@ -215,8 +232,8 @@ Flags:
 	if err != nil {
 		return usageError("%v", err)
 	}
-	if len(pos) > 0 {
-		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
+	if err := cf.applyPositionalTarget(pos); err != nil {
+		return err
 	}
 
 	requiredSvcs := splitCSV(*servicesFlag)
@@ -323,10 +340,11 @@ func cmdEnv(args []string, streams ioStreams) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprint(streams.out, `Usage: midbox env [flags]
+		_, _ = fmt.Fprint(streams.out, `Usage: midbox env [target] [flags]
 
 Emit ready-to-use environment variables / connection strings for running middlewares.
-Use with: eval "$(midbox env --format export)"
+Pass an optional target (<pid|dir|name|addr>) to export from another instance without -i.
+Use with: eval "$(midbox env --format export)" or eval "$(midbox env 28390 --format export)"
 
 Flags:
   --format <fmt>          Output format: dotenv (default), export, json
@@ -345,8 +363,8 @@ Flags:
 	if err != nil {
 		return usageError("%v", err)
 	}
-	if len(pos) > 0 {
-		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
+	if err := cf.applyPositionalTarget(pos); err != nil {
+		return err
 	}
 
 	format := strings.ToLower(strings.TrimSpace(*formatFlag))
