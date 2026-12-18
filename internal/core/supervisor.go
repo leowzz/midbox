@@ -66,14 +66,16 @@ type SystemOverview struct {
 
 // Supervisor orchestrates middleware lifecycles across isolated projects.
 type Supervisor struct {
-	mu        sync.RWMutex
-	cfgMgr    *config.Manager
-	registry  *Registry
-	logger    *slog.Logger
-	version   string
-	startedAt time.Time
-	instances map[instanceKey]*managedInstance
-	telemetry *TelemetryHub
+	mu          sync.RWMutex
+	cfgMgr      *config.Manager
+	registry    *Registry
+	logger      *slog.Logger
+	version     string
+	startedAt   time.Time
+	instances   map[instanceKey]*managedInstance
+	telemetry   *TelemetryHub
+	opsSampleMu sync.Mutex
+	opsSamples  map[instanceKey]opsRateSample
 }
 
 // NewSupervisor creates the control plane orchestrator.
@@ -82,12 +84,13 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 		logger = slog.Default()
 	}
 	s := &Supervisor{
-		cfgMgr:    cfgMgr,
-		registry:  registry,
-		logger:    logger,
-		version:   version,
-		startedAt: time.Now(),
-		instances: make(map[instanceKey]*managedInstance),
+		cfgMgr:     cfgMgr,
+		registry:   registry,
+		logger:     logger,
+		version:    version,
+		startedAt:  time.Now(),
+		instances:  make(map[instanceKey]*managedInstance),
+		opsSamples: make(map[instanceKey]opsRateSample),
 	}
 	s.telemetry = NewTelemetryHub(s.collectSelfMonitorMetrics)
 	s.logger = WrapLoggerWithTelemetry(logger, s)

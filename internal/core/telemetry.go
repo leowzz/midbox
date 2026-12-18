@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"runtime"
 	"sort"
 	"sync"
@@ -430,7 +431,69 @@ func (s *Supervisor) selfResourceAttrs() map[string]any {
 	}
 }
 
+type opsRateSample struct {
+	totalOps int64
+	at       time.Time
+}
+
+type serviceMetricSample struct {
+	key instanceKey
+	m   ServiceMetrics
+}
+
+func (s *Supervisor) computeIntervalOpsRates(samples []serviceMetricSample, nowTime time.Time) []float64 {
+	s.opsSampleMu.Lock()
+	defer s.opsSampleMu.Unlock()
+
+	if s.opsSamples == nil {
+		s.opsSamples = make(map[instanceKey]opsRateSample, len(samples))
+	}
+
+	activeKeys := make(map[instanceKey]struct{}, len(samples))
+	rates := make([]float64, len(samples))
+
+	for i, sample := range samples {
+		activeKeys[sample.key] = struct{}{}
+		rate := sample.m.OpsPerSec
+		if prev, ok := s.opsSamples[sample.key]; ok {
+			if dt := nowTime.Sub(prev.at).Seconds(); dt > 0 {
+				delta := sample.m.TotalOps - prev.totalOps
+				if delta < 0 {
+					// Service restarted and its monotonic counter reset; treat TotalOps as the delta since restart.
+					delta = sample.m.TotalOps
+				}
+				if delta < 0 {
+					delta = 0
+				}
+				rate = math.Round((float64(delta)/dt)*100) / 100
+				s.opsSamples[sample.key] = opsRateSample{
+					totalOps: sample.m.TotalOps,
+					at:       nowTime,
+				}
+			}
+		} else {
+			s.opsSamples[sample.key] = opsRateSample{
+				totalOps: sample.m.TotalOps,
+				at:       nowTime,
+			}
+		}
+		rates[i] = rate
+	}
+
+	for key := range s.opsSamples {
+		if _, ok := activeKeys[key]; !ok {
+			delete(s.opsSamples, key)
+		}
+	}
+
+	return rates
+}
+
 func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
+	return s.collectSelfMonitorMetricsAt(time.Now())
+}
+
+func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryMetric {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 
@@ -460,7 +523,16 @@ func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
 		return running[i].service < running[j].service
 	})
 
-	now := time.Now().UnixNano()
+	samples := make([]serviceMetricSample, len(running))
+	for i, entry := range running {
+		samples[i] = serviceMetricSample{
+			key: instanceKey{project: entry.project, service: entry.service},
+			m:   entry.inst.Metrics(),
+		}
+	}
+	rates := s.computeIntervalOpsRates(samples, nowTime)
+
+	now := nowTime.UnixNano()
 	resAttrs := s.selfResourceAttrs()
 	metrics := make([]TelemetryMetric, 0, 3+len(running)*6)
 
@@ -497,8 +569,8 @@ func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
 		},
 	)
 
-	for _, entry := range running {
-		m := entry.inst.Metrics()
+	for i, entry := range running {
+		m := samples[i].m
 		attrs := map[string]any{
 			"midbox.project": entry.project,
 			"midbox.service": entry.service,
@@ -517,12 +589,12 @@ func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
 			},
 			TelemetryMetric{
 				Name:               "midbox.service.ops_per_sec",
-				Description:        "Current operations per second of middleware instance",
+				Description:        "Operations per second of middleware instance across the scrape interval",
 				Unit:               "ops/s",
 				Type:               "gauge",
 				Service:            "midbox",
 				TimeUnixNano:       now,
-				Value:              m.OpsPerSec,
+				Value:              rates[i],
 				Attributes:         attrs,
 				ResourceAttributes: resAttrs,
 			},
