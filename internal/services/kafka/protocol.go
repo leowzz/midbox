@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -24,26 +25,37 @@ type requestContext struct {
 // dispatchRequest parses a single Kafka wire request frame (without the 4-byte length prefix)
 // and returns the full response frame payload (starting with correlation_id) or sendResp=false for acks=0 Produce.
 func (s *Service) dispatchRequest(frame []byte, clientHost string) ([]byte, bool, error) {
+	resp, sendResp, apiKey, stopping, err := s.dispatchRequestInner(frame, clientHost)
+	if err != nil && !stopping {
+		s.logger.WarnLimited("protocol.error", err.Error(), map[string]any{
+			"api_key": int(apiKey),
+			"err":     err.Error(),
+		})
+	}
+	return resp, sendResp, err
+}
+
+func (s *Service) dispatchRequestInner(frame []byte, clientHost string) ([]byte, bool, int16, bool, error) {
 	s.lifecycleMu.RLock()
 	defer s.lifecycleMu.RUnlock()
 	if !s.running.Load() || s.logs == nil || s.groups == nil {
-		return nil, false, fmt.Errorf("kafka broker stopping")
+		return nil, false, -1, true, fmt.Errorf("kafka broker stopping")
 	}
 	if len(frame) < 8 {
-		return nil, false, errShortBuffer
+		return nil, false, -1, false, errShortBuffer
 	}
 	r := newWireReader(frame)
 	apiKey, err := r.readInt16()
 	if err != nil {
-		return nil, false, err
+		return nil, false, -1, false, err
 	}
 	apiVersion, err := r.readInt16()
 	if err != nil {
-		return nil, false, err
+		return nil, false, apiKey, false, err
 	}
 	corrID, err := r.readInt32()
 	if err != nil {
-		return nil, false, err
+		return nil, false, apiKey, false, err
 	}
 
 	// Special KIP-511 handling for ApiVersions with an unsupported version (e.g. v4 from newer clients):
@@ -58,17 +70,17 @@ func (s *Service) dispatchRequest(frame []byte, clientHost string) ([]byte, bool
 			w.writeInt16(api.MinVersion)
 			w.writeInt16(api.MaxVersion)
 		}
-		return w.bytes(), true, nil
+		return w.bytes(), true, apiKey, false, nil
 	}
 
 	clientID, _, err := r.readNullableString()
 	if err != nil {
-		return nil, false, err
+		return nil, false, apiKey, false, err
 	}
 	flex := isFlexibleRequest(apiKey, apiVersion)
 	if flex {
 		if err := r.skipTaggedFields(); err != nil {
-			return nil, false, err
+			return nil, false, apiKey, false, err
 		}
 	}
 
@@ -81,62 +93,67 @@ func (s *Service) dispatchRequest(frame []byte, clientHost string) ([]byte, bool
 		flex:          flex,
 	}
 
+	var (
+		resp     []byte
+		sendResp bool
+	)
 	switch apiKey {
 	case APISaslHandshake:
-		return s.handleSaslHandshake(rc, r)
+		resp, sendResp, err = s.handleSaslHandshake(rc, r)
 	case APISaslAuthenticate:
-		return s.handleSaslAuthenticate(rc, r)
+		resp, sendResp, err = s.handleSaslAuthenticate(rc, r)
 	case APIApiVersions:
-		return s.handleApiVersions(rc, r)
+		resp, sendResp, err = s.handleApiVersions(rc, r)
 	case APIMetadata:
-		return s.handleMetadata(rc, r)
+		resp, sendResp, err = s.handleMetadata(rc, r)
 	case APIProduce:
-		return s.handleProduce(rc, r)
+		resp, sendResp, err = s.handleProduce(rc, r)
 	case APIFetch:
-		return s.handleFetch(rc, r)
+		resp, sendResp, err = s.handleFetch(rc, r)
 	case APIListOffsets:
-		return s.handleListOffsets(rc, r)
+		resp, sendResp, err = s.handleListOffsets(rc, r)
 	case APIFindCoordinator:
-		return s.handleFindCoordinator(rc, r)
+		resp, sendResp, err = s.handleFindCoordinator(rc, r)
 	case APIJoinGroup:
-		return s.handleJoinGroup(rc, r)
+		resp, sendResp, err = s.handleJoinGroup(rc, r)
 	case APIHeartbeat:
-		return s.handleHeartbeat(rc, r)
+		resp, sendResp, err = s.handleHeartbeat(rc, r)
 	case APILeaveGroup:
-		return s.handleLeaveGroup(rc, r)
+		resp, sendResp, err = s.handleLeaveGroup(rc, r)
 	case APISyncGroup:
-		return s.handleSyncGroup(rc, r)
+		resp, sendResp, err = s.handleSyncGroup(rc, r)
 	case APIOffsetCommit:
-		return s.handleOffsetCommit(rc, r)
+		resp, sendResp, err = s.handleOffsetCommit(rc, r)
 	case APIOffsetFetch:
-		return s.handleOffsetFetch(rc, r)
+		resp, sendResp, err = s.handleOffsetFetch(rc, r)
 	case APIDescribeGroups:
-		return s.handleDescribeGroups(rc, r)
+		resp, sendResp, err = s.handleDescribeGroups(rc, r)
 	case APIListGroups:
-		return s.handleListGroups(rc, r)
+		resp, sendResp, err = s.handleListGroups(rc, r)
 	case APICreateTopics:
-		return s.handleCreateTopics(rc, r)
+		resp, sendResp, err = s.handleCreateTopics(rc, r)
 	case APIDeleteTopics:
-		return s.handleDeleteTopics(rc, r)
+		resp, sendResp, err = s.handleDeleteTopics(rc, r)
 	case APIDeleteRecords:
-		return s.handleDeleteRecords(rc, r)
+		resp, sendResp, err = s.handleDeleteRecords(rc, r)
 	case APIInitProducerID:
-		return s.handleInitProducerID(rc, r)
+		resp, sendResp, err = s.handleInitProducerID(rc, r)
 	case APIDescribeConfigs:
-		return s.handleDescribeConfigs(rc, r)
+		resp, sendResp, err = s.handleDescribeConfigs(rc, r)
 	case APIAlterConfigs:
-		return s.handleAlterConfigs(rc, r)
+		resp, sendResp, err = s.handleAlterConfigs(rc, r)
 	case APICreatePartitions:
-		return s.handleCreatePartitions(rc, r)
+		resp, sendResp, err = s.handleCreatePartitions(rc, r)
 	case APIDeleteGroups:
-		return s.handleDeleteGroups(rc, r)
+		resp, sendResp, err = s.handleDeleteGroups(rc, r)
 	case APIIncrementalAlterConfigs:
-		return s.handleIncrementalAlterConfigs(rc, r)
+		resp, sendResp, err = s.handleIncrementalAlterConfigs(rc, r)
 	case APIDescribeCluster:
-		return s.handleDescribeCluster(rc, r)
+		resp, sendResp, err = s.handleDescribeCluster(rc, r)
 	default:
-		return nil, false, fmt.Errorf("unsupported kafka api key %d (v%d)", apiKey, apiVersion)
+		return nil, false, apiKey, false, fmt.Errorf("unsupported kafka api key %d (v%d)", apiKey, apiVersion)
 	}
+	return resp, sendResp, apiKey, false, err
 }
 
 func beginResponse(rc requestContext, capHint int) *wireWriter {
@@ -396,6 +413,17 @@ func (s *Service) handleProduce(rc requestContext, r *wireReader) ([]byte, bool,
 
 			recs, code, decErr := decodeRecords(rawRecords)
 			if decErr != nil {
+				if code == ErrUnsupportedCompression {
+					codec := -1
+					var uce unsupportedCompressionError
+					if errors.As(decErr, &uce) {
+						codec = int(uce.codec)
+					}
+					s.logger.WarnLimited("compression.unsupported", decErr.Error(), map[string]any{
+						"codec": codec,
+						"topic": topicName,
+					})
+				}
 				msg := decErr.Error()
 				tr.partitions = append(tr.partitions, partResp{
 					index:     partIdx,

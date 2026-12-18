@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 type CommittedOffset struct {
@@ -51,6 +53,7 @@ type GroupCoordinator struct {
 	mu          sync.Mutex
 	offsetsPath string
 	groups      map[string]*ConsumerGroup
+	logger      *core.ServiceLogger
 	memberSeq   atomic.Uint64
 }
 
@@ -148,7 +151,6 @@ func (gc *GroupCoordinator) JoinGroup(
 		return JoinGroupResult{ErrorCode: ErrInvalidGroupID}
 	}
 	gc.mu.Lock()
-	defer gc.mu.Unlock()
 
 	g := gc.getOrCreateGroupLocked(groupID)
 	if sessionTimeoutMs <= 0 {
@@ -203,11 +205,13 @@ func (gc *GroupCoordinator) JoinGroup(
 	}
 
 	// Advance generation whenever membership changes or group was empty/rebalancing.
+	rebalanced := false
 	if !existed || g.State != "CompletingRebalance" {
 		g.GenerationID++
 		g.State = "CompletingRebalance"
 		// Reset sync notification channel for new generation.
 		g.syncCh = make(chan struct{})
+		rebalanced = true
 	}
 
 	var members []*GroupMember
@@ -223,7 +227,8 @@ func (gc *GroupCoordinator) JoinGroup(
 		sort.Slice(members, func(i, j int) bool { return members[i].MemberID < members[j].MemberID })
 	}
 
-	return JoinGroupResult{
+	memberCount := len(g.Members)
+	res := JoinGroupResult{
 		ErrorCode:    ErrNone,
 		GenerationID: g.GenerationID,
 		ProtocolType: g.ProtocolType,
@@ -232,6 +237,16 @@ func (gc *GroupCoordinator) JoinGroup(
 		MemberID:     memberID,
 		Members:      members,
 	}
+	gc.mu.Unlock()
+
+	if rebalanced {
+		gc.logger.Info("group.rebalance", fmt.Sprintf("consumer group %q rebalanced to generation %d (%d members)", groupID, res.GenerationID, memberCount), map[string]any{
+			"group_id":   groupID,
+			"generation": int(res.GenerationID),
+			"members":    memberCount,
+		})
+	}
+	return res
 }
 
 // syncWaitTimeout controls how long a follower SyncGroup waits for the leader's assignments.
@@ -344,10 +359,10 @@ func (gc *GroupCoordinator) Heartbeat(groupID string, generationID int32, member
 
 func (gc *GroupCoordinator) LeaveGroup(groupID string, memberIDs []string) (int16, map[string]int16) {
 	gc.mu.Lock()
-	defer gc.mu.Unlock()
 	res := make(map[string]int16, len(memberIDs))
 	g, ok := gc.groups[groupID]
 	if !ok {
+		gc.mu.Unlock()
 		for _, mid := range memberIDs {
 			res[mid] = ErrUnknownMemberID
 		}
@@ -366,6 +381,9 @@ func (gc *GroupCoordinator) LeaveGroup(groupID string, memberIDs []string) (int1
 			res[mid] = ErrUnknownMemberID
 		}
 	}
+	var rebalanced bool
+	var gen int32
+	var memberCount int
 	if removed {
 		if len(g.Members) == 0 {
 			g.State = "Empty"
@@ -379,7 +397,19 @@ func (gc *GroupCoordinator) LeaveGroup(groupID string, memberIDs []string) (int1
 			}
 			g.GenerationID++
 			g.State = "PreparingRebalance"
+			rebalanced = true
+			gen = g.GenerationID
+			memberCount = len(g.Members)
 		}
+	}
+	gc.mu.Unlock()
+
+	if rebalanced {
+		gc.logger.Info("group.rebalance", fmt.Sprintf("consumer group %q rebalanced to generation %d (%d members)", groupID, gen, memberCount), map[string]any{
+			"group_id":   groupID,
+			"generation": int(gen),
+			"members":    memberCount,
+		})
 	}
 	return ErrNone, res
 }
@@ -536,8 +566,19 @@ func (gc *GroupCoordinator) DeleteGroups(groupIDs []string) []int16 {
 }
 
 func (gc *GroupCoordinator) ReapExpired() {
+	type expiredEv struct {
+		groupID  string
+		memberID string
+	}
+	type rebalanceEv struct {
+		groupID    string
+		generation int32
+		members    int
+	}
+	var expired []expiredEv
+	var rebalances []rebalanceEv
+
 	gc.mu.Lock()
-	defer gc.mu.Unlock()
 	now := time.Now()
 	for _, g := range gc.groups {
 		removed := false
@@ -549,6 +590,7 @@ func (gc *GroupCoordinator) ReapExpired() {
 			if now.Sub(m.LastHeartbeat) > timeout {
 				delete(g.Members, mid)
 				removed = true
+				expired = append(expired, expiredEv{groupID: g.GroupID, memberID: mid})
 				if g.LeaderID == mid {
 					g.LeaderID = ""
 				}
@@ -567,7 +609,27 @@ func (gc *GroupCoordinator) ReapExpired() {
 				}
 				g.GenerationID++
 				g.State = "PreparingRebalance"
+				rebalances = append(rebalances, rebalanceEv{
+					groupID:    g.GroupID,
+					generation: g.GenerationID,
+					members:    len(g.Members),
+				})
 			}
 		}
+	}
+	gc.mu.Unlock()
+
+	for _, ev := range expired {
+		gc.logger.Warn("group.member_expired", fmt.Sprintf("consumer group %q member %q expired", ev.groupID, ev.memberID), map[string]any{
+			"group_id":  ev.groupID,
+			"member_id": ev.memberID,
+		})
+	}
+	for _, ev := range rebalances {
+		gc.logger.Info("group.rebalance", fmt.Sprintf("consumer group %q rebalanced to generation %d (%d members)", ev.groupID, ev.generation, ev.members), map[string]any{
+			"group_id":   ev.groupID,
+			"generation": int(ev.generation),
+			"members":    ev.members,
+		})
 	}
 }

@@ -258,12 +258,17 @@ func (a *aofWriter) currentRewriteWaiter() (*rewriteWaiter, error) {
 // then atomically drains the final delta, syncs, swaps the live AOF file, and reopens it.
 // Must only be called after BeginRewrite() returned true.
 func (a *aofWriter) finishRewrite(cmds [][]string) error {
+	_, _, err := a.finishRewriteWithStats(cmds)
+	return err
+}
+
+func (a *aofWriter) finishRewriteWithStats(cmds [][]string) (int64, bool, error) {
 	defer a.rewriteWG.Done()
 
 	tmpPath := a.path + ".rewrite.tmp"
 	var tmpFile *os.File
 
-	cleanupFail := func(err error) error {
+	cleanupFail := func(err error) (int64, bool, error) {
 		if tmpFile != nil {
 			_ = tmpFile.Close()
 			tmpFile = nil
@@ -280,7 +285,7 @@ func (a *aofWriter) finishRewrite(cmds [][]string) error {
 			waiter.err = err
 			close(waiter.done)
 		}
-		return err
+		return 0, false, err
 	}
 
 	a.mu.Lock()
@@ -430,7 +435,7 @@ func (a *aofWriter) finishRewrite(cmds [][]string) error {
 			waiter.err = reopenErr
 			close(waiter.done)
 		}
-		return reopenErr
+		return 0, false, reopenErr
 	}
 
 	a.file = f
@@ -450,7 +455,7 @@ func (a *aofWriter) finishRewrite(cmds [][]string) error {
 		waiter.err = nil
 		close(waiter.done)
 	}
-	return nil
+	return written, true, nil
 }
 
 func (a *aofWriter) Size() int64 {

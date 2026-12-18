@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
@@ -21,6 +23,7 @@ const (
 
 type httpHandler struct {
 	engine  *Engine
+	logger  *core.ServiceLogger
 	onOp    func()
 	onError func()
 }
@@ -1092,6 +1095,7 @@ func (h *httpHandler) handleSearch(w http.ResponseWriter, r *http.Request, patte
 		var err error
 		raw, err = io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
 		if err != nil {
+			h.logQueryError(pattern, http.StatusBadRequest, err.Error())
 			h.writeESError(w, http.StatusBadRequest, "parsing_exception", err.Error())
 			return
 		}
@@ -1101,7 +1105,9 @@ func (h *httpHandler) handleSearch(w http.ResponseWriter, r *http.Request, patte
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		if err := dec.Decode(&req); err != nil {
-			h.writeESError(w, http.StatusBadRequest, "parsing_exception", "invalid search JSON: "+err.Error())
+			reason := "invalid search JSON: " + err.Error()
+			h.logQueryError(pattern, http.StatusBadRequest, reason)
+			h.writeESError(w, http.StatusBadRequest, "parsing_exception", reason)
 			return
 		}
 	}
@@ -1156,11 +1162,15 @@ func (h *httpHandler) handleSearch(w http.ResponseWriter, r *http.Request, patte
 	if scrollParam := q.Get("scroll"); scrollParam != "" {
 		ttl, err := parseESDuration(scrollParam)
 		if err != nil {
+			status, _ := classifyError(err)
+			h.logQueryError(pattern, status, err.Error())
 			h.writeEngineError(w, err)
 			return
 		}
 		resp, err := h.engine.SearchScrollInit(pattern, req, ttl)
 		if err != nil {
+			status, _ := classifyError(err)
+			h.logQueryError(pattern, status, err.Error())
 			h.writeEngineError(w, err)
 			return
 		}
@@ -1170,6 +1180,8 @@ func (h *httpHandler) handleSearch(w http.ResponseWriter, r *http.Request, patte
 
 	resp, err := h.engine.Search(pattern, req)
 	if err != nil {
+		status, _ := classifyError(err)
+		h.logQueryError(pattern, status, err.Error())
 		h.writeEngineError(w, err)
 		return
 	}
@@ -1179,6 +1191,7 @@ func (h *httpHandler) handleSearch(w http.ResponseWriter, r *http.Request, patte
 func (h *httpHandler) handleMSearch(w http.ResponseWriter, r *http.Request, defaultIndex string) {
 	start := time.Now()
 	if r.Body == nil {
+		h.logQueryError(defaultIndex, http.StatusBadRequest, "msearch request body is required")
 		h.writeESError(w, http.StatusBadRequest, "parsing_exception", "msearch request body is required")
 		return
 	}
@@ -1193,14 +1206,19 @@ func (h *httpHandler) handleMSearch(w http.ResponseWriter, r *http.Request, defa
 		}
 		header, err := decodeJSONObject(headerLine)
 		if err != nil {
-			h.writeESError(w, http.StatusBadRequest, "parsing_exception", "malformed msearch header line: "+err.Error())
+			reason := "malformed msearch header line: " + err.Error()
+			h.logQueryError(defaultIndex, http.StatusBadRequest, reason)
+			h.writeESError(w, http.StatusBadRequest, "parsing_exception", reason)
 			return
 		}
 		if !scanner.Scan() {
 			if serr := scanner.Err(); serr != nil {
-				h.writeESError(w, http.StatusBadRequest, "parsing_exception", "failed to read msearch body: "+serr.Error())
+				reason := "failed to read msearch body: " + serr.Error()
+				h.logQueryError(defaultIndex, http.StatusBadRequest, reason)
+				h.writeESError(w, http.StatusBadRequest, "parsing_exception", reason)
 				return
 			}
+			h.logQueryError(defaultIndex, http.StatusBadRequest, "missing search body line after msearch header")
 			h.writeESError(w, http.StatusBadRequest, "parsing_exception", "missing search body line after msearch header")
 			return
 		}
@@ -1229,6 +1247,7 @@ func (h *httpHandler) handleMSearch(w http.ResponseWriter, r *http.Request, defa
 			dec := json.NewDecoder(bytes.NewReader(bodyLine))
 			dec.UseNumber()
 			if err := dec.Decode(&req); err != nil {
+				h.logQueryError(targetIdx, http.StatusBadRequest, err.Error())
 				responses = append(responses, map[string]any{
 					"error": map[string]any{
 						"root_cause": []map[string]any{{"type": "parsing_exception", "reason": err.Error()}},
@@ -1244,6 +1263,7 @@ func (h *httpHandler) handleMSearch(w http.ResponseWriter, r *http.Request, defa
 		resp, serr := h.engine.Search(targetIdx, req)
 		if serr != nil {
 			st, et := classifyError(serr)
+			h.logQueryError(targetIdx, st, serr.Error())
 			responses = append(responses, map[string]any{
 				"error": map[string]any{
 					"root_cause": []map[string]any{{"type": et, "reason": serr.Error()}},
@@ -1592,6 +1612,14 @@ func classifyError(err error) (int, string) {
 		}
 		return http.StatusBadRequest, "illegal_argument_exception"
 	}
+}
+
+func (h *httpHandler) logQueryError(index string, status int, reason string) {
+	h.logger.WarnLimited("query.error", reason, map[string]any{
+		"index":  index,
+		"status": status,
+		"err":    reason,
+	})
 }
 
 func (h *httpHandler) writeEngineError(w http.ResponseWriter, err error) {

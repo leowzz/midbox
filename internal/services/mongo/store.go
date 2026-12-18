@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 // MongoError carries a structured MongoDB error code and codeName.
@@ -576,6 +578,7 @@ type Store struct {
 	dbs     map[string]*Database
 	wal     *WAL
 	cursors *CursorManager
+	logger  *core.ServiceLogger
 
 	reaperMu      sync.Mutex
 	reaperStarted bool
@@ -641,9 +644,14 @@ func (s *Store) Close() {
 
 // ReapExpired scans collections with TTL indexes and deletes documents whose DateTime field + expireAfterSeconds < now.
 func (s *Store) ReapExpired(now time.Time) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	type ttlEv struct {
+		db         string
+		collection string
+		deleted    int64
+	}
+	var events []ttlEv
 
+	s.mu.Lock()
 	var deleted int64
 	for dbName, db := range s.dbs {
 		for collName, coll := range db.colls {
@@ -680,12 +688,30 @@ func (s *Store) ReapExpired(now time.Time) int64 {
 					}
 				}
 			}
+			var collDeleted int64
 			for _, idVal := range expiredIDs {
 				if s.deleteByIDLocked(dbName, collName, idVal, true) {
+					collDeleted++
 					deleted++
 				}
 			}
+			if collDeleted > 0 {
+				events = append(events, ttlEv{
+					db:         dbName,
+					collection: collName,
+					deleted:    collDeleted,
+				})
+			}
 		}
+	}
+	s.mu.Unlock()
+
+	for _, ev := range events {
+		s.logger.Info("ttl.expired", fmt.Sprintf("expired %d TTL documents in %s.%s", ev.deleted, ev.db, ev.collection), map[string]any{
+			"db":         ev.db,
+			"collection": ev.collection,
+			"deleted":    ev.deleted,
+		})
 	}
 	return deleted
 }
@@ -709,13 +735,16 @@ func (s *Store) Recover() error {
 	if s.wal == nil {
 		return nil
 	}
+	start := time.Now()
 	if snap, ok, err := s.wal.LoadSnapshot(); err != nil {
 		return err
 	} else if ok {
 		s.loadSnapshotDoc(snap)
 	}
 
-	return s.wal.Replay(func(op byte, payload Doc) error {
+	var replayedOps int
+	err := s.wal.Replay(func(op byte, payload Doc) error {
+		replayedOps++
 		dbName := payload.String("db", "")
 		collName := payload.String("coll", "")
 		switch op {
@@ -752,7 +781,7 @@ func (s *Store) Recover() error {
 			}
 			_, _, _ = s.createIndexLocked(dbName, collName, def, false)
 		case walOpDropIndex:
-			_, _ = s.dropIndexLocked(dbName, collName, payload.String("name", ""), false)
+			_, _, _ = s.dropIndexLocked(dbName, collName, payload.String("name", ""), false)
 		case walOpRenameColl:
 			srcDB := payload.String("srcDB", "")
 			srcColl := payload.String("srcColl", "")
@@ -763,6 +792,17 @@ func (s *Store) Recover() error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	docs := s.Stats().Documents
+	if docs > 0 || replayedOps > 0 {
+		s.logger.Info("wal.replayed", fmt.Sprintf("recovered %d documents from WAL/snapshot", docs), map[string]any{
+			"docs":        docs,
+			"duration_ms": time.Since(start).Milliseconds(),
+		})
+	}
+	return nil
 }
 
 func (s *Store) loadSnapshotDoc(snap Doc) {
@@ -890,13 +930,30 @@ func (s *Store) buildSnapshotDocLocked() Doc {
 // Compact atomically writes a full snapshot of the entire store and truncates the WAL.
 // Holds s.mu.Lock across snapshot build + WAL truncation so concurrent writes cannot be lost.
 func (s *Store) Compact() error {
+	start := time.Now()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.wal == nil {
+		s.mu.Unlock()
 		return nil
 	}
+	var docs int64
+	for _, db := range s.dbs {
+		for _, c := range db.colls {
+			docs += c.count
+		}
+	}
 	snap := s.buildSnapshotDocLocked()
-	return s.wal.Compact(snap)
+	err := s.wal.Compact(snap)
+	bytes := s.wal.Size()
+	s.mu.Unlock()
+	if err == nil {
+		s.logger.Info("wal.compacted", fmt.Sprintf("compacted WAL (%d docs, %d bytes)", docs, bytes), map[string]any{
+			"docs":        docs,
+			"bytes":       bytes,
+			"duration_ms": time.Since(start).Milliseconds(),
+		})
+	}
+	return err
 }
 
 func (s *Store) ensureDBLocked(name string) *Database {
@@ -986,54 +1043,75 @@ func (s *Store) CreateCollection(dbName, collName string) error {
 		return &MongoError{Code: 73, CodeName: "InvalidNamespace", Message: "invalid database or collection name"}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	db := s.ensureDBLocked(dbName)
 	if _, exists := db.colls[collName]; exists {
+		s.mu.Unlock()
 		return nil // idempotent
 	}
 	db.colls[collName] = newCollection(collName)
+	var err error
 	if s.wal != nil {
-		return s.wal.Append(walOpCreateColl, Doc{
+		err = s.wal.Append(walOpCreateColl, Doc{
 			{Key: "db", Value: dbName},
 			{Key: "coll", Value: collName},
 		})
 	}
-	return nil
+	s.mu.Unlock()
+	if err == nil {
+		s.logger.Info("collection.created", fmt.Sprintf("created collection %s.%s", dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+		})
+	}
+	return err
 }
 
 func (s *Store) DropCollection(dbName, collName string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	db, ok := s.dbs[dbName]
 	if !ok {
+		s.mu.Unlock()
 		return false, nil
 	}
 	if _, exists := db.colls[collName]; !exists {
+		s.mu.Unlock()
 		return false, nil
 	}
 	delete(db.colls, collName)
 	if len(db.colls) == 0 {
 		delete(s.dbs, dbName)
 	}
+	var err error
 	if s.wal != nil {
-		if err := s.wal.Append(walOpDropColl, Doc{
+		err = s.wal.Append(walOpDropColl, Doc{
 			{Key: "db", Value: dbName},
 			{Key: "coll", Value: collName},
-		}); err != nil {
-			return true, err
-		}
+		})
 	}
-	return true, nil
+	s.mu.Unlock()
+	if err == nil {
+		s.logger.Info("collection.dropped", fmt.Sprintf("dropped collection %s.%s", dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+		})
+	}
+	return true, err
 }
 
 func (s *Store) DropDatabase(dbName string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.dbs, dbName)
+	var err error
 	if s.wal != nil {
-		return s.wal.Append(walOpDropDB, Doc{{Key: "db", Value: dbName}})
+		err = s.wal.Append(walOpDropDB, Doc{{Key: "db", Value: dbName}})
 	}
-	return nil
+	s.mu.Unlock()
+	if err == nil {
+		s.logger.Info("database.dropped", fmt.Sprintf("dropped database %q", dbName), map[string]any{
+			"db": dbName,
+		})
+	}
+	return err
 }
 
 func (s *Store) renameCollectionLocked(srcDB, srcColl, dstDB, dstColl string, dropTarget bool, logWAL bool) error {
@@ -1206,7 +1284,7 @@ type WriteError struct {
 
 func (s *Store) InsertBatch(dbName, collName string, docs []Doc, ordered bool) (int, []WriteError) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	existed := s.collectionExistsLocked(dbName, collName)
 	inserted := 0
 	var writeErrs []WriteError
 	for i, doc := range docs {
@@ -1227,21 +1305,47 @@ func (s *Store) InsertBatch(dbName, collName string, docs []Doc, ordered bool) (
 		}
 		inserted++
 	}
+	createdColl := !existed && s.collectionExistsLocked(dbName, collName)
+	s.mu.Unlock()
+	if createdColl {
+		s.logger.Info("collection.created", fmt.Sprintf("created collection %s.%s", dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+		})
+	}
 	return inserted, writeErrs
 }
 
 // InsertOne inserts a single document and returns the stored copy (with generated _id if absent).
 func (s *Store) InsertOne(dbName, collName string, raw Doc) (Doc, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	existed := s.collectionExistsLocked(dbName, collName)
 	doc := raw.Clone()
 	if !doc.Has("_id") {
 		doc = append(Doc{{Key: "_id", Value: NewObjectID()}}, doc...)
 	}
-	if err := s.insertOneLocked(dbName, collName, doc, true); err != nil {
+	err := s.insertOneLocked(dbName, collName, doc, true)
+	createdColl := !existed && s.collectionExistsLocked(dbName, collName)
+	s.mu.Unlock()
+	if createdColl {
+		s.logger.Info("collection.created", fmt.Sprintf("created collection %s.%s", dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+		})
+	}
+	if err != nil {
 		return nil, err
 	}
 	return doc, nil
+}
+
+func (s *Store) collectionExistsLocked(dbName, collName string) bool {
+	db, ok := s.dbs[dbName]
+	if !ok {
+		return false
+	}
+	_, exists := db.colls[collName]
+	return exists
 }
 
 // FindOptions configures a Find query.
@@ -1969,12 +2073,32 @@ func (s *Store) createIndexLocked(dbName, collName string, def IndexDef, logWAL 
 }
 
 func (s *Store) CreateIndex(dbName, collName string, def IndexDef) (before int, after int, createdColl bool, err error) {
+	idxName := def.Name
+	if idxName == "" && len(def.Key) > 0 {
+		idxName = defaultIndexName(def.Key)
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if db, ok := s.dbs[dbName]; !ok || db.colls[collName] == nil {
 		createdColl = true
 	}
 	before, after, err = s.createIndexLocked(dbName, collName, def, true)
+	collNowExists := s.collectionExistsLocked(dbName, collName)
+	s.mu.Unlock()
+
+	if createdColl && collNowExists {
+		s.logger.Info("collection.created", fmt.Sprintf("created collection %s.%s", dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+		})
+	}
+	if err == nil && after > before {
+		s.logger.Info("index.created", fmt.Sprintf("created index %q on %s.%s", idxName, dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+			"index":      idxName,
+			"unique":     def.Unique,
+		})
+	}
 	return before, after, createdColl, err
 }
 
@@ -1992,21 +2116,30 @@ func (s *Store) ListIndexes(dbName, collName string) []IndexDef {
 	return coll.listIndexDefs()
 }
 
-func (s *Store) dropIndexLocked(dbName, collName, name string, logWAL bool) (int, error) {
+type droppedIndexInfo struct {
+	name   string
+	unique bool
+}
+
+func (s *Store) dropIndexLocked(dbName, collName, name string, logWAL bool) (int, []droppedIndexInfo, error) {
 	db, ok := s.dbs[dbName]
 	if !ok {
-		return 0, &MongoError{Code: 26, CodeName: "NamespaceNotFound", Message: fmt.Sprintf("ns not found %s.%s", dbName, collName)}
+		return 0, nil, &MongoError{Code: 26, CodeName: "NamespaceNotFound", Message: fmt.Sprintf("ns not found %s.%s", dbName, collName)}
 	}
 	coll, ok := db.colls[collName]
 	if !ok {
-		return 0, &MongoError{Code: 26, CodeName: "NamespaceNotFound", Message: fmt.Sprintf("ns not found %s.%s", dbName, collName)}
+		return 0, nil, &MongoError{Code: 26, CodeName: "NamespaceNotFound", Message: fmt.Sprintf("ns not found %s.%s", dbName, collName)}
 	}
 	was := 1 + len(coll.indexes)
 	if name == "_id_" {
-		return was, &MongoError{Code: 72, CodeName: "InvalidOptions", Message: "cannot drop _id index"}
+		return was, nil, &MongoError{Code: 72, CodeName: "InvalidOptions", Message: "cannot drop _id index"}
 	}
 	if name == "*" {
+		dropped := make([]droppedIndexInfo, 0, len(coll.idxOrder))
 		for _, iname := range coll.idxOrder {
+			if idx, ok := coll.indexes[iname]; ok {
+				dropped = append(dropped, droppedIndexInfo{name: iname, unique: idx.def.Unique})
+			}
 			delete(coll.indexes, iname)
 			if logWAL && s.wal != nil {
 				_ = s.wal.Append(walOpDropIndex, Doc{
@@ -2017,11 +2150,13 @@ func (s *Store) dropIndexLocked(dbName, collName, name string, logWAL bool) (int
 			}
 		}
 		coll.idxOrder = nil
-		return was, nil
+		return was, dropped, nil
 	}
-	if _, exists := coll.indexes[name]; !exists {
-		return was, &MongoError{Code: 27, CodeName: "IndexNotFound", Message: fmt.Sprintf("index not found with name [%s]", name)}
+	idx, exists := coll.indexes[name]
+	if !exists {
+		return was, nil, &MongoError{Code: 27, CodeName: "IndexNotFound", Message: fmt.Sprintf("index not found with name [%s]", name)}
 	}
+	dropped := []droppedIndexInfo{{name: name, unique: idx.def.Unique}}
 	delete(coll.indexes, name)
 	for i, n := range coll.idxOrder {
 		if n == name {
@@ -2036,13 +2171,24 @@ func (s *Store) dropIndexLocked(dbName, collName, name string, logWAL bool) (int
 			{Key: "name", Value: name},
 		})
 	}
-	return was, nil
+	return was, dropped, nil
 }
 
 func (s *Store) DropIndex(dbName, collName, name string) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dropIndexLocked(dbName, collName, name, true)
+	was, dropped, err := s.dropIndexLocked(dbName, collName, name, true)
+	s.mu.Unlock()
+	if err == nil {
+		for _, d := range dropped {
+			s.logger.Info("index.dropped", fmt.Sprintf("dropped index %q on %s.%s", d.name, dbName, collName), map[string]any{
+				"db":         dbName,
+				"collection": collName,
+				"index":      d.name,
+				"unique":     d.unique,
+			})
+		}
+	}
+	return was, err
 }
 
 // --- Stats ---

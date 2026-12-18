@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 type valueKind string
@@ -103,6 +105,7 @@ type Store struct {
 	writeSeq uint64
 	aof      *aofWriter
 	lua      *luaEngine
+	logger   *core.ServiceLogger
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 
@@ -270,15 +273,40 @@ func (s *Store) SnapshotForRewrite(begin func() error) ([][]string, error) {
 // StartBackgroundRewrite initiates a non-blocking Snapshot + Delta AOF rewrite in a background goroutine.
 // Returns a typed error if AOF is disabled, closed, unavailable, or a rewrite is already in progress.
 func (s *Store) StartBackgroundRewrite(onDone func(error)) error {
+	return s.startBackgroundRewrite("manual", onDone)
+}
+
+func (s *Store) startBackgroundRewrite(trigger string, onDone func(error)) error {
 	if s.aof == nil {
 		return errAOFUnavailable
 	}
+	beforeStats := s.aof.Stats()
+	start := time.Now()
 	cmds, err := s.SnapshotForRewrite(s.aof.BeginRewrite)
 	if err != nil {
 		return err
 	}
+	s.logger.Info("aof.rewrite.started", fmt.Sprintf("AOF rewrite started (%s)", trigger), map[string]any{
+		"trigger":    trigger,
+		"size_bytes": beforeStats.FileSize,
+		"base_bytes": beforeStats.BaseSize,
+	})
 	go func() {
-		rerr := s.aof.finishRewrite(cmds)
+		afterBytes, completed, rerr := s.aof.finishRewriteWithStats(cmds)
+		if rerr != nil {
+			s.logger.Error("aof.rewrite.failed", fmt.Sprintf("AOF rewrite failed (%s): %v", trigger, rerr), map[string]any{
+				"trigger": trigger,
+				"err":     rerr.Error(),
+			})
+		} else if completed {
+			s.logger.Info("aof.rewrite.completed", fmt.Sprintf("AOF rewrite completed (%s)", trigger), map[string]any{
+				"trigger":      trigger,
+				"before_bytes": beforeStats.FileSize,
+				"after_bytes":  afterBytes,
+				"duration_ms":  time.Since(start).Milliseconds(),
+				"keys":         s.TotalKeys(),
+			})
+		}
 		if onDone != nil {
 			onDone(rerr)
 		}
@@ -298,9 +326,31 @@ func (s *Store) RewriteAOFSync(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		beforeStats := s.aof.Stats()
+		start := time.Now()
 		cmds, err := s.SnapshotForRewrite(s.aof.BeginRewrite)
 		if err == nil {
-			return s.aof.finishRewrite(cmds)
+			s.logger.Info("aof.rewrite.started", "AOF rewrite started (manual)", map[string]any{
+				"trigger":    "manual",
+				"size_bytes": beforeStats.FileSize,
+				"base_bytes": beforeStats.BaseSize,
+			})
+			afterBytes, completed, rerr := s.aof.finishRewriteWithStats(cmds)
+			if rerr != nil {
+				s.logger.Error("aof.rewrite.failed", fmt.Sprintf("AOF rewrite failed (manual): %v", rerr), map[string]any{
+					"trigger": "manual",
+					"err":     rerr.Error(),
+				})
+			} else if completed {
+				s.logger.Info("aof.rewrite.completed", "AOF rewrite completed (manual)", map[string]any{
+					"trigger":      "manual",
+					"before_bytes": beforeStats.FileSize,
+					"after_bytes":  afterBytes,
+					"duration_ms":  time.Since(start).Milliseconds(),
+					"keys":         s.TotalKeys(),
+				})
+			}
+			return rerr
 		}
 		if errors.Is(err, errAOFClosed) {
 			return nil

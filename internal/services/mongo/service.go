@@ -22,6 +22,7 @@ type Service struct {
 	store     *Store
 	wal       *WAL
 	opts      core.StartOptions
+	logger    *core.ServiceLogger
 	defaultDB string
 	fsync     string
 	maxBsonMB int
@@ -45,6 +46,7 @@ type runtimeState struct {
 	store     *Store
 	wal       *WAL
 	opts      core.StartOptions
+	logger    *core.ServiceLogger
 	defaultDB string
 	fsync     string
 	maxBsonMB int
@@ -59,6 +61,7 @@ func (s *Service) snapshotRuntime() runtimeState {
 		store:     s.store,
 		wal:       s.wal,
 		opts:      s.opts,
+		logger:    s.logger,
 		defaultDB: s.defaultDB,
 		fsync:     s.fsync,
 		maxBsonMB: s.maxBsonMB,
@@ -79,6 +82,7 @@ func (s *Service) acquireRuntime() (runtimeState, func(), bool) {
 		store:     s.store,
 		wal:       s.wal,
 		opts:      s.opts,
+		logger:    s.logger,
 		defaultDB: s.defaultDB,
 		fsync:     s.fsync,
 		maxBsonMB: s.maxBsonMB,
@@ -142,6 +146,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
+	s.logger = opts.Logger
 	s.defaultDB = optString(opts.Options, "default_db", "test")
 	if s.defaultDB == "" {
 		s.defaultDB = "test"
@@ -162,6 +167,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	store := newStore(wal)
+	store.logger = opts.Logger
 	if err := store.Recover(); err != nil {
 		if wal != nil {
 			_ = wal.Close()
@@ -560,6 +566,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		}
 		inserted, err := rt.store.InsertOne(dbName, collName, doc)
 		if err != nil {
+			logInspectDuplicateKey(rt.logger, dbName, collName, "insert", err)
 			return nil, err
 		}
 		s.totalOps.Add(1)
@@ -611,6 +618,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			Multi:  optBool(params, "multi", false),
 		}, 0)
 		if err != nil {
+			logInspectDuplicateKey(rt.logger, dbName, collName, "update", err)
 			return nil, err
 		}
 		s.totalOps.Add(1)
@@ -721,6 +729,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		}
 		before, after, _, err := rt.store.CreateIndex(dbName, collName, def)
 		if err != nil {
+			logInspectDuplicateKey(rt.logger, dbName, collName, "createIndexes", err)
 			return nil, err
 		}
 		s.totalOps.Add(1)
