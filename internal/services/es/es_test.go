@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -1017,3 +1018,24 @@ func TestUpdateAndOverwriteNoGhostDocsInMatchAll(t *testing.T) {
 
 // Keep unused time import check satisfied if needed.
 var _ = time.Second
+
+func TestPermissiveAuthAndSecurityEndpoint(t *testing.T) {
+	eng, err := OpenEngine(t.TempDir(), "auth-test", true, 10, "no")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+	h := newHTTPHandler(eng, nil, nil)
+
+	for _, hdr := range []string{"", "Basic dXNlcjpwYXNz", "ApiKey arbitrary-key", "Bearer arbitrary-jwt"} {
+		req := httptest.NewRequest(http.MethodGet, "/_security/_authenticate", nil)
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"superuser"`) {
+			t.Fatalf("GET /_security/_authenticate with %q failed: status=%d body=%s", hdr, rec.Code, rec.Body.String())
+		}
+	}
+}

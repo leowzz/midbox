@@ -101,8 +101,6 @@ func TestServiceMeta(t *testing.T) {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
 	wantOpts := map[string]bool{
-		"username":     false,
-		"password":     false,
 		"max_messages": false,
 		"max_size_mb":  false,
 		"persist":      false,
@@ -271,36 +269,40 @@ func TestProtocolCommandsAndNetSMTP(t *testing.T) {
 }
 
 func TestProtocolAuthPlainAndLogin(t *testing.T) {
-	_, addr := startTestService(t, map[string]any{
-		"username": "mailer",
-		"password": "secret-pass",
-	})
+	_, addr := startTestService(t, nil)
 
-	// Unauthenticated MAIL FROM must return 530
+	// Unauthenticated MAIL FROM succeeds in dev mode
+	c0 := dialRaw(t, addr)
+	defer c0.close()
+	c0.readResp()
+	c0.cmd("EHLO test.local")
+	if code, _ := c0.cmd("MAIL FROM:<x@y.com>"); code != 250 {
+		t.Fatalf("expected 250 without auth, got %d", code)
+	}
+
+	// Arbitrary credentials via AUTH PLAIN 1-step -> 235
 	c1 := dialRaw(t, addr)
 	defer c1.close()
 	c1.readResp()
 	c1.cmd("EHLO test.local")
-	if code, _ := c1.cmd("MAIL FROM:<x@y.com>"); code != 530 {
-		t.Fatalf("expected 530 without auth, got %d", code)
-	}
-
-	// Wrong credentials via AUTH PLAIN 1-step -> 535
-	badCreds := base64.StdEncoding.EncodeToString([]byte("\x00mailer\x00wrong"))
-	if code, _ := c1.cmd("AUTH PLAIN " + badCreds); code != 535 {
-		t.Fatalf("expected 535 for bad AUTH PLAIN, got %d", code)
-	}
-
-	// Valid credentials via AUTH PLAIN 2-step -> 334 then 235
-	if code, _ := c1.cmd("AUTH PLAIN"); code != 334 {
-		t.Fatalf("expected 334 challenge for 2-step AUTH PLAIN, got %d", code)
-	}
-	goodCreds := base64.StdEncoding.EncodeToString([]byte("\x00mailer\x00secret-pass"))
-	if code, _ := c1.cmd(goodCreds); code != 235 {
-		t.Fatalf("expected 235 for valid 2-step AUTH PLAIN, got %d", code)
+	anyCreds := base64.StdEncoding.EncodeToString([]byte("\x00any-user\x00any-pass"))
+	if code, _ := c1.cmd("AUTH PLAIN " + anyCreds); code != 235 {
+		t.Fatalf("expected 235 for arbitrary 1-step AUTH PLAIN, got %d", code)
 	}
 	if code, _ := c1.cmd("MAIL FROM:<ok@y.com>"); code != 250 {
 		t.Fatalf("expected 250 after auth, got %d", code)
+	}
+
+	// AUTH PLAIN 2-step -> 334 then 235
+	c1b := dialRaw(t, addr)
+	defer c1b.close()
+	c1b.readResp()
+	c1b.cmd("EHLO test2.local")
+	if code, _ := c1b.cmd("AUTH PLAIN"); code != 334 {
+		t.Fatalf("expected 334 challenge for 2-step AUTH PLAIN, got %d", code)
+	}
+	if code, _ := c1b.cmd(anyCreds); code != 235 {
+		t.Fatalf("expected 235 for 2-step AUTH PLAIN, got %d", code)
 	}
 
 	// AUTH LOGIN 2-step challenge/response
@@ -314,13 +316,33 @@ func TestProtocolAuthPlainAndLogin(t *testing.T) {
 	if code, lines := c2.cmd(base64.StdEncoding.EncodeToString([]byte("mailer"))); code != 334 || !strings.Contains(lines[0], "UGFzc3dvcmQ6") {
 		t.Fatalf("expected 334 password challenge, got %d %v", code, lines)
 	}
-	if code, _ := c2.cmd(base64.StdEncoding.EncodeToString([]byte("secret-pass"))); code != 235 {
+	if code, _ := c2.cmd(base64.StdEncoding.EncodeToString([]byte("anything"))); code != 235 {
 		t.Fatalf("expected 235 for AUTH LOGIN, got %d", code)
+	}
+
+	// AUTH CRAM-MD5 and AUTH XOAUTH2 accepted permissively
+	c3 := dialRaw(t, addr)
+	defer c3.close()
+	c3.readResp()
+	c3.cmd("EHLO cram.local")
+	if code, _ := c3.cmd("AUTH CRAM-MD5"); code != 334 {
+		t.Fatalf("expected 334 for AUTH CRAM-MD5, got %d", code)
+	}
+	if code, _ := c3.cmd(base64.StdEncoding.EncodeToString([]byte("user deadbeef"))); code != 235 {
+		t.Fatalf("expected 235 for AUTH CRAM-MD5, got %d", code)
+	}
+
+	c4 := dialRaw(t, addr)
+	defer c4.close()
+	c4.readResp()
+	c4.cmd("EHLO oauth.local")
+	if code, _ := c4.cmd("AUTH XOAUTH2 " + base64.StdEncoding.EncodeToString([]byte("user=a@b\x01auth=Bearer tok\x01\x01"))); code != 235 {
+		t.Fatalf("expected 235 for AUTH XOAUTH2, got %d", code)
 	}
 
 	// Go net/smtp.PlainAuth over localhost
 	host, _, _ := net.SplitHostPort(addr)
-	auth := netsmtp.PlainAuth("", "mailer", "secret-pass", host)
+	auth := netsmtp.PlainAuth("", "prod-mailer", "prod-secret", host)
 	if err := netsmtp.SendMail(addr, auth, "a@b.com", []string{"c@d.com"}, []byte("Subject: Authed\r\n\r\nHi")); err != nil {
 		t.Fatalf("net/smtp.SendMail with PlainAuth failed: %v", err)
 	}

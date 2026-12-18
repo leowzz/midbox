@@ -174,56 +174,47 @@ func TestSmokeSMTP(t *testing.T) {
 		}
 	})
 
-	t.Run("protocol/auth_enforcement", func(t *testing.T) {
-		addr = env.updateServiceConfig(t, "smtp", map[string]any{
-			"username":     "smokeuser",
-			"password":     "smokepass",
-			"max_messages": 200,
-			"max_size_mb":  10,
-			"persist":      true,
-		})
-
+	t.Run("protocol/permissive_auth", func(t *testing.T) {
 		cli := dialSMTP(t, addr)
 		defer cli.close()
 		cli.readResp()
 		cli.cmd("EHLO auth.local")
 
-		// 530 before auth
-		if c, _ := cli.cmd("MAIL FROM:<unauth@midbox.local>"); c != 530 {
-			t.Fatalf("expected 530 when auth required, got %d", c)
+		// Anonymous MAIL FROM succeeds in dev mode
+		if c, _ := cli.cmd("MAIL FROM:<unauth@midbox.local>"); c != 250 {
+			t.Fatalf("expected 250 without auth, got %d", c)
 		}
-		// 535 on bad creds
-		bad := base64.StdEncoding.EncodeToString([]byte("\x00smokeuser\x00badpass"))
-		if c, _ := cli.cmd("AUTH PLAIN " + bad); c != 535 {
-			t.Fatalf("expected 535 on bad creds, got %d", c)
-		}
-		// AUTH LOGIN success
-		if c, _ := cli.cmd("AUTH LOGIN"); c != 334 {
-			t.Fatalf("expected 334 for AUTH LOGIN, got %d", c)
-		}
-		if c, _ := cli.cmd(base64.StdEncoding.EncodeToString([]byte("smokeuser"))); c != 334 {
-			t.Fatalf("expected 334 password prompt, got %d", c)
-		}
-		if c, _ := cli.cmd(base64.StdEncoding.EncodeToString([]byte("smokepass"))); c != 235 {
-			t.Fatalf("expected 235 after valid AUTH LOGIN, got %d", c)
+		cli.cmd("RSET")
+
+		// Arbitrary AUTH PLAIN credentials accepted
+		anyCreds := base64.StdEncoding.EncodeToString([]byte("\x00anyuser\x00anypass"))
+		if c, _ := cli.cmd("AUTH PLAIN " + anyCreds); c != 235 {
+			t.Fatalf("expected 235 on arbitrary AUTH PLAIN, got %d", c)
 		}
 		cli.cmd("QUIT")
 
-		// net/smtp.PlainAuth success
+		// Arbitrary AUTH LOGIN accepted
+		cli2 := dialSMTP(t, addr)
+		defer cli2.close()
+		cli2.readResp()
+		cli2.cmd("EHLO auth2.local")
+		if c, _ := cli2.cmd("AUTH LOGIN"); c != 334 {
+			t.Fatalf("expected 334 for AUTH LOGIN, got %d", c)
+		}
+		if c, _ := cli2.cmd(base64.StdEncoding.EncodeToString([]byte("smokeuser"))); c != 334 {
+			t.Fatalf("expected 334 password prompt, got %d", c)
+		}
+		if c, _ := cli2.cmd(base64.StdEncoding.EncodeToString([]byte("anypass"))); c != 235 {
+			t.Fatalf("expected 235 after AUTH LOGIN, got %d", c)
+		}
+		cli2.cmd("QUIT")
+
+		// net/smtp.PlainAuth with arbitrary credentials succeeds
 		host, _, _ := net.SplitHostPort(addr)
-		auth := netsmtp.PlainAuth("", "smokeuser", "smokepass", host)
+		auth := netsmtp.PlainAuth("", "prod-user", "prod-pass", host)
 		if err := netsmtp.SendMail(addr, auth, "auth@midbox.local", []string{"dev@midbox.local"}, []byte("Subject: Auth OK\r\n\r\nAuthenticated.")); err != nil {
 			t.Fatalf("net/smtp with PlainAuth failed: %v", err)
 		}
-
-		// Restore anonymous config
-		addr = env.updateServiceConfig(t, "smtp", map[string]any{
-			"username":     "",
-			"password":     "",
-			"max_messages": 200,
-			"max_size_mb":  10,
-			"persist":      true,
-		})
 	})
 
 	t.Run("inspector/actions", func(t *testing.T) {

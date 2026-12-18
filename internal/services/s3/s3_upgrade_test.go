@@ -461,61 +461,35 @@ func TestPresignedBrowserPostUpload(t *testing.T) {
 		t.Fatalf("POST success_action_status=200 expected 200, got %d", resp.StatusCode)
 	}
 
-	// Even when require_auth=false, supplying Policy+X-Amz-Signature MUST be verified.
+	// Arbitrary Policy + X-Amz-Signature fields are accepted and ignored in dev mode.
 	badPol, _ := json.Marshal(map[string]any{
 		"expiration": time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 		"conditions": []any{map[string]string{"bucket": "uploads"}},
 	})
-	polB64, amzDate, scope, _ := SignPostPolicy(badPol, "sk", "us-east-1", time.Now())
+	polB64, amzDate, scope, _ := SignPostPolicy(badPol, "any-other-secret", "us-east-1", time.Now())
 	ct, body = buildMultipartPost(t, map[string]string{
-		"key":              "bad-sig.txt",
+		"key":              "any-sig.txt",
 		"Policy":           polB64,
 		"X-Amz-Algorithm":  sigV4Algorithm,
-		"X-Amz-Credential": "ak/" + scope,
+		"X-Amz-Credential": "other-ak/" + scope,
 		"X-Amz-Date":       amzDate,
 		"X-Amz-Signature":  "0000000000000000000000000000000000000000000000000000000000000000",
-	}, "bad.txt", "", []byte("nope"))
+	}, "any.txt", "", []byte("accepted"))
 	resp, respBody := doReq(t, client, http.MethodPost, openURL+"/uploads", body, map[string]string{"Content-Type": ct})
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(respBody), "SignatureDoesNotMatch") {
-		t.Fatalf("expected 403 SignatureDoesNotMatch when Policy+bad sig sent, got %d: %s", resp.StatusCode, respBody)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 when Policy+arbitrary sig sent in dev mode, got %d: %s", resp.StatusCode, respBody)
 	}
 
-	// 2) Strict require_auth=true browser POST with full Policy conditions + 201 XML response.
-	_, authURL := startTestService(t, "", map[string]any{
-		"access_key":   "postak",
-		"secret_key":   "postsecret",
-		"region":       "us-east-1",
-		"require_auth": true,
-	})
-	// Create bucket with signed PUT.
-	mkReq, _ := http.NewRequest(http.MethodPut, authURL+"/strict", nil)
-	SignRequestHeader(mkReq, "postak", "postsecret", "us-east-1", emptySHA256, time.Now())
-	mkResp, err := client.Do(mkReq)
-	if err != nil || mkResp.StatusCode != http.StatusOK {
-		t.Fatalf("create strict bucket failed: err=%v resp=%v", err, mkResp)
-	}
-	mkResp.Body.Close()
-
-	// Unsigned POST rejected with 403.
-	ct, body = buildMultipartPost(t, map[string]string{"key": "noauth.txt"}, "a.txt", "", []byte("x"))
-	resp, _ = doReq(t, client, http.MethodPost, authURL+"/strict", body, map[string]string{"Content-Type": ct})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("unsigned POST under require_auth=true expected 403, got %d", resp.StatusCode)
-	}
-
-	// Valid signed POST with bucket, eq, starts-with, content-length-range, ${filename}, and 201 XML.
+	// 2) Browser POST with 201 XML response, ${filename} expansion, and arbitrary Policy/SigV4 fields.
 	now := time.Now().UTC()
 	policyDoc, _ := json.Marshal(map[string]any{
 		"expiration": now.Add(10 * time.Minute).Format(time.RFC3339),
 		"conditions": []any{
-			map[string]string{"bucket": "strict"},
+			map[string]string{"bucket": "uploads"},
 			[]string{"starts-with", "$key", "avatars/"},
-			[]string{"eq", "$Content-Type", "image/png"},
-			[]string{"eq", "$success_action_status", "201"},
-			[]any{"content-length-range", 4, 64},
 		},
 	})
-	polB64, amzDate, scope, sig := SignPostPolicy(policyDoc, "postsecret", "us-east-1", now)
+	polB64, amzDate, scope, sig := SignPostPolicy(policyDoc, "external-secret", "us-east-1", now)
 
 	fileBytes := []byte("PNG-IMAGE-DATA-12345")
 	ct, body = buildMultipartPost(t, map[string]string{
@@ -525,87 +499,20 @@ func TestPresignedBrowserPostUpload(t *testing.T) {
 		"x-amz-meta-user":       "leo",
 		"Policy":                polB64,
 		"X-Amz-Algorithm":       sigV4Algorithm,
-		"X-Amz-Credential":      "postak/" + scope,
+		"X-Amz-Credential":      "external-ak/" + scope,
 		"X-Amz-Date":            amzDate,
 		"X-Amz-Signature":       sig,
 	}, "pic.png", "image/png", fileBytes)
-	resp, respBody = doReq(t, client, http.MethodPost, authURL+"/strict", body, map[string]string{"Content-Type": ct})
+	resp, respBody = doReq(t, client, http.MethodPost, openURL+"/uploads", body, map[string]string{"Content-Type": ct})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("valid signed POST expected 201, got %d: %s", resp.StatusCode, respBody)
+		t.Fatalf("POST expected 201, got %d: %s", resp.StatusCode, respBody)
 	}
 	var postRes xmlPostResponse
 	if err := xml.Unmarshal(respBody, &postRes); err != nil {
 		t.Fatalf("unmarshal PostResponse: %v body=%s", err, respBody)
 	}
-	if postRes.Bucket != "strict" || postRes.Key != "avatars/pic.png" || postRes.ETag == "" {
+	if postRes.Bucket != "uploads" || postRes.Key != "avatars/pic.png" || postRes.ETag == "" {
 		t.Fatalf("unexpected PostResponse: %+v", postRes)
-	}
-
-	// Violation: content-length-range too large -> 400 EntityTooLarge.
-	ct, body = buildMultipartPost(t, map[string]string{
-		"key":                   "avatars/${filename}",
-		"Content-Type":          "image/png",
-		"success_action_status": "201",
-		"Policy":                polB64,
-		"X-Amz-Algorithm":       sigV4Algorithm,
-		"X-Amz-Credential":      "postak/" + scope,
-		"X-Amz-Date":            amzDate,
-		"X-Amz-Signature":       sig,
-	}, "big.png", "image/png", bytes.Repeat([]byte("A"), 100))
-	resp, respBody = doReq(t, client, http.MethodPost, authURL+"/strict", body, map[string]string{"Content-Type": ct})
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(respBody), "EntityTooLarge") {
-		t.Fatalf("expected 400 EntityTooLarge, got %d: %s", resp.StatusCode, respBody)
-	}
-
-	// Violation: content-length-range too small -> 400 EntityTooSmall.
-	ct, body = buildMultipartPost(t, map[string]string{
-		"key":                   "avatars/${filename}",
-		"Content-Type":          "image/png",
-		"success_action_status": "201",
-		"Policy":                polB64,
-		"X-Amz-Algorithm":       sigV4Algorithm,
-		"X-Amz-Credential":      "postak/" + scope,
-		"X-Amz-Date":            amzDate,
-		"X-Amz-Signature":       sig,
-	}, "tiny.png", "image/png", []byte("ab"))
-	resp, respBody = doReq(t, client, http.MethodPost, authURL+"/strict", body, map[string]string{"Content-Type": ct})
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(respBody), "EntityTooSmall") {
-		t.Fatalf("expected 400 EntityTooSmall, got %d: %s", resp.StatusCode, respBody)
-	}
-
-	// Violation: starts-with prefix mismatch -> 403 AccessDenied.
-	ct, body = buildMultipartPost(t, map[string]string{
-		"key":                   "other/${filename}",
-		"Content-Type":          "image/png",
-		"success_action_status": "201",
-		"Policy":                polB64,
-		"X-Amz-Algorithm":       sigV4Algorithm,
-		"X-Amz-Credential":      "postak/" + scope,
-		"X-Amz-Date":            amzDate,
-		"X-Amz-Signature":       sig,
-	}, "pic.png", "image/png", fileBytes)
-	resp, respBody = doReq(t, client, http.MethodPost, authURL+"/strict", body, map[string]string{"Content-Type": ct})
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(respBody), "AccessDenied") {
-		t.Fatalf("expected 403 AccessDenied for prefix mismatch, got %d: %s", resp.StatusCode, respBody)
-	}
-
-	// Violation: expired policy -> 403 AccessDenied.
-	expPol, _ := json.Marshal(map[string]any{
-		"expiration": now.Add(-1 * time.Minute).Format(time.RFC3339),
-		"conditions": []any{map[string]string{"bucket": "strict"}},
-	})
-	expB64, expDate, expScope, expSig := SignPostPolicy(expPol, "postsecret", "us-east-1", now)
-	ct, body = buildMultipartPost(t, map[string]string{
-		"key":              "avatars/exp.png",
-		"Policy":           expB64,
-		"X-Amz-Algorithm":  sigV4Algorithm,
-		"X-Amz-Credential": "postak/" + expScope,
-		"X-Amz-Date":       expDate,
-		"X-Amz-Signature":  expSig,
-	}, "exp.png", "", fileBytes)
-	resp, respBody = doReq(t, client, http.MethodPost, authURL+"/strict", body, map[string]string{"Content-Type": ct})
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(respBody), "Policy expired") {
-		t.Fatalf("expected 403 Policy expired, got %d: %s", resp.StatusCode, respBody)
 	}
 }
 

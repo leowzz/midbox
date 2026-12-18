@@ -22,8 +22,6 @@ type Service struct {
 	opts        core.StartOptions
 	running     atomic.Bool
 
-	username         string
-	password         string
 	vhost            string
 	maxQueueMessages int
 	fsync            string
@@ -57,25 +55,11 @@ func (s *Service) Meta() core.ServiceMeta {
 		Description: "Embedded AMQP 0-9-1 broker supporting direct/fanout/topic/headers exchanges, durable queues, QoS prefetch, publisher confirms, dead-letter exchanges, and WAL persistence.",
 		Options: []core.OptionSpec{
 			{
-				Key:         "username",
-				Label:       "Username",
-				Type:        "string",
-				Default:     "guest",
-				Description: "AMQP login username (leave username & password empty to allow anonymous access).",
-			},
-			{
-				Key:         "password",
-				Label:       "Password",
-				Type:        "string",
-				Default:     "guest",
-				Description: "AMQP login password for PLAIN / AMQPLAIN authentication.",
-			},
-			{
 				Key:         "vhost",
 				Label:       "Virtual Host",
 				Type:        "string",
 				Default:     "/",
-				Description: "Default AMQP virtual host accepted during Connection.Open.",
+				Description: "Default AMQP virtual host shown in connection snippets (all client vhosts are accepted in dev mode).",
 			},
 			{
 				Key:         "max_queue_messages",
@@ -107,8 +91,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
-	s.username = optString(opts.Options, "username", "guest")
-	s.password = optString(opts.Options, "password", "guest")
 	s.vhost = optString(opts.Options, "vhost", "/")
 	if s.vhost == "" {
 		s.vhost = "/"
@@ -128,8 +110,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	broker, err := newBroker(BrokerConfig{
-		Username:         s.username,
-		Password:         s.password,
 		VHost:            s.vhost,
 		MaxQueueMessages: s.maxQueueMessages,
 		DataDir:          opts.DataDir,

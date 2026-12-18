@@ -24,8 +24,6 @@ type Service struct {
 	opts     core.StartOptions
 	running  atomic.Bool
 
-	username    string
-	password    string
 	maxMessages int
 	maxSizeMB   int
 	persist     bool
@@ -59,20 +57,6 @@ func (s *Service) Meta() core.ServiceMeta {
 		Description: "Embedded SMTP/ESMTP mail catcher with MIME parsing, attachment download, OTP code extraction, HTML preview, and persistent .eml storage.",
 		Options: []core.OptionSpec{
 			{
-				Key:         "username",
-				Label:       "Username",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional SMTP AUTH username (leave empty along with password for anonymous access).",
-			},
-			{
-				Key:         "password",
-				Label:       "Password",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional SMTP AUTH password (required alongside username to enforce AUTH).",
-			},
-			{
 				Key:         "max_messages",
 				Label:       "Max Messages",
 				Type:        "int",
@@ -105,8 +89,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
-	s.username = optString(opts.Options, "username", "")
-	s.password = optString(opts.Options, "password", "")
 	s.maxMessages = clampInt(optInt(opts.Options, "max_messages", 500), 10, 50000)
 	s.maxSizeMB = clampInt(optInt(opts.Options, "max_size_mb", 10), 1, 100)
 	s.persist = optBool(opts.Options, "persist", true)
@@ -122,7 +104,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 
-	srv := newSMTPServer(store, s.username, s.password, s.maxSizeMB)
+	srv := newSMTPServer(store, s.maxSizeMB)
 	stopCh := make(chan struct{})
 
 	s.store = store
@@ -290,7 +272,6 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	srv := s.server
 	store := s.store
 	opts := s.opts
-	username := s.username
 	maxMessages := s.maxMessages
 	maxSizeMB := s.maxSizeMB
 	persist := s.persist
@@ -472,8 +453,8 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"uptime_seconds":    uptime,
 			"host":              opts.Host,
 			"port":              opts.Port,
-			"auth_enabled":      srv.authRequired(),
-			"username":          username,
+			"auth_enabled":      false,
+			"username":          "",
 			"max_messages":      maxMessages,
 			"max_size_mb":       maxSizeMB,
 			"persist":           persist,

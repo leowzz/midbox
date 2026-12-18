@@ -372,15 +372,15 @@ func TestSmokeRabbitMQ(t *testing.T) {
 			t.Fatalf("got header %x, want %x", hdr, rabbitmq.ProtocolHeader)
 		}
 
-		// Bad password -> 403 ACCESS_REFUSED
-		bad := dialAMQP(t, addr)
-		code, err := bad.handshakeErr("guest", "wrong-pass", "/")
-		bad.close()
-		if err == nil || code != rabbitmq.ReplyAccessRefused {
-			t.Fatalf("expected 403 ACCESS_REFUSED, got code=%d err=%v", code, err)
+		// Dev mode accepts arbitrary credentials and vhosts without rejection.
+		anyCli := dialAMQP(t, addr)
+		code, err := anyCli.handshakeErr("prod-user", "any-pass", "/prod-vhost")
+		anyCli.close()
+		if err != nil || code != rabbitmq.ReplySuccess {
+			t.Fatalf("expected permissive handshake success, got code=%d err=%v", code, err)
 		}
 
-		// Good handshake
+		// Standard handshake
 		okCli := dialAMQP(t, addr)
 		defer okCli.close()
 		okCli.handshake("guest", "smoke-pass", "/")

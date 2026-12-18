@@ -24,7 +24,6 @@ type Service struct {
 	store    *Store
 	aof      *aofWriter
 	opts     core.StartOptions
-	password string
 	numDBs   int
 	aofPath  string
 	fsync    string
@@ -86,13 +85,6 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Number of logical Redis databases (SELECT 0..N-1).",
 			},
 			{
-				Key:         "password",
-				Label:       "Auth Password",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional AUTH password (leave empty for no auth).",
-			},
-			{
 				Key:         "lua_time_limit_ms",
 				Label:       "Lua Timeout (ms)",
 				Type:        "int",
@@ -115,7 +107,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if s.numDBs < 1 || s.numDBs > 128 {
 		s.numDBs = 16
 	}
-	s.password = optString(opts.Options, "password", "")
 	enableAOF := optBool(opts.Options, "aof", true)
 	s.fsync = optString(opts.Options, "fsync", "everysec")
 	luaLimitMs := optInt(opts.Options, "lua_time_limit_ms", 5000)
@@ -304,7 +295,6 @@ func (s *Service) handleConn(conn net.Conn) {
 	var writeMu sync.Mutex
 
 	dbIdx := 0
-	authed := s.password == ""
 	clientName := ""
 	inTx := false
 	var txQueue [][]string
@@ -394,26 +384,12 @@ func (s *Service) handleConn(conn net.Conn) {
 		}
 
 		if cmd == "AUTH" {
-			if s.password == "" {
-				_ = writeReply(replyOK, false)
-				continue
-			}
-			pass := ""
-			if len(args) == 2 {
-				pass = args[1]
-			} else if len(args) == 3 {
-				pass = args[2]
-			} else {
+			if len(args) < 2 || len(args) > 3 {
 				_ = writeReply(wrongArgs("auth"), false)
 				continue
 			}
-			if pass == s.password {
-				authed = true
-				_ = writeReply(replyOK, false)
-			} else {
-				s.errorCount.Add(1)
-				_ = writeReply(ErrorReply("WRONGPASS invalid username-password pair"), false)
-			}
+			// MidBox dev mode enforces no authentication: accept any username/password.
+			_ = writeReply(replyOK, false)
 			continue
 		}
 
@@ -441,13 +417,7 @@ func (s *Service) handleConn(conn net.Conn) {
 						_ = writeReply(ErrorReply("ERR Syntax error in HELLO option 'AUTH'"), false)
 						break
 					}
-					if s.password == "" || args[i+2] == s.password {
-						authed = true
-					} else {
-						s.errorCount.Add(1)
-						authErr = true
-						_ = writeReply(ErrorReply("WRONGPASS invalid username-password pair"), false)
-					}
+					// MidBox dev mode enforces no authentication: accept any credentials.
 					i += 3
 				case "SETNAME":
 					if i+1 >= len(args) {
@@ -467,11 +437,6 @@ func (s *Service) handleConn(conn net.Conn) {
 			if authErr {
 				continue
 			}
-			if !authed {
-				s.errorCount.Add(1)
-				_ = writeReply(ErrorReply("NOAUTH Authentication required."), false)
-				continue
-			}
 			// Return RESP2 handshake map encoded as flat array for RESP2 clients.
 			rep := ArrayReply([]Reply{
 				BulkString("server"), BulkString("midbox-redis"),
@@ -480,12 +445,6 @@ func (s *Service) handleConn(conn net.Conn) {
 				BulkString("mode"), BulkString("standalone"),
 			})
 			_ = writeReply(rep, false)
-			continue
-		}
-
-		if !authed {
-			s.errorCount.Add(1)
-			_ = writeReply(ErrorReply("NOAUTH Authentication required."), false)
 			continue
 		}
 

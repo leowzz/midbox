@@ -76,7 +76,6 @@ func DefaultConfig(baseDir string) Config {
 							"aof":       true,
 							"fsync":     "everysec",
 							"databases": 16,
-							"password":  "",
 						},
 					},
 				},

@@ -23,9 +23,6 @@ type Service struct {
 	opts     core.StartOptions
 	running  atomic.Bool
 
-	authToken      string
-	username       string
-	password       string
 	maxPayloadKB   int
 	maxMessageRing int
 	persistHistory bool
@@ -59,27 +56,6 @@ func (s *Service) Meta() core.ServiceMeta {
 		Description: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
 		Options: []core.OptionSpec{
 			{
-				Key:         "auth_token",
-				Label:       "Auth Token",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional NATS auth_token required on CONNECT (leave empty to disable).",
-			},
-			{
-				Key:         "username",
-				Label:       "Username",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional NATS username required on CONNECT (leave empty for anonymous access).",
-			},
-			{
-				Key:         "password",
-				Label:       "Password",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional NATS password paired with username.",
-			},
-			{
 				Key:         "max_payload_kb",
 				Label:       "Max Payload (KB)",
 				Type:        "int",
@@ -112,9 +88,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
-	s.authToken = optString(opts.Options, "auth_token", "")
-	s.username = optString(opts.Options, "username", "")
-	s.password = optString(opts.Options, "password", "")
 	s.maxPayloadKB = optInt(opts.Options, "max_payload_kb", 1024)
 	if s.maxPayloadKB < 64 {
 		s.maxPayloadKB = 64
@@ -149,9 +122,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	broker, err := newBroker(brokerConfig{
 		Host:            host,
 		Port:            actualPort,
-		AuthToken:       s.authToken,
-		Username:        s.username,
-		Password:        s.password,
 		MaxPayloadBytes: int64(s.maxPayloadKB) * 1024,
 		MaxMessageRing:  s.maxMessageRing,
 		PersistHistory:  s.persistHistory,

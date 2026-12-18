@@ -37,9 +37,9 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"nacked_total":     b.nackedTotal.Load(),
 			"dlx_total":        b.dlxTotal.Load(),
 			"vhost":            s.vhost,
-			"username":         s.username,
-			"auth_enabled":     s.username != "" || s.password != "",
-			"amqp_url":         fmt.Sprintf("amqp://%s:%s@%s:%d%s", s.username, s.password, s.opts.Host, s.opts.Port, vhostURLSuffix(s.vhost)),
+			"username":         "",
+			"auth_enabled":     false,
+			"amqp_url":         fmt.Sprintf("amqp://%s:%d%s", s.opts.Host, s.opts.Port, vhostURLSuffix(s.vhost)),
 			"uptime_seconds":   int64(time.Since(s.startedAt).Seconds()),
 		}, nil
 

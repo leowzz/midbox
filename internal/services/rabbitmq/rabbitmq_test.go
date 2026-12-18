@@ -596,16 +596,26 @@ func TestAMQPProtocolLifecycle(t *testing.T) {
 		}
 	})
 
-	// 2. Auth failure returns 403 ACCESS_REFUSED; AMQPLAIN succeeds.
+	// 2. Permissive dev mode accepts arbitrary PLAIN/AMQPLAIN/EXTERNAL credentials and arbitrary vhosts.
 	t.Run("auth_and_vhost", func(t *testing.T) {
 		cli, err := dialAMQPRaw(addr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		code, err := cli.handshake("PLAIN", "guest", "wrong", "/", 0, 0)
+		code, err := cli.handshake("PLAIN", "prod-user", "any-secret", "/prod-vhost", 0, 0)
 		cli.close()
-		if err == nil || code != ReplyAccessRefused {
-			t.Fatalf("expected 403 ACCESS_REFUSED, got code=%d err=%v", code, err)
+		if err != nil || code != ReplySuccess {
+			t.Fatalf("expected permissive PLAIN handshake to succeed, got code=%d err=%v", code, err)
+		}
+
+		cliExt, err := dialAMQPRaw(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codeExt, err := cliExt.handshake("EXTERNAL", "", "", "/custom", 0, 0)
+		cliExt.close()
+		if err != nil || codeExt != ReplySuccess {
+			t.Fatalf("expected permissive EXTERNAL handshake to succeed, got code=%d err=%v", codeExt, err)
 		}
 
 		cli2, err := dialAMQPRaw(addr)
@@ -613,7 +623,7 @@ func TestAMQPProtocolLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer cli2.close()
-		if code, err := cli2.handshake("AMQPLAIN", "guest", "secret", "/", 4096, 0); err != nil || code != ReplySuccess {
+		if code, err := cli2.handshake("AMQPLAIN", "any", "secret", "/", 4096, 0); err != nil || code != ReplySuccess {
 			t.Fatalf("AMQPLAIN handshake failed: code=%d err=%v", code, err)
 		}
 

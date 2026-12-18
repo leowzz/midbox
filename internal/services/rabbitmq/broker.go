@@ -21,8 +21,6 @@ const (
 
 // BrokerConfig configures the embedded AMQP 0-9-1 broker.
 type BrokerConfig struct {
-	Username         string
-	Password         string
 	VHost            string
 	MaxQueueMessages int
 	DataDir          string

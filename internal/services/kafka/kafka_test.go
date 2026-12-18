@@ -1329,3 +1329,54 @@ func BenchmarkWireProduceFetch(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.N*len(recs))/b.Elapsed().Seconds(), "msgs/sec")
 }
+
+func TestPermissiveSASLHandshakeAndAuthenticate(t *testing.T) {
+	svc := startTestBroker(t, t.TempDir(), map[string]any{"fsync": "none"})
+	defer func() { _ = svc.Stop(context.Background()) }()
+	cli := dialWire(t, svc.Addr())
+	defer cli.close()
+
+	// 1. SaslHandshake v1 with PLAIN
+	hw := newWireWriter(32)
+	hw.writeString("PLAIN")
+	hr := newWireReader(cli.roundTrip(t, APISaslHandshake, 1, "sasl-test", hw.bytes()))
+	errCode, err := hr.readInt16()
+	if err != nil || errCode != ErrNone {
+		t.Fatalf("SaslHandshake v1 failed: code=%d err=%v", errCode, err)
+	}
+	nMechs, err := hr.readArrayLen(false)
+	if err != nil || nMechs < 1 {
+		t.Fatalf("SaslHandshake mechanisms missing: n=%d err=%v", nMechs, err)
+	}
+
+	// 2. SaslAuthenticate v2 (flexible) with arbitrary PLAIN credentials
+	aw := newWireWriter(64)
+	aw.writeCompactBytes([]byte("\x00any-user\x00any-secret"))
+	aw.writeByte(0) // TAG_BUFFER
+	ar := newWireReader(cli.roundTrip(t, APISaslAuthenticate, 2, "sasl-test", aw.bytes()))
+	if err := ar.skipTaggedFields(); err != nil { // response header v1 TAG_BUFFER
+		t.Fatalf("skip header tags: %v", err)
+	}
+	authErrCode, err := ar.readInt16()
+	if err != nil || authErrCode != ErrNone {
+		t.Fatalf("SaslAuthenticate v2 failed: code=%d err=%v", authErrCode, err)
+	}
+	if _, _, err := ar.readCompactNullableString(); err != nil {
+		t.Fatalf("read error_message: %v", err)
+	}
+	if _, err := ar.readCompactBytes(); err != nil {
+		t.Fatalf("read auth_bytes: %v", err)
+	}
+	if _, err := ar.readInt64(); err != nil {
+		t.Fatalf("read session_lifetime_ms: %v", err)
+	}
+
+	// 3. SaslAuthenticate v0 (non-flexible) with arbitrary OAUTHBEARER token
+	aw0 := newWireWriter(64)
+	aw0.writeBytes([]byte("n,,\x01auth=Bearer arbitrary-jwt\x01\x01"))
+	ar0 := newWireReader(cli.roundTrip(t, APISaslAuthenticate, 0, "sasl-test", aw0.bytes()))
+	authErr0, err := ar0.readInt16()
+	if err != nil || authErr0 != ErrNone {
+		t.Fatalf("SaslAuthenticate v0 failed: code=%d err=%v", authErr0, err)
+	}
+}

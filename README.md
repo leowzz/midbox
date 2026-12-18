@@ -9,17 +9,17 @@
 **使命**：把“写代码之前先运维一排基础设施”的成本压缩到零，同时在单进程里提供真正可用的并发与查询性能。
 
 - **适用场景**：
-  - **本地开发与联调**：一条命令替代整套 `docker-compose.yml`，多项目（Workspace）独立端口与数据目录隔离；
-  - **CI / 集成测试**：免 service container，百毫秒冷启动，官方 SDK 零改造直连；
-  - **单机轻生产 / 边缘 / 内部工具**：所有数据落在单个目录（拷走即备份），胜任可控规模的单机真实负载。
+  - **本机与内网开发/联调（唯一目标定位）**：一条命令替代整套 `docker-compose.yml`，多项目（Workspace）独立端口与数据目录隔离；**零鉴权宽松兼容**，替代现有开发环境组件时只需把 IP/端口指向 MidBox，客户端原有密码、密钥、Token、签名等配置无需改动；
+  - **CI / 集成测试**：免 service container，百毫秒冷启动，官方 SDK 零改造直连。
 - **刻意不做（边界）**：
-  - 不做分布式集群、主从复制与高可用（核心线上请换回真实组件，协议兼容无痛切换）；
+  - **仅面向本机与内网 dev/测试环境，完全不做鉴权与安全隔离**（严禁直接暴露公网或用于生产）：所有中间件及控制面不校验任何用户名、密码、Token、签名或 ACL，客户端传入任意认证握手与凭据均直接忽略并放行；
+  - 不做分布式集群、主从复制、TLS 与高可用（生产环境请换回真实组件，协议兼容无痛切换）；
   - 不堆砌冷门边缘特性，聚焦日常 80% 高频能力，未支持命令明确返回标准错误码；
   - 不做外部集群运维平台，控制台只专注管理本进程内嵌的中间件。
 
 ## 核心原则
 
-1. **真协议，零侵入**：监听真实端口、对齐官方协议与错误码，客户端一行代码不改。
+1. **真协议，零侵入，零鉴权直替**：监听真实端口、对齐官方协议与错误码；全中间件故意不做鉴权并宽松放行任意客户端认证/密钥传入，替代开发环境组件只需改 `host:port`。
 2. **单文件，零依赖**：纯 Go 零 CGO 编译，前端控制台通过 `embed.FS` 内嵌，无 Docker / JVM / Python 依赖。
 3. **对路引擎，不硬凑（Polyglot Embedded）**：不把所有模型强塞进 SQLite，按访问特征匹配最轻最快的嵌入式引擎（内存 + AOF、Pebble LSM、SQLite WAL、Bleve 倒排、分段顺序日志、本地文件实体）。
 4. **统一控制面**：一套插件化 `core.Registry` + `core.Supervisor` 管理全部中间件的启停、热改配置、端口校验与数据浏览。
@@ -29,12 +29,12 @@
 | 中间件 | 默认端口 | 协议 | 存储与持久化 | 控制台工作台 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Redis**（`redis`） | `:6379` | RESP2 / Inline / Pipeline | 内存 + SkipList ZSet + `appendonly.aof`（原子重写） | Keys / Runtime / CLI |
-| **Kafka**（`kafka`） | `:9092` | Kafka Wire（24 个 API Key） | 分段顺序日志 + 4 KB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
+| **Kafka**（`kafka`） | `:9092` | Kafka Wire（26 个 API Key，含宽松 SASL） | 分段顺序日志 + 4 KB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
 | **Elasticsearch**（`es`） | `:9200` | ES 8.14 兼容 HTTP JSON | 内存倒排索引 + BM25 + 中英文分词 + WAL/Snapshot | Dev Console / Indices |
 | **MongoDB**（`mongo`） | `:27017` | `OP_MSG` / `OP_QUERY` + BSON | 内存文档 + 二级哈希索引 + 二进制 BSON WAL/Snapshot | Collections / Query & Pipeline |
 | **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML + SigV4 / 预签名 | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
 | **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS `/mqtt`） | Topic Trie 路由 + `retained.json` & `sessions.json` 持久化 | Live Stream / Retained / Clients |
-| **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（`AUTH PLAIN`/`LOGIN`） | 原子 `.eml` 文件 + `index.jsonl` 索引与淘汰 | Inbox（HTML/文本/附件/OTP）/ Send Test |
+| **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（宽松 `AUTH`） | 原子 `.eml` 文件 + `index.jsonl` 索引与淘汰 | Inbox（HTML/文本/附件/OTP）/ Send Test |
 | **RabbitMQ (AMQP)**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish & Activity |
 | **NATS Core**（`nats`） | `:4222` | Core NATS Wire（`*`/`>`、Queue Group、`HPUB`/`HMSG`） | Subject Trie 路由 + 历史环形日志 `history.jsonl` | Live Stream / Subscriptions / Clients |
 | **OTLP Telemetry**（`otlp`） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL + 自监控 | Traces Waterfall / Metrics / Logs |
@@ -90,7 +90,7 @@ eval "$(./dist/midbox env --format export)"
 ./dist/midbox status --json                       # 或 ./dist/midbox ps
 ./dist/midbox start s3 kafka && ./dist/midbox restart all
 ./dist/midbox config get redis --json
-./dist/midbox config set redis --port 6380 --set password=secret
+./dist/midbox config set redis --port 6380 --set databases=8
 ./dist/midbox ns create ci-e2e --enable redis,smtp --activate
 ./dist/midbox seed all --json
 

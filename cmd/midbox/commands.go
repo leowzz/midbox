@@ -459,22 +459,6 @@ func optStr(m map[string]any, key, def string) string {
 	return s
 }
 
-func buildURLWithAuth(scheme, user, pass, host string, port int, path string) string {
-	u := url.URL{
-		Scheme: scheme,
-		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
-		Path:   path,
-	}
-	if user != "" && pass != "" {
-		u.User = url.UserPassword(user, pass)
-	} else if user != "" {
-		u.User = url.User(user)
-	} else if pass != "" {
-		u.User = url.UserPassword("", pass)
-	}
-	return u.String()
-}
-
 func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 	host := connectHost(svc.Host)
 	port := svc.Port
@@ -486,10 +470,8 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 
 	switch svc.Meta.Type {
 	case "redis":
-		pass := optStr(svc.Options, "password", "")
-		redisURL := buildURLWithAuth("redis", "", pass, host, port, "/0")
 		return []envEntry{
-			{Key: "REDIS_URL", Value: redisURL},
+			{Key: "REDIS_URL", Value: "redis://" + hostPort + "/0"},
 			{Key: "REDIS_HOST", Value: host},
 			{Key: "REDIS_PORT", Value: portStr},
 		}
@@ -523,35 +505,22 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "MONGODB_URI", Value: uri},
 		}
 	case "mqtt":
-		user := optStr(svc.Options, "username", "")
-		pass := optStr(svc.Options, "password", "")
 		return []envEntry{
-			{Key: "MQTT_URL", Value: buildURLWithAuth("mqtt", user, pass, host, port, "")},
-			{Key: "MQTT_WS_URL", Value: buildURLWithAuth("ws", user, pass, host, port, "/mqtt")},
+			{Key: "MQTT_URL", Value: "mqtt://" + hostPort},
+			{Key: "MQTT_WS_URL", Value: "ws://" + hostPort + "/mqtt"},
 		}
 	case "smtp":
-		user := optStr(svc.Options, "username", "")
-		pass := optStr(svc.Options, "password", "")
 		return []envEntry{
 			{Key: "SMTP_HOST", Value: host},
 			{Key: "SMTP_PORT", Value: portStr},
-			{Key: "SMTP_URL", Value: buildURLWithAuth("smtp", user, pass, host, port, "")},
+			{Key: "SMTP_URL", Value: "smtp://" + hostPort},
 		}
 	case "rabbitmq":
-		user := optStr(svc.Options, "username", "guest")
-		pass := optStr(svc.Options, "password", "guest")
 		vhost := strings.TrimSpace(optStr(svc.Options, "vhost", "/"))
 		u := url.URL{
 			Scheme: "amqp",
 			Host:   hostPort,
 			Path:   "/",
-		}
-		if user != "" && pass != "" {
-			u.User = url.UserPassword(user, pass)
-		} else if user != "" {
-			u.User = url.User(user)
-		} else if pass != "" {
-			u.User = url.UserPassword("", pass)
 		}
 		if vhost != "" && vhost != "/" {
 			u.Path = "/" + vhost
@@ -563,17 +532,8 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "RABBITMQ_URL", Value: amqpURL},
 		}
 	case "nats":
-		token := optStr(svc.Options, "auth_token", "")
-		user := optStr(svc.Options, "username", "")
-		pass := optStr(svc.Options, "password", "")
-		var natsURL string
-		if token != "" {
-			natsURL = buildURLWithAuth("nats", token, "", host, port, "")
-		} else {
-			natsURL = buildURLWithAuth("nats", user, pass, host, port, "")
-		}
 		return []envEntry{
-			{Key: "NATS_URL", Value: natsURL},
+			{Key: "NATS_URL", Value: "nats://" + hostPort},
 		}
 	case "otlp":
 		return []envEntry{

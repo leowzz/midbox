@@ -308,7 +308,7 @@ func (c *amqpConn) handshake() bool {
 	startW.U8(0) // version-major
 	startW.U8(9) // version-minor
 	_ = startW.Table(serverProps)
-	startW.LongStr("PLAIN AMQPLAIN")
+	startW.LongStr("PLAIN AMQPLAIN EXTERNAL")
 	startW.LongStr("en_US")
 	if err := c.sendMethod(0, startW.Bytes()); err != nil {
 		return false
@@ -346,14 +346,10 @@ func (c *amqpConn) handshake() bool {
 	}
 	_, _ = r.ShortStr() // locale
 
-	user, pass, okAuth := parseAuthResponse(mechanism, authResp)
-	if !okAuth || !c.verifyCredentials(user, pass) {
-		c.broker.errorCount.Add(1)
-		_ = c.sendConnectionClose(ReplyAccessRefused, "ACCESS_REFUSED - Login was refused using authentication mechanism "+mechanism, ClassConnection, MethodConnectionStartOk)
-		// Wait briefly for client Close-Ok before closing TCP so clients read the Close frame cleanly.
-		_ = c.raw.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		_, _ = ReadFrame(c.reader, c.frameMax)
-		return false
+	// MidBox dev mode enforces no authentication: accept any mechanism and credentials.
+	user, _, _ := parseAuthResponse(mechanism, authResp)
+	if user == "" {
+		user = "anonymous"
 	}
 	c.broker.mu.Lock()
 	c.username = user
@@ -420,13 +416,7 @@ func (c *amqpConn) handshake() bool {
 	if vhost == "" {
 		vhost = "/"
 	}
-	if c.broker.cfg.VHost != "" && vhost != c.broker.cfg.VHost {
-		c.broker.errorCount.Add(1)
-		_ = c.sendConnectionClose(ReplyAccessRefused, fmt.Sprintf("ACCESS_REFUSED - access to vhost %q refused", vhost), ClassConnection, MethodConnectionOpen)
-		_ = c.raw.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		_, _ = ReadFrame(c.reader, c.frameMax)
-		return false
-	}
+	// MidBox dev mode accepts any client-requested vhost without rejection.
 	c.broker.mu.Lock()
 	c.vhost = vhost
 	c.broker.mu.Unlock()
@@ -472,17 +462,8 @@ func parseAuthResponse(mechanism string, resp []byte) (string, string, bool) {
 		p, _ := tbl["PASSWORD"].(string)
 		return u, p, true
 	default:
-		return "", "", false
+		return "", "", true
 	}
-}
-
-func (c *amqpConn) verifyCredentials(user, pass string) bool {
-	cfgUser := c.broker.cfg.Username
-	cfgPass := c.broker.cfg.Password
-	if cfgUser == "" && cfgPass == "" {
-		return true
-	}
-	return user == cfgUser && pass == cfgPass
 }
 
 func (c *amqpConn) heartbeatLoop() {

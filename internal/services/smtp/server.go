@@ -3,7 +3,6 @@ package smtp
 import (
 	"bufio"
 	"bytes"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -27,8 +26,6 @@ var errDrainExceeded = errors.New("smtp data drain limit exceeded")
 
 type smtpServer struct {
 	store        *messageStore
-	username     string
-	password     string
 	maxSizeBytes int64
 
 	activeConns      atomic.Int64
@@ -37,29 +34,18 @@ type smtpServer struct {
 	messagesReceived atomic.Int64
 }
 
-func newSMTPServer(store *messageStore, username, password string, maxSizeMB int) *smtpServer {
+func newSMTPServer(store *messageStore, maxSizeMB int) *smtpServer {
 	if maxSizeMB < 1 {
 		maxSizeMB = 1
 	}
 	return &smtpServer{
 		store:        store,
-		username:     username,
-		password:     password,
 		maxSizeBytes: int64(maxSizeMB) * 1024 * 1024,
 	}
 }
 
 func (srv *smtpServer) authRequired() bool {
-	return srv.username != "" && srv.password != ""
-}
-
-func (srv *smtpServer) verifyCreds(user, pass string) bool {
-	if !srv.authRequired() {
-		return true
-	}
-	uOK := subtle.ConstantTimeCompare([]byte(user), []byte(srv.username)) == 1
-	pOK := subtle.ConstantTimeCompare([]byte(pass), []byte(srv.password)) == 1
-	return uOK && pOK
+	return false
 }
 
 type smtpSession struct {
@@ -225,7 +211,7 @@ func (s *smtpSession) handleEhlo(arg string) bool {
 		fmt.Sprintf("250-SIZE %d", s.srv.maxSizeBytes),
 		"250-8BITMIME",
 		"250-PIPELINING",
-		"250 AUTH PLAIN LOGIN",
+		"250 AUTH PLAIN LOGIN CRAM-MD5 XOAUTH2 ANONYMOUS",
 	) == nil
 }
 
@@ -246,19 +232,28 @@ func (s *smtpSession) handleAuth(arg string) bool {
 
 	switch mech {
 	case "PLAIN":
-		return s.handleAuthPlain(strings.TrimSpace(rest))
+		return s.handleAuthSingleStep(strings.TrimSpace(rest), "")
 	case "LOGIN":
 		return s.handleAuthLogin(strings.TrimSpace(rest))
+	case "CRAM-MD5":
+		challenge := base64.StdEncoding.EncodeToString([]byte("<midbox@midbox-smtp>"))
+		return s.handleAuthSingleStep(strings.TrimSpace(rest), challenge)
+	case "XOAUTH2", "ANONYMOUS":
+		return s.handleAuthSingleStep(strings.TrimSpace(rest), "")
 	default:
-		s.srv.errorCount.Add(1)
-		return s.writeLine("504 5.5.4 Unrecognized authentication type") == nil
+		// MidBox dev mode accepts any auth mechanism permissively.
+		return s.handleAuthSingleStep(strings.TrimSpace(rest), "")
 	}
 }
 
-func (s *smtpSession) handleAuthPlain(initial string) bool {
-	b64 := initial
-	if b64 == "" {
-		if err := s.writeLine("334 "); err != nil {
+func (s *smtpSession) handleAuthSingleStep(initial, challenge string) bool {
+	resp := initial
+	if resp == "" {
+		prompt := "334 "
+		if challenge != "" {
+			prompt = "334 " + challenge
+		}
+		if err := s.writeLine(prompt); err != nil {
 			return false
 		}
 		_ = s.conn.SetReadDeadline(time.Now().Add(connReadTimeout))
@@ -270,31 +265,13 @@ func (s *smtpSession) handleAuthPlain(initial string) bool {
 			s.srv.errorCount.Add(1)
 			return s.writeLine("501 5.5.2 Authentication response too long") == nil
 		}
-		b64 = strings.TrimSpace(string(line))
-		if b64 == "*" {
+		resp = strings.TrimSpace(string(line))
+		if resp == "*" {
 			s.srv.errorCount.Add(1)
 			return s.writeLine("501 5.7.0 Authentication canceled") == nil
 		}
-	} else if b64 == "=" {
-		b64 = ""
 	}
-
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		s.srv.errorCount.Add(1)
-		return s.writeLine("501 5.5.2 Invalid base64 in AUTH PLAIN") == nil
-	}
-	parts := bytes.Split(raw, []byte{0})
-	if len(parts) != 3 {
-		s.srv.errorCount.Add(1)
-		return s.writeLine("501 5.5.2 Invalid AUTH PLAIN payload") == nil
-	}
-	user := string(parts[1])
-	pass := string(parts[2])
-	if !s.srv.verifyCreds(user, pass) {
-		s.srv.errorCount.Add(1)
-		return s.writeLine("535 5.7.8 Authentication credentials invalid") == nil
-	}
+	// MidBox dev mode enforces no authentication: ignore credentials and succeed.
 	s.authed = true
 	return s.writeLine("235 2.7.0 Authentication successful") == nil
 }
@@ -322,12 +299,6 @@ func (s *smtpSession) handleAuthLogin(initial string) bool {
 		}
 	}
 
-	userBytes, err := base64.StdEncoding.DecodeString(userB64)
-	if err != nil {
-		s.srv.errorCount.Add(1)
-		return s.writeLine("501 5.5.2 Invalid base64 username") == nil
-	}
-
 	// base64("Password:") == "UGFzc3dvcmQ6"
 	if err := s.writeLine("334 UGFzc3dvcmQ6"); err != nil {
 		return false
@@ -346,16 +317,8 @@ func (s *smtpSession) handleAuthLogin(initial string) bool {
 		s.srv.errorCount.Add(1)
 		return s.writeLine("501 5.7.0 Authentication canceled") == nil
 	}
-	passBytes, err := base64.StdEncoding.DecodeString(passB64)
-	if err != nil {
-		s.srv.errorCount.Add(1)
-		return s.writeLine("501 5.5.2 Invalid base64 password") == nil
-	}
 
-	if !s.srv.verifyCreds(string(userBytes), string(passBytes)) {
-		s.srv.errorCount.Add(1)
-		return s.writeLine("535 5.7.8 Authentication credentials invalid") == nil
-	}
+	// MidBox dev mode enforces no authentication: ignore credentials and succeed.
 	s.authed = true
 	return s.writeLine("235 2.7.0 Authentication successful") == nil
 }

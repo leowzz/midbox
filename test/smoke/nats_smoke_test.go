@@ -181,41 +181,36 @@ func TestSmokeNATS(t *testing.T) {
 	env := startEnv(t)
 
 	addr := env.startService(t, "nats", map[string]any{
-		"auth_token":       "smoke-token-123",
 		"max_payload_kb":   512,
 		"max_message_ring": 500,
 		"persist_history":  true,
 	})
 
 	t.Run("protocol/info_connect_auth", func(t *testing.T) {
-		cBad := dialNATS(t, addr)
-		defer cBad.close()
-		if cBad.info["server_name"] != "midbox-nats" || cBad.info["headers"] != true || cBad.info["auth_required"] != true {
-			t.Fatalf("unexpected INFO payload: %+v", cBad.info)
+		cAny := dialNATS(t, addr)
+		defer cAny.close()
+		if cAny.info["server_name"] != "midbox-nats" || cAny.info["headers"] != true || cAny.info["auth_required"] != false {
+			t.Fatalf("unexpected INFO payload: %+v", cAny.info)
 		}
-		cBad.send(`CONNECT {"auth_token":"wrong-token","verbose":false}` + "\r\n")
-		errLine := cBad.readLine(2 * time.Second)
-		if !strings.Contains(errLine, "Authorization Violation") {
-			t.Fatalf("expected Authorization Violation, got %q", errLine)
-		}
-
-		cGood := dialNATS(t, addr)
-		defer cGood.close()
-		cGood.connect(map[string]any{
-			"auth_token": "smoke-token-123",
+		// Arbitrary auth_token / user / pass are accepted and ignored in dev mode.
+		cAny.connect(map[string]any{
+			"auth_token": "any-dev-token",
 			"verbose":    true,
-			"name":       "smoke-auth-ok",
+			"name":       "smoke-any-token",
 			"lang":       "go",
 		})
-		cGood.ping()
-	})
+		cAny.ping()
 
-	// Switch to open mode for pub/sub/request-reply/inspector tests.
-	addr = env.updateServiceConfig(t, "nats", map[string]any{
-		"auth_token":       "",
-		"max_payload_kb":   512,
-		"max_message_ring": 500,
-		"persist_history":  true,
+		cUser := dialNATS(t, addr)
+		defer cUser.close()
+		cUser.connect(map[string]any{
+			"user":    "prod-user",
+			"pass":    "prod-secret",
+			"verbose": true,
+			"name":    "smoke-any-userpass",
+			"lang":    "go",
+		})
+		cUser.ping()
 	})
 
 	t.Run("protocol/wildcards_queue_echo_unsub", func(t *testing.T) {

@@ -1,6 +1,8 @@
 # MidBox 中间件能力矩阵（与官方横向对比）
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **10 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本地开发、CI 集成测试与轻量单机场景下快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **10 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本机开发、内网 dev 联调与 CI 集成测试场景下快速评估兼容性。
+
+> **设计规范（内网 Dev 零鉴权模式）**：MidBox 仅面向本机与内网开发环境调试使用，**全部 10 款中间件与 Console 控制面均刻意不做任何鉴权校验**。客户端传入的任意用户名、密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 头或 AMQP vhost 都会被**直接忽略并按协议放行**，替换某开发环境组件时只需把 IP/端口指向 MidBox 即可（无需删改业务侧原有认证配置）。严禁将 MidBox 直接暴露至公网或用于生产环境。
 
 ## 状态图例
 
@@ -17,14 +19,14 @@
 | 中间件 | 对标官方参考版本 | 默认端口 | 线协议 | 存储引擎 | 推荐官方客户端 / CLI | 核心边界一句话 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Redis**（`redis`） | Redis 7.2（RESP2） | `:6379` | RESP2 / Pipeline | 内存 + SkipList + AOF + Lua 5.1 | `redis-cli`、`go-redis`、`redis-py`、`ioredis` | 支持 5 大类型、Bitmaps、Streams（含消费组）、`BLPOP`/`BRPOP`、`PSUBSCRIBE`、`WATCH`+原子 `EXEC`、Lua 5.1；无 RESP3、HyperLogLog/Geo、RDB、集群 |
-| **Kafka**（`kafka`） | Apache Kafka 3.x | `:9092` | Kafka Wire（24 API Key） | 分段日志 + 4 KiB 稀疏索引 | `kcat`、`franz-go`、`kafka-go`、`kafkajs`、`confluent-kafka` | 支持 RecordBatch v2、全套 5 种压缩（`none`/`gzip`/`snappy`/`lz4`/`zstd`）、长轮询 Fetch、消费组 Rebalance、7 个 Admin API 与 `retention_ms`；无事务、SASL、Compaction |
-| **Elasticsearch**（`es`） | Elasticsearch 8.14 | `:9200` | HTTP/1.1 JSON REST | 内存倒排 + BM25 + 中英文分词 + WAL | `curl`、`go-elasticsearch` v8、`elasticsearch-py`、`@elastic/elasticsearch` | 支持 CRUD/`_bulk`/`_msearch`/`_scroll`/`search_after`/`_reindex`/`_update_by_query`/`_analyze`、19 种 Query（含 `nested`/`fuzzy`/`simple_query_string`）、16 种聚合；无 Painless、自定义分词插件、`knn` |
-| **MongoDB**（`mongo`） | MongoDB 7.0（wire 21） | `:27017` | `OP_MSG` / `OP_QUERY` / `OP_COMPRESSED` + BSON | 内存 BSON + `_id`/二级哈希/TTL 索引 + WAL | `mongosh`、`mongo-go-driver`、`pymongo`、`mongodb` | 支持 33 命令、17 种 BSON、21 聚合阶段（含 `$facet`/`$lookup` 子管道/`$out`/`$merge`）、定位数组更新、`$expr`、TTL 索引、`explain`、`OP_COMPRESSED`；无 SCRAM、多文档事务、范围/地理/全文索引 |
-| **S3 Storage**（`s3`） | AWS S3 / MinIO | `:9000` | S3 HTTP XML + SigV4 | 流式本地文件实体 + 元数据日志 | `aws s3`/`s3api`、`aws-sdk-go-v2`、`boto3`、`@aws-sdk/client-s3`、`minio-go` | 支持 Path/Virtual-Host、SigV4/预签名 GET 与浏览器 POST、Multipart、多段 Range、附加校验和、Object Tagging 与 Versioning；无 ACL/Policy、Lifecycle、SSE |
-| **MQTT Broker**（`mqtt`） | Mosquitto / EMQX（v3.1.1 & v5.0） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS） | Topic Trie + 持久化会话/离线队列 + Retained 落盘 | `mosquitto_pub/sub`、`MQTTX`、`paho`、`mqtt.js` | 支持 QoS 0/1/2（含重传与 `ReceiveMaximum` 流控）、`+`/`#`/`$share/`、延迟遗嘱、`SessionExpiryInterval` 回收、`sessions.json` 持久化、同端口 WS `/mqtt`；无 TLS/WSS、v5 `AUTH` |
-| **SMTP Mail Catcher**（`smtp`） | Mailpit / MailHog（RFC 5321/5322） | `:1025` | SMTP / ESMTP（纯 TCP） | 原子 `.eml` 文件 + `index.jsonl` | `swaks`、`net/smtp`、`smtplib`、`nodemailer` | 支持 `EHLO`/`SIZE`/`8BITMIME`/`PIPELINING`/`AUTH PLAIN & LOGIN`、多收件人、点号反转义、递归 MIME/RFC 2047、中英文 OTP 提取、沙箱 HTML 预览与 `.eml` 落盘；无 STARTTLS、外发中继、IMAP/POP3 |
-| **RabbitMQ (AMQP)**（`rabbitmq`） | RabbitMQ 3.x（AMQP 0-9-1） | `:5672` | AMQP 0-9-1（二进制帧 + 多路复用 Channel） | `topology.json` + WAL/Snapshot | `amqp091-go`、`pika`、`amqplib`、Spring AMQP | 支持 `direct`/`fanout`/`topic`/`headers` 路由、持久化队列、QoS 预取、`Ack`/`Nack`/`Reject`/多跳 DLX、消息/队列 TTL、`Confirm.Select` 与 `mandatory` 退回；无 AMQP 1.0、Management HTTP `:15672`、Streams/Quorum/事务 |
-| **NATS Core**（`nats`） | NATS Server 2.x（Core NATS） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` 环形日志 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups 轮询、`PUB`/`HPUB` + `NATS/1.0` Headers、`UNSUB max_msgs`、`echo:false`、Request-Reply 与 `503 No Responders`；无 JetStream、NKey/JWT、集群/Leaf Nodes |
+| **Kafka**（`kafka`） | Apache Kafka 3.x | `:9092` | Kafka Wire（26 API Key） | 分段日志 + 4 KiB 稀疏索引 | `kcat`、`franz-go`、`kafka-go`、`kafkajs`、`confluent-kafka` | 支持 RecordBatch v2、全套 5 种压缩（`none`/`gzip`/`snappy`/`lz4`/`zstd`）、长轮询 Fetch、消费组 Rebalance、7 个 Admin API、`retention_ms` 与宽松 SASL（PLAIN/OAUTHBEARER 直通）；无事务、Compaction |
+| **Elasticsearch**（`es`） | Elasticsearch 8.14 | `:9200` | HTTP/1.1 JSON REST | 内存倒排 + BM25 + 中英文分词 + WAL | `curl`、`go-elasticsearch` v8、`elasticsearch-py`、`@elastic/elasticsearch` | 支持 CRUD/`_bulk`/`_msearch`/`_scroll`/`search_after`/`_reindex`/`_update_by_query`/`_analyze`、19 种 Query（含 `nested`/`fuzzy`/`simple_query_string`）、16 种聚合及宽松 `/_security/_authenticate`；无 Painless、自定义分词插件、`knn` |
+| **MongoDB**（`mongo`） | MongoDB 7.0（wire 21） | `:27017` | `OP_MSG` / `OP_QUERY` / `OP_COMPRESSED` + BSON | 内存 BSON + `_id`/二级哈希/TTL 索引 + WAL | `mongosh`、`mongo-go-driver`、`pymongo`、`mongodb` | 支持 37 命令（含宽松 `saslStart`/`saslContinue`/`authenticate`/`getnonce`）、17 种 BSON、21 聚合阶段（含 `$facet`/`$lookup` 子管道/`$out`/`$merge`）、定位数组更新、`$expr`、TTL 索引、`explain`、`OP_COMPRESSED`；无多文档事务、范围/地理/全文索引 |
+| **S3 Storage**（`s3`） | AWS S3 / MinIO | `:9000` | S3 HTTP XML（免鉴权宽松放行 SigV4/预签名） | 流式本地文件实体 + 元数据日志 | `aws s3`/`s3api`、`aws-sdk-go-v2`、`boto3`、`@aws-sdk/client-s3`、`minio-go` | 支持 Path/Virtual-Host、任意密钥/SigV4/预签名 URL/浏览器 POST 宽松直通、Multipart、多段 Range、附加校验和、Object Tagging 与 Versioning；不做鉴权/ACL/Policy、无 Lifecycle、SSE |
+| **MQTT Broker**（`mqtt`） | Mosquitto / EMQX（v3.1.1 & v5.0） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS） | Topic Trie + 持久化会话/离线队列 + Retained 落盘 | `mosquitto_pub/sub`、`MQTTX`、`paho`、`mqtt.js` | 支持 QoS 0/1/2（含重传与 `ReceiveMaximum` 流控）、`+`/`#`/`$share/`、延迟遗嘱、`SessionExpiryInterval` 回收、`sessions.json` 持久化、同端口 WS `/mqtt` 及宽松账密/v5 `AUTH` 直通；无 TLS/WSS |
+| **SMTP Mail Catcher**（`smtp`） | Mailpit / MailHog（RFC 5321/5322） | `:1025` | SMTP / ESMTP（纯 TCP） | 原子 `.eml` 文件 + `index.jsonl` | `swaks`、`net/smtp`、`smtplib`、`nodemailer` | 支持 `EHLO`/`SIZE`/`8BITMIME`/`PIPELINING`、宽松 `AUTH PLAIN/LOGIN/CRAM-MD5/XOAUTH2` 直通、多收件人、点号反转义、递归 MIME/RFC 2047、中英文 OTP 提取、沙箱 HTML 预览与 `.eml` 落盘；无 STARTTLS、外发中继、IMAP/POP3 |
+| **RabbitMQ (AMQP)**（`rabbitmq`） | RabbitMQ 3.x（AMQP 0-9-1） | `:5672` | AMQP 0-9-1（二进制帧 + 多路复用 Channel） | `topology.json` + WAL/Snapshot | `amqp091-go`、`pika`、`amqplib`、Spring AMQP | 支持 `direct`/`fanout`/`topic`/`headers` 路由、持久化队列、QoS 预取、`Ack`/`Nack`/`Reject`/多跳 DLX、消息/队列 TTL、`Confirm.Select`、`mandatory` 退回及任意账密/vhost 宽松放行；无 AMQP 1.0、Management HTTP `:15672`、Streams/Quorum/事务 |
+| **NATS Core**（`nats`） | NATS Server 2.x（Core NATS） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` 环形日志 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups 轮询、`PUB`/`HPUB` + `NATS/1.0` Headers、`UNSUB max_msgs`、`echo:false`、Request-Reply、`503 No Responders` 及任意 token/账密/JWT 宽松放行；无 JetStream、集群/Leaf Nodes |
 | **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector（OTLP/HTTP v1） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL | OTel SDK（Go/Python/Node/Java）、`curl` | 支持 `/v1/traces`、`/v1/metrics`（Gauge/Sum/Histogram）、`/v1/logs`（JSON/手写 Protobuf/gzip/CORS）及 MidBox 零开销自监控（进程/服务指标、控制台 Trace 与 slog 镜像）；无 OTLP/gRPC `:4317`、PromQL/TraceQL |
 
 ### 全局通用边界（全部 10 款引擎适用）
@@ -33,7 +35,7 @@
 | :--- | :--- | :--- | :--- |
 | 分布式集群 / 主从复制 / HA | 支持分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
 | TLS / mTLS 传输加密 | 原生支持 TLS 端口与双向证书 | **❌ 不支持** | 全部监听明文 TCP/HTTP/WS（默认绑定 `127.0.0.1`），对外暴露请前置反代终结 TLS |
-| 多用户 RBAC / 细粒度 ACL | 完整多角色权限体系 | **❌ 不支持** | 仅提供轻量单组静态凭据（Redis `password`、S3 `access_key`/`secret_key`、MQTT/SMTP/RabbitMQ `username`/`password`、NATS `auth_token` 或 `username`/`password`） |
+| 鉴权 / 认证 / ACL | 密码、Token、SigV4、SASL、RBAC/ACL | **❌ 刻意不做（宽松直通）** | **仅面向本机与内网 dev/测试环境**：全部 10 款中间件与 Console 控制面均不做任何鉴权校验；客户端传入任意认证握手与凭据直接忽略并放行（仅需替换 IP/端口即可接管开发依赖）。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
 | 数据目录隔离与备份 | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷走目录即可完整备份 |
 
 ---
@@ -41,14 +43,14 @@
 ## 1. Redis（`redis`）— 对标 Redis 7.2
 
 - **默认地址**：`127.0.0.1:6379`（纯 TCP）
-- **配置参数（`Options`）**：`aof`（bool，默认 `true`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）、`databases`（int `1-128`，默认 `16`）、`password`（string，默认 `""`）、`lua_time_limit_ms`（int，默认 `5000`）
+- **配置参数（`Options`）**：`aof`（bool，默认 `true`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）、`databases`（int `1-128`，默认 `16`）、`lua_time_limit_ms`（int，默认 `5000`）
 - **控制台工作台（`redis`）**：支持 DB 0..N-1 切换、键列表与详情查看、String 编辑、一键示例数据（`demo`）、手动 AOF 压缩、Quick Start SDK 片段与底部交互式 Redis CLI。
 
 ### 与官方 Redis 7.2 横向对比
 
 | 能力模块 | 官方 Redis 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **线协议与连接** | RESP2 / RESP3、Inline、Pipeline、`HELLO`、`CLIENT`、`AUTH`（ACL） | **🟡 部分支持** | ✅ 完整 RESP2（单 Bulk 上限 512 MiB）、Inline、Pipeline、`PING`/`ECHO`/`QUIT`/`SELECT`/`INFO`/`TIME`/`DBSIZE`/`FLUSHDB`/`FLUSHALL`/`COMMAND`/`CONFIG`/`CLIENT SETNAME\|GETNAME\|ID\|SETINFO`；`AUTH <pass>` 与 `AUTH <user> <pass>`（忽略用户名）；`HELLO` 统一回退 `proto: 2`<br>❌ 不支持 RESP3 原生类型、多用户 `ACL`、`MONITOR`、`SLOWLOG` |
+| **线协议与连接** | RESP2 / RESP3、Inline、Pipeline、`HELLO`、`CLIENT`、`AUTH`（ACL） | **🟡 部分支持** | ✅ 完整 RESP2（单 Bulk 上限 512 MiB）、Inline、Pipeline、`PING`/`ECHO`/`QUIT`/`SELECT`/`INFO`/`TIME`/`DBSIZE`/`FLUSHDB`/`FLUSHALL`/`COMMAND`/`CONFIG`/`CLIENT SETNAME\|GETNAME\|ID\|SETINFO`；零鉴权宽松放行任意 `AUTH <pass>`、`AUTH <user> <pass>` 与 `HELLO 2 AUTH <user> <pass>`（一律返回 `+OK`/握手成功）；`HELLO` 统一回退 `proto: 2`<br>❌ 不支持 RESP3 原生类型、多用户 `ACL`、`MONITOR`、`SLOWLOG` |
 | **Key 与 TTL** | 通用键操作、Glob 匹配、`SCAN`、秒/毫秒过期、惰性+定期清理 | **✅ 已支持** | ✅ `DEL`、`UNLINK`、`EXISTS`、`TYPE`、`KEYS`（`*`/`?`/`[abc]`/`[^a]`/`\x`）、`SCAN`（`MATCH`/`COUNT`/`TYPE`）、`EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT`/`TTL`/`PTTL`/`PERSIST`、`RENAME`/`RENAMENX`、`COPY`（含 `DB`/`REPLACE`）；每 200 ms 采样 64 键清理<br>❌ 不支持 `DUMP`/`RESTORE`、`SORT`、`OBJECT`、`TOUCH` |
 | **String** | 读写、条件设值、自增自减、子串、批量操作 | **✅ 已支持** | ✅ `SET`（`NX`/`XX`/`EX`/`PX`/`EXAT`/`PXAT`/`KEEPTTL`/`GET`）、`GET`、`GETEX`、`SETEX`/`PSETEX`、`SETNX`、`MSET`/`MSETNX`/`MGET`、`INCR`/`DECR`/`INCRBY`/`DECRBY`/`INCRBYFLOAT`、`APPEND`、`STRLEN`、`GETSET`、`GETDEL`、`GETRANGE`/`SETRANGE`<br>❌ 不支持 `LCS` |
 | **Hash** | 字段读写、计数、扫描 | **✅ 已支持** | ✅ `HSET`/`HMSET`/`HSETNX`、`HGET`/`HMGET`/`HGETALL`、`HDEL`、`HEXISTS`、`HLEN`、`HKEYS`、`HVALS`、`HINCRBY`/`HINCRBYFLOAT`、`HSCAN`<br>❌ 不支持 `HRANDFIELD`、Redis 7.4 字段级过期（`HEXPIRE`） |
@@ -75,14 +77,14 @@
 
 | 能力模块 | 官方 Kafka 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **协议探测与元数据** | `ApiVersions`、`Metadata`、`DescribeCluster`、KIP-482 灵活编码 | **✅ 已支持** | ✅ `ApiVersions`（Key 18，v0-v3，>v3 按 KIP-511 返回 `UNSUPPORTED_VERSION` 平滑降级）、`Metadata`（Key 3，v0-v9，支持自动建 Topic）、`DescribeCluster`（Key 60，v0-v1）；全部 **24 个 API** 均支持标准编码与 KIP-482 Flexible 编码 |
+| **协议探测与元数据** | `ApiVersions`、`Metadata`、`DescribeCluster`、KIP-482 灵活编码 | **✅ 已支持** | ✅ `ApiVersions`（Key 18，v0-v3，>v3 按 KIP-511 返回 `UNSUPPORTED_VERSION` 平滑降级）、`Metadata`（Key 3，v0-v9，支持自动建 Topic）、`DescribeCluster`（Key 60，v0-v1）；全部 **26 个 API** 均支持标准编码与 KIP-482 Flexible 编码 |
 | **生产与拉取** | `Produce`、`Fetch`（长轮询/增量 Session）、`ListOffsets` | **✅ 已支持** | ✅ `Produce`（Key 0，v0-v9，含 `acks=0`）、`Fetch`（Key 1，v0-v11，支持 `min_bytes <= 0` 即时返回及 `max_wait_ms` 最长 30 s 长轮询写入唤醒）、`ListOffsets`（Key 2，v0-v5，支持 Earliest `-2` / Latest `-1` / 按时间戳）；默认按 `murmur2(key)` 路由分区<br>🟡 增量 Fetch Session（KIP-227）固定返回 `session_id=0` 全量拉取 |
 | **消息格式与压缩** | RecordBatch v2、MessageSet v0/v1、`none`/`gzip`/`snappy`/`lz4`/`zstd` | **✅ 已支持** | ✅ 写入解码 `RecordBatch v2`（magic 2 + CRC32C + Headers）与旧版 `MessageSet v0/v1`；读取按 Fetch 版本编码；纯 Go 完整支持全部 5 种压缩算法：`none`（0）、`gzip`（1）、`snappy`（2，兼容 Xerial 分块帧与 Raw 块）、`lz4`（3）、`zstd`（4），内置解压大小上限防护 |
 | **Consumer Group 协议** | Classic 协议（`FindCoordinator`/`Join`/`Sync`/`Heartbeat`/`Leave`/`Offset*`/`DeleteGroups`）与 KIP-848 新协议 | **✅ 已支持** | ✅ 完整 Classic 消费组协议：`FindCoordinator`（v0-v3）、`JoinGroup`（v0-v7）、`SyncGroup`（v0-v5，Leader 下发 + Follower 同步）、`Heartbeat`（v0-v4，后台 5 s 清理超时成员）、`LeaveGroup`（v0-v4）、`OffsetCommit`（v0-v8）、`OffsetFetch`（v0-v7）、`DescribeGroups`（v0-v5）、`ListGroups`（v0-v4）、`DeleteGroups`（Key 42，v0-v2）<br>❌ 不支持 KIP-848 新消费组协议（`ConsumerGroupHeartbeat`） |
 | **Topic 与管理 API** | `CreateTopics`/`DeleteTopics`/`CreatePartitions`/`DescribeConfigs`/`AlterConfigs`/`IncrementalAlterConfigs`/`DeleteRecords` | **✅ 已支持** | ✅ 完整支持 `CreateTopics`（Key 19，v0-v5，支持 `validate_only` 与 Topic 级配置）、`DeleteTopics`（Key 20，v0-v5）、`CreatePartitions`（Key 37，v0-v3，支持扩容并拒绝缩容）、`DescribeConfigs`（Key 32，v0-v4）、`AlterConfigs`（Key 33，v0-v2）、`IncrementalAlterConfigs`（Key 44，v0-v1）、`DeleteRecords`（Key 21，v0-v2，调整低水位并回收旧段）、`DescribeCluster`（Key 60，v0-v1） |
 | **幂等与事务** | `InitProducerId`、序列号去重、多分区事务与 `read_committed` | **🟡 部分支持** | 🟡 实现 `InitProducerId`（Key 22，v0-v4）分配单调 ProducerID 以兼容默认开启幂等参数的现代客户端<br>❌ 不做序列号级重复去重，不支持事务 API（`AddPartitionsToTxn`/`EndTxn`/`TxnOffsetCommit`）与 `read_committed` 隔离 |
 | **日志存储与保留** | 分段日志 + 稀疏索引、按时间/大小淘汰、Log Compaction | **🟡 部分支持** | ✅ 分区级分段日志（默认 16 MiB 段）+ 4 KiB 稀疏索引 + CRC32C 崩坏尾部截断修复；元数据 `metadata.json` 与 `offsets.json` 原子落盘；支持按容量 `retention_mb`/`retention.bytes` 与按时间 `retention_ms`/`retention.ms` 滚动删除旧段（保留活跃热段）<br>❌ 不支持 `cleanup.policy=compact` 日志压缩；单节点固定 `replication_factor=1` |
-| **认证与未支持行为** | SASL（PLAIN/SCRAM/OAUTH/GSSAPI）、ACL、TLS | **❌ 不支持** | 收到未支持 API Key 时记录日志并关闭 TCP 连接（主流客户端会先经 `ApiVersions` 探测支持清单避免下发） |
+| **认证与未支持行为** | SASL（PLAIN/SCRAM/OAUTH/GSSAPI）、ACL、TLS | **🟡 宽松直通** | ✅ 实现 `SaslHandshake`（Key 17，v1）与 `SaslAuthenticate`（Key 36，v0-v2）：零鉴权忽略凭据并直接放行 `PLAIN`/`OAUTHBEARER` 等任意单步 SASL 握手<br>❌ 不做真实校验/ACL/TLS；SCRAM 因客户端强制校验服务端密码签名无法无密码伪造；收到未支持 API Key 时关闭连接 |
 
 ---
 
@@ -103,7 +105,7 @@
 | **Query DSL 全文与过滤** | 完整 Query DSL（全文、精确、布尔、范围、嵌套、向量、地理、脚本） | **🟡 部分支持** | ✅ **19 种高频查询**：`match_all`、`match_none`、`match`（`operator`/`fuzziness: AUTO\|0\|1\|2`/`boost`/`minimum_should_match`）、`match_phrase`（`slop`）、`multi_match`（`best/most/cross_fields`/`phrase`/`phrase_prefix`/`^boost`/`tie_breaker`）、`fuzzy`（顶层编辑距离模糊查询）、`simple_query_string`（支持 `+`/`\|`/`-`/`"phrase"`/`*` 前缀与 UTF-8 词法）、`nested`（逐对象独立作用域匹配，支持 `score_mode`）、`term`/`terms`、`range`（数值/日期含 `now-7d` 等表达式）、`prefix`、`wildcard`、`regexp`、`exists`、`ids`、`query_string`（含 `?q=`）、`bool`（`must`/`should`/`filter`/`must_not`）、`constant_score`<br>❌ 不支持 `has_child`/`has_parent`、`geo_*`、`knn`/`dense_vector`、`script_score`/`function_score`、Painless、`span_*`、`percolate`、`more_like_this` |
 | **分页、排序与高亮** | `from`/`size`、`sort`、`_source`、`highlight`、`scroll`/`search_after`/`PIT` | **✅ 已支持** | ✅ `from`/`size`、`sort`（`_score`/`_id`/`_doc`/字段，返回 `sort` 值用于游标）、`search_after` 深度游标分页、`POST /_search?scroll=...` + `POST /_search/scroll` + `DELETE /_search/scroll`（含 TTL 过期清理）、`_source`（bool/数组/通配符 `includes`/`excludes`）、`highlight`（含 CJK 区间合并）、`track_total_hits`<br>❌ 不支持 `_pit`（Point-in-Time）、`suggest` 自动补全 |
 | **Aggregations 聚合** | Bucket / Metric / Pipeline 全套聚合 | **✅ 已支持** | ✅ **16 种高频聚合**且支持嵌套子聚合：Bucket（`terms`、`histogram`、`range`、`date_histogram`、`date_range`、`filter`、`filters`）、Metric（`avg`、`sum`、`min`、`max`、`stats`、`extended_stats`、`percentiles`、`cardinality` 精确去重、`top_hits`）<br>❌ 不支持 `composite`、`nested` 聚合及 Pipeline 聚合 |
-| **持久化与未支持行为** | Lucene Segment 刷盘、`_snapshot`、`_security` | **🟡 部分支持** | ✅ `wal.jsonl` 追加 + 满 4 MiB / 5,000 写自动原子压缩为 `snapshot.json`<br>❌ 不支持 `_snapshot`、`_security`（Basic Auth/API Key）；未支持路由返回 `404 no_handler_found`，未支持 Query 或未知聚合类型统一返回标准 `400 parsing_exception` |
+| **持久化与未支持行为** | Lucene Segment 刷盘、`_snapshot`、`_security` | **🟡 部分支持** | ✅ `wal.jsonl` 追加 + 满 4 MiB / 5,000 写自动原子压缩为 `snapshot.json`；零鉴权忽略任意 `Authorization`（Basic/ApiKey/Bearer）头，并实现 `GET /_security/_authenticate` 返回默认 superuser 响应<br>❌ 不支持 `_snapshot`、真实安全鉴权；未支持路由返回 `404 no_handler_found`，未支持 Query 或未知聚合类型统一返回标准 `400 parsing_exception` |
 
 ---
 
@@ -118,13 +120,13 @@
 | 能力模块 | 官方 MongoDB 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
 | **Wire 协议与 BSON** | `OP_MSG`、`OP_QUERY`、`OP_COMPRESSED`、完整 BSON v1.1 | **✅ 已支持** | ✅ `OP_MSG`（2013，Section Kind 0 Body + Kind 1 Document Sequence + `moreToCome` + 可选 CRC32C）、`OP_COMPRESSED`（2012，支持 `noop`/`snappy`/`zlib`/`zstd` 与 `hello` 压缩协商，拒绝嵌套并防 OOM）+ 握手用 `OP_QUERY`/`OP_REPLY`（声明 `7.0.14-midbox` / `wire 21`）；完整 17 种 BSON 类型（含保序 Document、12 字节 ObjectID、DateTime、Regex、Decimal128、MinKey/MaxKey）与 Extended JSON |
-| **握手、库与集合命令** | `hello`/`isMaster`/`ping`/`buildInfo`/`listDatabases`/`listCollections`/`create`/`drop`/`renameCollection`/`explain` 等 | **✅ 已支持** | ✅ 共实现 **33 个命令**：`hello`、`isMaster`、`ping`、`buildInfo`、`getParameter`、`hostInfo`、`whatsmyuri`、`endSessions`、`connectionStatus`、`getLog`、`serverStatus`、`listDatabases`、`listCollections`、`create`、`drop`、`dropDatabase`、`renameCollection`（支持 `dropTarget`）、`collStats`、`dbStats`、`explain`（只读返回 `IXSCAN` / `COLLSCAN` 计划与统计）<br>❌ 不支持 Views、Capped/Time-Series 集合、GridFS、MongoDB 8.0 `bulkWrite` |
+| **握手、库与集合命令** | `hello`/`isMaster`/`ping`/`buildInfo`/`listDatabases`/`listCollections`/`create`/`drop`/`renameCollection`/`explain` 等 | **✅ 已支持** | ✅ 共实现 **37 个命令**：`hello`、`isMaster`、`ping`、`buildInfo`、`getParameter`、`hostInfo`、`whatsmyuri`、`endSessions`、`getnonce`、`authenticate`、`saslStart`、`saslContinue`、`connectionStatus`、`getLog`、`serverStatus`、`listDatabases`、`listCollections`、`create`、`drop`、`dropDatabase`、`renameCollection`（支持 `dropTarget`）、`collStats`、`dbStats`、`explain`（只读返回 `IXSCAN` / `COLLSCAN` 计划与统计）<br>❌ 不支持 Views、Capped/Time-Series 集合、GridFS、MongoDB 8.0 `bulkWrite` |
 | **文档 CRUD 与游标** | `insert`/`find`/`getMore`/`killCursors`/`update`/`findAndModify`/`delete`/`count`/`distinct` | **✅ 已支持** | ✅ 完整支持以上全部命令：含 `ordered`、`upsert`、`multi`、负数 `limit` 单批、`batchSize: 0` 延迟拉取、服务端游标（10 分钟空闲回收）以及整文档替换与聚合管道更新 |
 | **查询过滤操作符** | 逻辑、比较、元素、正则、数组、表达式与地理/全文 | **✅ 已支持** | ✅ `$and`/`$or`/`$nor`/`$not`/`$comment`、`$eq`/`$ne`/`$gt`/`$gte`/`$lt`/`$lte`/`$in`/`$nin`、`$exists`/`$type`/`$regex`（`i`/`m`/`s`）、`$size`/`$all`/`$elemMatch`、`$expr`（在过滤中执行完整聚合表达式）、`$mod` 及点号嵌套/数组元素路径匹配<br>❌ 不支持 `$where`、`$jsonSchema`、`$text`、`$geoWithin`/`$near`、`$bits*` |
 | **更新操作符** | 字段更新、数组增删排序截断、定位更新符 | **✅ 已支持** | ✅ `$set`/`$setOnInsert`/`$unset`/`$inc`/`$mul`/`$min`/`$max`/`$rename`/`$currentDate`、`$push`（`$each`/`$position`/`$sort`/`$slice`）、`$addToSet`（`$each`）、`$pull`/`$pullAll`/`$pop`、数组定位符（`$` / `$[]` / `$[<id>]` + `arrayFilters`）以及聚合管道更新<br>❌ 不支持 `$bit` |
 | **聚合管道（Aggregate）** | 完整 Pipeline 阶段与表达式引擎 | **✅ 已支持** | ✅ **21 个阶段**（`$set` 为 `$addFields` 别名、`$replaceWith` 为 `$replaceRoot` 简写）：`$match`、`$project`、`$addFields`/`$set`、`$unset`、`$sort`、`$skip`、`$limit`、`$count`、`$unwind`、`$group`（9 累加器：`$sum`/`$avg`/`$min`/`$max`/`$push`/`$addToSet`/`$first`/`$last`/`$count`）、`$sortByCount`、`$lookup`（支持等值哈希连接与 `let` + 子 `pipeline` 关联查询）、`$facet`、`$bucket`、`$out`、`$merge`、`$unionWith`、`$replaceRoot`/`$replaceWith`、`$sample`；支持常用算术/字符串/条件/比较表达式与 `$$ROOT`<br>❌ 不支持 `$bucketAuto`、`$graphLookup`、`$redact` |
 | **索引能力** | B-Tree 范围/复合/唯一/多键/TTL/全文/地理/部分索引 | **🟡 部分支持** | ✅ `createIndexes`/`listIndexes`/`dropIndexes`；支持 `_id` 与单键/复合/数组多键（Multikey）内存等值哈希索引、`unique: true` 唯一约束（冲突返回 `E11000 DuplicateKey`），以及 **TTL 索引**（`expireAfterSeconds` + 后台按 `ttl_interval_ms` 周期自动清理并写 WAL）<br>❌ 不支持 B-Tree 范围扫描（范围查询自动回退集合扫描）、`$text` 全文索引、`2dsphere` 地理索引、部分/稀疏/通配符索引与 Collation |
-| **事务、变更流与认证** | 多文档 ACID 事务、Change Streams、SCRAM-SHA-256 | **❌ 不支持** | 未实现 `startTransaction`/`commitTransaction`/`abortTransaction`、`$changeStream`、Replica Set/Oplog、SCRAM/`authenticate` |
+| **事务、变更流与认证** | 多文档 ACID 事务、Change Streams、SCRAM/PLAIN 认证 | **🟡 宽松直通** | ✅ 零鉴权实现 `getnonce`、`authenticate`、`saslStart`/`saslContinue`，忽略凭据直接放行 `PLAIN`/`MONGODB-X509`/`MONGODB-AWS`/旧版 `authenticate`<br>❌ 未实现多文档事务、`startTransaction`/`commitTransaction`/`abortTransaction`、`$changeStream`、Replica Set/Oplog；SCRAM-SHA-256/1 因客户端侧校验服务端密码签名无法无密码直通 |
 | **持久化与未支持行为** | WiredTiger 引擎、标准错误码 | **🟡 部分支持** | ✅ CRC32 二进制 `mongo.wal` 追加（重启自动截断坏尾）+ `mongo.snap` 原子压缩快照；未知命令返回 `code 59 CommandNotFound`，未支持操作符/阶段返回 `code 2 BadValue` |
 
 ---
@@ -132,7 +134,7 @@
 ## 5. S3 Storage（`s3`）— 对标 AWS S3 / MinIO
 
 - **默认地址**：`127.0.0.1:9000`（HTTP/1.1 XML）
-- **配置参数（`Options`）**：`access_key`（默认 `midbox`）、`secret_key`（默认 `midboxsecret`）、`region`（默认 `us-east-1`）、`require_auth`（bool，默认 `false`）
+- **配置参数（`Options`）**：`region`（默认 `us-east-1`）
 - **控制台工作台（`storage`）**：Objects（前缀目录树、上传/删除、256 KiB 内文本/JSON/图片在线预览、一键生成预签名 URL）、Buckets（桶列表/容量/CORS 管理）、Quick Start / Runtime（`seed_demo` 与 `aws`/SDK 示例）。
 
 ### 与官方 AWS S3 / MinIO 横向对比
@@ -144,16 +146,16 @@
 | **Object 列表与批量删** | `ListObjects` v1/v2（`prefix`/`delimiter`/`max-keys`/分页）、`DeleteObjects` | **✅ 已支持** | ✅ 完整实现 v1（`marker`）与 v2（`list-type=2`/`continuation-token`/`start-after`/`CommonPrefixes`），以及 `POST ?delete` 批量删除（含 `Quiet` 模式） |
 | **Object CRUD / Copy / Range** | `Put/Get/Head/Delete/CopyObject`、条件请求、Range、附加校验和、响应头覆写 | **✅ 已支持** | ✅ 流式零缓冲读写 + 实时 MD5 ETag + `x-amz-meta-*` + `x-amz-content-sha256` + `aws-chunked` 解包；支持附加流式校验和（`CRC32`/`CRC32C`/`SHA1`/`SHA256`，含 `aws-chunked` trailer 校验与不匹配 `400 BadDigest`）；支持 `CopyObject`（含 `REPLACE` 元数据）、单段与多段 `Range`（`206`/`multipart/byteranges`/`416`）、完整 RFC 9110 条件请求（`If-Match` `412`、`If-None-Match` `304`、`If-Modified-Since` `304`、`If-Unmodified-Since` `412`）与 `response-content-*` 查询参数覆写 |
 | **Multipart 分片上传** | Create / UploadPart / UploadPartCopy / Complete / Abort / ListParts / ListUploads | **✅ 已支持** | ✅ 完整 7 个分片接口（分片号 `1-10000`），支持 `UploadPartCopy`（含 `X-Amz-Copy-Source-Range`），流式合并并生成标准复合 `<md5>-<parts>` ETag |
-| **鉴权与预签名** | AWS SigV4 Header、Query 预签名 URL、浏览器 POST 表单上传、STS / IAM / ACL / Policy | **🟡 部分支持** | ✅ 完整 `AWS4-HMAC-SHA256` Header 验签、最长 7 天预签名 URL 生成/过期校验，以及浏览器 `multipart/form-data` 预签名 `POST` 表单上传（含 Base64 Policy 条件与 SigV4 校验、`success_action_status`/`redirect`）；`require_auth=false` 时兼容免签与签名请求<br>❌ 不支持 Bucket Policy（`?policy`）、ACL（`?acl`）、IAM/STS（`X-Amz-Security-Token`）、SigV2；`aws-chunked` 解包校验附加校验和但不逐块校验分块签名 |
+| **鉴权与预签名** | AWS SigV4 Header、Query 预签名 URL、浏览器 POST 表单上传、STS / IAM / ACL / Policy | **🟡 宽松直通** | ✅ 零鉴权模式：任意 `Authorization`（SigV4/SigV2）、`X-Amz-Security-Token`、任意密钥签名的预签名 URL、浏览器 `multipart/form-data` POST（含任意 `Policy`/`X-Amz-Signature`）及匿名请求均**直接放行**；控制台仍支持生成标准格式预签名 URL；保留 `aws-chunked` 解包与附加数据校验和<br>❌ 刻意不做签名/过期/Policy/ACL/IAM 校验 |
 | **高级对象治理** | Versioning、Tagging、Object Lock/WORM、Lifecycle、Replication、SSE、S3 Select | **🟡 部分支持** | ✅ **Object Versioning**：`GET/PUT ?versioning`（`Enabled`/`Suspended`）、按 `?versionId` 精确读/删历史版本、无 `versionId` 删除自动生成 `DeleteMarker`、`GET ?versions` 列出对象版本与删除标记（含分页）<br>✅ **Object Tagging**：`GET/PUT/DELETE ?tagging`、`x-amz-tagging` 上传头与 `x-amz-tagging-count` 响应头（支持按 `versionId` 与元数据日志持久化）<br>❌ 不支持 Object Lock/WORM、Lifecycle（`?lifecycle`）、事件通知、Replication、SSE-S3/KMS/C、S3 Select |
-| **持久化与未支持行为** | 持久化实体与标准 S3 XML 错误码 | **✅ 已支持** | ✅ 实体落 `blobs/<bucket>/<sha256(key)>`，元数据日志 `meta/bucket-*.jsonl` 自动原子压缩；未支持方法/子资源返回 `405 MethodNotAllowed`，鉴权失败返回 `403 AccessDenied`/`SignatureDoesNotMatch`，缺失返回 `404 NoSuchBucket`/`NoSuchKey` |
+| **持久化与未支持行为** | 持久化实体与标准 S3 XML 错误码 | **✅ 已支持** | ✅ 实体落 `blobs/<bucket>/<sha256(key)>`，元数据日志 `meta/bucket-*.jsonl` 自动原子压缩；未支持方法/子资源返回 `405 MethodNotAllowed`，缺失返回 `404 NoSuchBucket`/`NoSuchKey` |
 
 ---
 
 ## 6. MQTT Broker（`mqtt`）— 对标 Mosquitto / EMQX（v3.1.1 & v5.0）
 
 - **默认地址**：`127.0.0.1:1883`（同端口自动识别纯 TCP MQTT 与 RFC 6455 WebSocket `ws://127.0.0.1:1883/mqtt`）
-- **配置参数（`Options`）**：`username`（默认 `""`）、`password`（默认 `""`）、`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_retained`（bool，默认 `true`）、`persist_sessions`（bool，默认 `true`）、`sys_interval_sec`（int，默认 `10`，`0` 禁用）
+- **配置参数（`Options`）**：`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_retained`（bool，默认 `true`）、`persist_sessions`（bool，默认 `true`）、`sys_interval_sec`（int，默认 `10`，`0` 禁用）
 - **控制台工作台（`pubsub`）**：Live Stream（通配符实时流 + 在线发布）、Retained（保留消息浏览与删除）、Clients & Subs（在线客户端/持久会话查看与踢下线）、Quick Start / Runtime（`seed_demo` 与 TCP/WS 示例）及底部 Quick Publish 面板。
 
 ### 与官方 MQTT v3.1.1 / v5.0 Broker 横向对比
@@ -165,40 +167,40 @@
 | **Retained 与 LWT 遗嘱** | Retained 消息存储/过期/清除、异常断连 LWT、延迟遗嘱 | **✅ 已支持** | ✅ Retained 增删、新订阅推送、v5 `MessageExpiryInterval` 过期过滤与 `retained.json` 原子持久化；异常断连或 v5 `0x04 DisconnectWithWill` 触发 LWT，完整支持 v5 `WillDelayInterval` 延迟发布（按 `min(WillDelayInterval, SessionExpiryInterval)` 倒计时，期间同 ClientID 重连自动取消遗嘱） |
 | **会话管理、持久化与流控** | CleanSession/CleanStart、离线队列持久化、会话过期回收、KeepAlive、QoS 重传与流控 | **✅ 已支持** | ✅ v3.1.1 `CleanSession=0` 与 v5 `SessionExpiryInterval > 0` 保留订阅与最多 1,000 条离线 QoS 1/2 消息（重连回放），开启 `persist_sessions`（默认 `true`）时经 `sessions.json` 防抖原子持久化，重启自动恢复会话、订阅与离线队列；后台按 `SessionExpiryInterval` 精确到期清理离线会话；支持同 ClientID 接管（v5 发 `ReasonSessionTakenOver`）与 `1.5 * keepAlive` 超时断连；支持同连接内 QoS 1（`DUP=true`）/ QoS 2（`PUBREL`）定时重传与 v5 `ReceiveMaximum` 在途窗口流控及 FIFO 续发 |
 | **MQTT 5.0 属性与 `$SYS`** | 完整 v5 属性、TopicAlias、订阅选项、`$SYS/broker/*` | **✅ 已支持** | ✅ `PayloadFormatIndicator`、`MessageExpiryInterval`、`ContentType`、`ResponseTopic`、`CorrelationData`、`SubscriptionIdentifier`、`SessionExpiryInterval`、`AssignedClientID`、`TopicAlias`（上限 64）、`UserProperties`、订阅选项 `NoLocal`/`RetainAsPublished`/`RetainHandling`（0/1/2），以及 7 项 `$SYS/broker/*` 遥测主题 |
-| **认证、ACL 与桥接** | 用户名密码、v5 `AUTH` 增强认证、Topic ACL、Bridge/规则引擎 | **🟡 部分支持** | 🟡 支持单组静态 `username`/`password` 认证（留空允许匿名）<br>❌ 不支持 v5 `AUTH`（packet 15）/ SCRAM、Topic 维度 ACL、Broker Bridge、集群与 Webhook 转发 |
-| **未支持报错行为** | 标准 `CONNACK` / `SUBACK` / `DISCONNECT` 原因码 | **✅ 对齐** | 不支持协议版本返回 `0x01`/`0x84`；鉴权失败返回 `0x04`/`0x86`；非法 Topic Filter 在 `SUBACK` 返回 `0x80`/`0x8F`；收到 `AUTH` 或畸形报文按协议错误断连 |
+| **认证、ACL 与桥接** | 用户名密码、v5 `AUTH` 增强认证、Topic ACL、Bridge/规则引擎 | **🟡 宽松直通** | ✅ 零鉴权模式：`CONNECT` 携带任意 `username`/`password` 或匿名一律放行，MQTT v5.0 `AUTH`（packet 15）直接回复成功（`0x00`）<br>❌ 不做真实密码校验、Topic 维度 ACL、Broker Bridge、集群与 Webhook 转发 |
+| **未支持报错行为** | 标准 `CONNACK` / `SUBACK` / `DISCONNECT` 原因码 | **✅ 对齐** | 不支持协议版本返回 `0x01`/`0x84`；非法 Topic Filter 在 `SUBACK` 返回 `0x80`/`0x8F`；畸形报文按协议错误断连 |
 
 ---
 
 ## 7. SMTP Mail Catcher（`smtp`）— 对标 Mailpit / MailHog（RFC 5321/5322）
 
 - **默认地址**：`127.0.0.1:1025`（纯 TCP SMTP/ESMTP）
-- **配置参数（`Options`）**：`username`（默认 `""`）、`password`（默认 `""`）、`max_messages`（int `10-50000`，默认 `500`）、`max_size_mb`（int `1-100`，默认 `10`）、`persist`（bool，默认 `true`）
+- **配置参数（`Options`）**：`max_messages`（int `10-50000`，默认 `500`）、`max_size_mb`（int `1-100`，默认 `10`）、`persist`（bool，默认 `true`）
 - **控制台工作台（`mail`）**：Inbox（SplitBrowser 列表 + 沙箱 `<iframe sandbox="">` HTML 预览 / 纯文本 / Headers / Raw `.eml` / 附件下载 / 一键复制 OTP 验证码）、Send Test Email 抽屉与 Quick Start（`seed_demo` 及 Go/Python/Node/`swaks` 示例）。
 
 ### 与官方 SMTP / 邮件捕获工具横向对比
 
 | 能力模块 | 官方 SMTP / Mailpit 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **ESMTP 命令与状态机** | `HELO`/`EHLO`、`MAIL FROM`、`RCPT TO`、`DATA`、`RSET`、`NOOP`、`VRFY`、`HELP`、`QUIT` | **✅ 已支持** | ✅ 完整支持以上全部命令；`EHLO` 声明 `SIZE`、`8BITMIME`、`PIPELINING`、`AUTH PLAIN LOGIN`；支持 `MAIL FROM` 的 `SIZE=`/`BODY=` 与空发件人 `<>`、多 `RCPT TO`、RFC 5321 点号反转义（dot-unstuffing）、有界行内存防护与严格 EOF 校验（未以 `\r\n.\r\n` 结束时不落盘截断邮件） |
-| **认证与大小限制** | `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`、`SIZE` 限制 | **🟡 部分支持** | ✅ 支持一步与两步 `AUTH PLAIN` 及 `AUTH LOGIN`（`username`/`password` 均为空时允许匿名，否则强制认证）；严格执行 `max_size_mb`（超限返回 `552`）<br>❌ 不支持 `CRAM-MD5`/`XOAUTH2`、不支持 `STARTTLS`/SMTPS（`:465`） |
+| **ESMTP 命令与状态机** | `HELO`/`EHLO`、`MAIL FROM`、`RCPT TO`、`DATA`、`RSET`、`NOOP`、`VRFY`、`HELP`、`QUIT` | **✅ 已支持** | ✅ 完整支持以上全部命令；`EHLO` 声明 `SIZE`、`8BITMIME`、`PIPELINING`、`AUTH PLAIN LOGIN CRAM-MD5 XOAUTH2 ANONYMOUS`；支持 `MAIL FROM` 的 `SIZE=`/`BODY=` 与空发件人 `<>`、多 `RCPT TO`、RFC 5321 点号反转义（dot-unstuffing）、有界行内存防护与严格 EOF 校验（未以 `\r\n.\r\n` 结束时不落盘截断邮件） |
+| **认证与大小限制** | `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`/`XOAUTH2`、`SIZE` 限制 | **🟡 宽松直通** | ✅ 零鉴权模式：匿名直接发信，且宽松接受任意凭据的 `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`/`XOAUTH2`/`ANONYMOUS`（一律返回 `235`）；严格执行 `max_size_mb`（超限返回 `552`）<br>❌ 不做真实密码校验、不支持 `STARTTLS`/SMTPS（`:465`） |
 | **MIME 解析与 OTP 提取** | 多层 Multipart、编码解码、附件下载、验证码识别 | **✅ 已支持** | ✅ 纯标准库解析 RFC 2047 UTF-8/Latin-1 邮件头、递归 Multipart（提取 `text/plain`、`text/html` 与附件）、`base64`/`quoted-printable` 解码、安全附件下载（防路径穿越）及中英文 4-8 位 OTP 验证码自动提取 |
 | **存储、外发与收件协议** | 邮件持久化、SMTP 外发中继、IMAP/POP3 | **🟡 部分支持** | ✅ 开启 `persist` 时原子落盘 `<DataDir>/messages/<id>.eml` + `index.jsonl` 索引，支持启动恢复、按 `max_messages` 自动淘汰与索引压缩<br>❌ 仅本地捕获不执行真实 MX/SMTP 外发中继，不支持 DKIM/SPF/DMARC 校验与 IMAP/POP3 |
-| **未支持报错行为** | RFC 5321 标准响应码 | **✅ 对齐** | 未知命令返回 `500`、参数错误 `501`、命令顺序错 `503`、未认证 `530`、认证失败 `535`、超大小上限 `552` |
+| **未支持报错行为** | RFC 5321 标准响应码 | **✅ 对齐** | 未知命令返回 `500`、参数错误 `501`、命令顺序错 `503`、超大小上限 `552` |
 
 ---
 
 ## 8. RabbitMQ (`rabbitmq`) — 对标 RabbitMQ 3.x（AMQP 0-9-1）
 
-- **默认地址**：`127.0.0.1:5672`（纯 TCP AMQP 0-9-1，连接串 `amqp://guest:guest@127.0.0.1:5672/`）
-- **配置参数（`Options`）**：`username`（默认 `guest`）、`password`（默认 `guest`）、`vhost`（默认 `/`）、`max_queue_messages`（int `100-5000000`，默认 `100000`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）
+- **默认地址**：`127.0.0.1:5672`（纯 TCP AMQP 0-9-1，连接串 `amqp://127.0.0.1:5672/`）
+- **配置参数（`Options`）**：`vhost`（默认 `/`）、`max_queue_messages`（int `100-5000000`，默认 `100000`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）
 - **控制台工作台（`amqp`）**：Queues（无损 Peek / 绑定 / 清空 / 删除 / 新建队列）、Exchanges（绑定管理 / 新建交换机）、Publish & Live Activity、Quick Start（`seed_demo`、活跃连接与 `amqp091-go`/`pika`/`amqplib`/Spring AMQP 示例）及底部 `⌘J` Quick Publish 面板。
 
 ### 与官方 RabbitMQ 3.x（AMQP 0-9-1）横向对比
 
 | 能力模块 | 官方 RabbitMQ 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **线协议、帧与多路复用** | AMQP 0-9-1 帧编解码、Field Table、Channel 多路复用、Heartbeat、认证 | **✅ 已支持** | ✅ 完整 `AMQP\x00\x00\x09\x01` 握手、`Method`/`Header`/`Body`/`Heartbeat` 帧与 `0xCE` 帧尾校验、16 种 Field Table/Array 类型（嵌套深度上限 32）、全套 14 项 `BasicProperties`、多路复用 `Channel.Open`/`Flow`/`Close`、`Connection.Tune` 心跳与 `PLAIN`/`AMQPLAIN` 鉴权（失败返回 `403 ACCESS_REFUSED`） |
+| **线协议、帧与多路复用** | AMQP 0-9-1 帧编解码、Field Table、Channel 多路复用、Heartbeat、认证 | **✅ 已支持** | ✅ 完整 `AMQP\x00\x00\x09\x01` 握手、`Method`/`Header`/`Body`/`Heartbeat` 帧与 `0xCE` 帧尾校验、16 种 Field Table/Array 类型（嵌套深度上限 32）、全套 14 项 `BasicProperties`、多路复用 `Channel.Open`/`Flow`/`Close`、`Connection.Tune` 心跳；零鉴权宽松放行任意 `PLAIN`/`AMQPLAIN`/`EXTERNAL` 凭据及任意客户端 `vhost` |
 | **Exchange 与路由** | `direct`/`fanout`/`topic`/`headers`、内置交换机、E2E 绑定 | **✅ 已支持** | ✅ 内置 `""`、`amq.direct`、`amq.fanout`、`amq.topic`、`amq.headers`；完整支持 `direct`、`fanout`、`topic`（`*`/`#` 通配符）与 `headers`（`x-match: all/any` 与跨类型数值比较）；支持 `Exchange.Declare`/`Delete`（`passive`/`durable`/`auto-delete`/`internal`）<br>❌ 不支持 Exchange-to-Exchange（`Exchange.Bind`）与 Alternate Exchange |
 | **Queue、消费与 QoS** | 队列属性、`Basic.Publish`/`Get`/`Consume`/`Cancel`、`Basic.Qos`、`Basic.Ack`/`Nack`/`Reject`/`Recover` | **✅ 已支持** | ✅ 支持自动命名 `amq.gen-*`、`durable`/`exclusive`/`auto-delete`、`Queue.Bind`/`Unbind`/`Purge`/`Delete`；支持多帧 `Basic.Publish` 与 `mandatory` 未路由 `Basic.Return`、消费者轮询派发、单连接 FIFO 投递保序（严格单调 `deliveryTag` 及 `Consume-Ok`/`Recover-Ok` 顺序保证）、单消费者与 Channel 级 `Basic.Qos` 预取、`Ack`/`Nack`/`Reject`（`multiple`/`requeue`）与 `Basic.Recover` |
 | **Publisher Confirms、TTL 与 DLX** | `Confirm.Select`、消息/队列 TTL、死信交换机（`x-dead-letter-*`） | **✅ 已支持** | ✅ 支持 `Confirm.Select` 同步发布确认、`x-message-ttl` 与单条消息 `expiration` 过期清理，以及 `x-dead-letter-exchange`/`x-dead-letter-routing-key` 死信转发（写入 `x-death` 并在多跳 DLX 中保留 `x-first-death-*`，最大跳数 8） |
@@ -210,18 +212,18 @@
 ## 9. NATS Core（`nats`）— 对标 NATS Server 2.x（Core NATS）
 
 - **默认地址**：`127.0.0.1:4222`（纯 TCP Core NATS 协议）
-- **配置参数（`Options`）**：`auth_token`（默认 `""`）、`username`（默认 `""`）、`password`（默认 `""`）、`max_payload_kb`（int `64-65536`，默认 `1024`）、`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_history`（bool，默认 `true`）
+- **配置参数（`Options`）**：`max_payload_kb`（int `64-65536`，默认 `1024`）、`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_history`（bool，默认 `true`）
 - **控制台工作台（`nats`）**：Live Stream（Subject 通配符过滤、Headers/Payload/Reply-To 抽屉、在线 Publish 与 Request-Reply 测试器）、Subscriptions、Clients（支持 Kick）、Quick Start（`seed_demo` 及 `nats` CLI / `nats.go` / `nats.py` / `nats.js` 示例）及底部 `⌘J` Quick Publish 面板。
 
 ### 与官方 NATS Server 2.x 横向对比
 
 | 能力模块 | 官方 NATS Server 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 部分支持** | ✅ 完整 `INFO`/`CONNECT` 握手、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项，以及静态 `auth_token` 或 `user`/`pass` 认证<br>❌ 不支持 NKey、JWT/Account 多租户、WebSocket 与 TLS |
+| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 宽松直通** | ✅ 完整 `INFO`/`CONNECT` 握手、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项；零鉴权模式（`auth_required: false`），客户端传入任意 `auth_token`/`user`/`pass`/`jwt`/`sig`/`nkey` 均直接忽略并放行<br>❌ 不做真实校验、Account 多租户、WebSocket 与 TLS |
 | **Subject 路由与 Queue Group** | 零分配 `*`/`>` 通配符、Queue Group 负载均衡、`UNSUB <sid> <max_msgs>` | **✅ 已支持** | ✅ Subject Trie 支持 `*`（单段）与 `>`（尾段）通配符、Queue Group 轮询分发（含并发 `max_msgs` 耗尽自动回退其他在线成员不丢消息）、`echo:false` 自发屏蔽与 `UNSUB <sid> [max_msgs]` 自动退订 |
 | **Headers 与 Request-Reply** | `PUB`/`HPUB`、`MSG`/`HMSG`、`NATS/1.0` Headers、`503 No Responders` | **✅ 已支持** | ✅ 完整 `PUB`/`HPUB` 与 `MSG`/`HMSG` 编解码、严格校验 `NATS/1.0` 头块与 `max_payload_kb` 上限、向未声明 `headers:true` 的订阅者自动降级为 `MSG`、支持 Reply-To 请求-响应及无订阅者时即时返回 `503 No Responders` `HMSG` |
 | **JetStream 与拓扑扩展** | JetStream（Streams/Consumers/KV/Object Store）、Leaf Nodes、Gateways、集群 | **❌ 不支持** | 聚焦 Core NATS 内存发布订阅与请求响应；不实现 JetStream 持久化流与 KV/Object Store（轻量消息历史经 `history.jsonl` 持久化供控制台回溯） |
-| **未支持报错行为** | 标准 `-ERR` 响应 | **✅ 对齐** | 未知指令返回 `-ERR 'Unknown Protocol Operation'`，非法 Subject/Header 返回 `-ERR 'Invalid Subject'`/`-ERR 'Invalid Header'`，超载荷返回 `-ERR 'Maximum Payload Violation'`，鉴权失败返回 `-ERR 'Authorization Violation'` |
+| **未支持报错行为** | 标准 `-ERR` 响应 | **✅ 对齐** | 未知指令返回 `-ERR 'Unknown Protocol Operation'`，非法 Subject/Header 返回 `-ERR 'Invalid Subject'`/`-ERR 'Invalid Header'`，超载荷返回 `-ERR 'Maximum Payload Violation'` |
 
 ---
 
@@ -244,5 +246,5 @@
 
 ## 快速选型建议
 
-- **放心直接使用 MidBox**：本地开发与多服务联调、CI/CD 集成测试（免 Docker、百毫秒冷启动）、原型演示、离线/边缘单机工具、中小型可控单机负载。
-- **建议切回官方组件**：需要跨节点高可用/主从复制/自动故障转移、需要原生存取控制（IAM/SCRAM/多租户 ACL/mTLS）、或强依赖某引擎特定高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继/STARTTLS、RabbitMQ AMQP 1.0/Quorum/Streams、NATS JetStream、OTLP/gRPC/PromQL）。
+- **放心直接使用 MidBox**：本机与内网开发环境联调（改 IP/端口即可替代现有开发组件，无需改动客户端认证配置）、CI/CD 集成测试（免 Docker、百毫秒冷启动）、原型演示。
+- **严禁使用 MidBox（请切回官方组件）**：任何公网暴露或生产环境、需要身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS）、跨节点高可用/主从复制/自动故障转移，或强依赖某引擎特定高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继/STARTTLS、RabbitMQ AMQP 1.0/Quorum/Streams、NATS JetStream、OTLP/gRPC/PromQL）。

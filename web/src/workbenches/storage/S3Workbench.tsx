@@ -628,7 +628,6 @@ export default function S3Workbench({
   const region = overview?.region ?? String(service.options?.region ?? "us-east-1");
   const accessKey = overview?.access_key ?? String(service.options?.access_key ?? "midbox");
   const secretKey = overview?.secret_key ?? String(service.options?.secret_key ?? "midboxsecret");
-  const requireAuth = overview?.require_auth ?? Boolean(service.options?.require_auth ?? false);
   const sampleBucket = selectedBucket || "demo-assets";
 
   const snippets = useMemo<Record<SnippetKind, { label: string; code: string }>>(
@@ -1295,10 +1294,8 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                     ),
                   },
                   {
-                    key: "SigV4 Auth Enforcement",
-                    value: requireAuth
-                      ? "Strict (SigV4 header or presigned URL required)"
-                      : "Permissive (accepts both signed & unsigned local requests)",
+                    key: "Authentication",
+                    value: "Disabled (dev mode — accepts any credentials, SigV4/SigV2, presigned URLs, or anonymous requests)",
                   },
                   {
                     key: "Active Multipart Uploads",

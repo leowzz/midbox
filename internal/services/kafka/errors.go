@@ -48,15 +48,17 @@ const (
 	APIHeartbeat       int16 = 12
 	APILeaveGroup      int16 = 13
 	APISyncGroup       int16 = 14
-	APIDescribeGroups  int16 = 15
-	APIListGroups      int16 = 16
-	APIApiVersions     int16 = 18
+	APIDescribeGroups          int16 = 15
+	APIListGroups              int16 = 16
+	APISaslHandshake           int16 = 17
+	APIApiVersions             int16 = 18
 	APICreateTopics            int16 = 19
 	APIDeleteTopics            int16 = 20
 	APIDeleteRecords           int16 = 21
 	APIInitProducerID          int16 = 22
 	APIDescribeConfigs         int16 = 32
 	APIAlterConfigs            int16 = 33
+	APISaslAuthenticate        int16 = 36
 	APICreatePartitions        int16 = 37
 	APIDeleteGroups            int16 = 42
 	APIIncrementalAlterConfigs int16 = 44
@@ -84,6 +86,7 @@ var supportedAPIs = []apiVersionRange{
 	{Key: APISyncGroup, MinVersion: 0, MaxVersion: 5, FlexVersion: 4},
 	{Key: APIDescribeGroups, MinVersion: 0, MaxVersion: 5, FlexVersion: 5},
 	{Key: APIListGroups, MinVersion: 0, MaxVersion: 4, FlexVersion: 3},
+	{Key: APISaslHandshake, MinVersion: 1, MaxVersion: 1, FlexVersion: -1},
 	{Key: APIApiVersions, MinVersion: 0, MaxVersion: 3, FlexVersion: 3},
 	{Key: APICreateTopics, MinVersion: 0, MaxVersion: 5, FlexVersion: 5},
 	{Key: APIDeleteTopics, MinVersion: 0, MaxVersion: 5, FlexVersion: 4},
@@ -91,6 +94,7 @@ var supportedAPIs = []apiVersionRange{
 	{Key: APIInitProducerID, MinVersion: 0, MaxVersion: 4, FlexVersion: 2},
 	{Key: APIDescribeConfigs, MinVersion: 0, MaxVersion: 4, FlexVersion: 4},
 	{Key: APIAlterConfigs, MinVersion: 0, MaxVersion: 2, FlexVersion: 2},
+	{Key: APISaslAuthenticate, MinVersion: 0, MaxVersion: 2, FlexVersion: 2},
 	{Key: APICreatePartitions, MinVersion: 0, MaxVersion: 3, FlexVersion: 2},
 	{Key: APIDeleteGroups, MinVersion: 0, MaxVersion: 2, FlexVersion: 2},
 	{Key: APIIncrementalAlterConfigs, MinVersion: 0, MaxVersion: 1, FlexVersion: 1},

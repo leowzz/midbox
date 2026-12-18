@@ -82,6 +82,10 @@ func (s *Service) dispatchRequest(frame []byte, clientHost string) ([]byte, bool
 	}
 
 	switch apiKey {
+	case APISaslHandshake:
+		return s.handleSaslHandshake(rc, r)
+	case APISaslAuthenticate:
+		return s.handleSaslAuthenticate(rc, r)
 	case APIApiVersions:
 		return s.handleApiVersions(rc, r)
 	case APIMetadata:
@@ -2553,6 +2557,57 @@ func (s *Service) handleDescribeCluster(rc requestContext, r *wireReader) ([]byt
 	w.writeFlexNullableString(rc.flex, nil) // rack
 	w.writeFlexTags(rc.flex)
 	w.writeInt32(-2147483648) // cluster_authorized_operations
+	w.writeFlexTags(rc.flex)
+	return w.bytes(), true, nil
+}
+
+// --- 17: SaslHandshake (v0-v1, permissive dev mode) ---
+
+func (s *Service) handleSaslHandshake(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	mech, err := r.readString()
+	if err != nil {
+		return nil, false, err
+	}
+	mechs := []string{"PLAIN", "OAUTHBEARER"}
+	if mech != "" {
+		found := false
+		for _, m := range mechs {
+			if m == mech {
+				found = true
+				break
+			}
+		}
+		if !found {
+			mechs = append([]string{mech}, mechs...)
+		}
+	}
+	// MidBox dev mode enforces no authentication: accept any requested SASL mechanism.
+	w := beginResponse(rc, 64)
+	w.writeInt16(ErrNone)
+	w.writeArrayLen(false, len(mechs))
+	for _, m := range mechs {
+		w.writeString(m)
+	}
+	return w.bytes(), true, nil
+}
+
+// --- 36: SaslAuthenticate (v0-v2, permissive dev mode) ---
+
+func (s *Service) handleSaslAuthenticate(rc requestContext, r *wireReader) ([]byte, bool, error) {
+	if _, err := r.readFlexBytes(rc.flex); err != nil { // auth_bytes (ignored)
+		return nil, false, err
+	}
+	if err := r.skipFlexTags(rc.flex); err != nil {
+		return nil, false, err
+	}
+	// MidBox dev mode enforces no authentication: ignore credentials and succeed.
+	w := beginResponse(rc, 64)
+	w.writeInt16(ErrNone)
+	w.writeFlexNullableString(rc.flex, nil) // error_message
+	w.writeFlexBytes(rc.flex, []byte{})     // auth_bytes (non-null empty)
+	if rc.apiVersion >= 1 {
+		w.writeInt64(0) // session_lifetime_ms
+	}
 	w.writeFlexTags(rc.flex)
 	return w.bytes(), true, nil
 }

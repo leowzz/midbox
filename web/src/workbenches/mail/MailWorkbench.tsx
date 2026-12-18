@@ -540,7 +540,7 @@ export default function MailWorkbench({
   const smtpPort = stats?.port || service.port || 1025;
   const authUsername = stats?.username ?? String(service.options?.username ?? "");
   const authPassword = String(service.options?.password ?? "");
-  const authEnabled = stats?.auth_enabled ?? Boolean(authUsername && authPassword);
+  const authEnabled = false;
 
   const snippets = useMemo<Record<SnippetKind, { label: string; code: string }>>(() => {
     const user = authUsername || "mailer";
@@ -1130,9 +1130,7 @@ await transporter.sendMail({
                   },
                   {
                     key: "Authentication",
-                    value: authEnabled
-                      ? `Required (AUTH PLAIN / LOGIN · user: ${authUsername})`
-                      : "Anonymous allowed (optional AUTH PLAIN / LOGIN)",
+                    value: "Disabled (dev mode — accepts anonymous or any AUTH PLAIN/LOGIN/CRAM-MD5/XOAUTH2 credentials)",
                   },
                   {
                     key: "Max Messages",

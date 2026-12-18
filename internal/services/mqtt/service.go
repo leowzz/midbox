@@ -23,8 +23,6 @@ type Service struct {
 	opts     core.StartOptions
 	running  atomic.Bool
 
-	username        string
-	password        string
 	maxMessageRing  int
 	persistRetained bool
 	persistSessions bool
@@ -58,20 +56,6 @@ func (s *Service) Meta() core.ServiceMeta {
 		Workbench:   "pubsub",
 		Description: "Embedded MQTT v3.1.1 & v5.0 broker with Topic Trie routing, QoS 0/1/2, retained persistence, shared subscriptions, and WebSocket transport.",
 		Options: []core.OptionSpec{
-			{
-				Key:         "username",
-				Label:       "Username",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional MQTT username (leave empty for anonymous access).",
-			},
-			{
-				Key:         "password",
-				Label:       "Password",
-				Type:        "string",
-				Default:     "",
-				Description: "Optional MQTT password (leave empty for no auth).",
-			},
 			{
 				Key:         "max_message_ring",
 				Label:       "Live Stream Ring Size",
@@ -112,8 +96,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
-	s.username = optString(opts.Options, "username", "")
-	s.password = optString(opts.Options, "password", "")
 	s.maxMessageRing = optInt(opts.Options, "max_message_ring", 1000)
 	if s.maxMessageRing < 50 {
 		s.maxMessageRing = 50
@@ -129,8 +111,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	broker, err := newBroker(brokerConfig{
-		Username:        s.username,
-		Password:        s.password,
 		DataDir:         opts.DataDir,
 		MaxMessageRing:  s.maxMessageRing,
 		PersistRetained: s.persistRetained,
@@ -338,8 +318,6 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	running := s.running.Load()
 	b := s.broker
 	opts := s.opts
-	username := s.username
-	password := s.password
 	maxRing := s.maxMessageRing
 	persistRetained := s.persistRetained
 	persistSessions := s.persistSessions
@@ -367,7 +345,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"uptime_seconds":    int64(time.Since(startedAt).Seconds()),
 			"tcp_endpoint":      fmt.Sprintf("mqtt://%s:%d", opts.Host, opts.Port),
 			"ws_endpoint":       fmt.Sprintf("ws://%s:%d/mqtt", opts.Host, opts.Port),
-			"auth_enabled":      username != "" || password != "",
+			"auth_enabled":      false,
 			"persist_retained":  persistRetained,
 			"persist_sessions":  persistSessions,
 		}, nil

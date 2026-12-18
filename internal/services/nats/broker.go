@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -32,9 +31,6 @@ const (
 type brokerConfig struct {
 	Host              string
 	Port              int
-	AuthToken         string
-	Username          string
-	Password          string
 	MaxPayloadBytes   int64
 	MaxMessageRing    int
 	PersistHistory    bool
@@ -134,24 +130,12 @@ func generateServerID() string {
 }
 
 func (b *Broker) authRequired() bool {
-	return b.cfg.AuthToken != "" || b.cfg.Username != "" || b.cfg.Password != ""
+	return false
 }
 
-func (b *Broker) checkAuth(opts ConnectOpts) bool {
-	hasToken := b.cfg.AuthToken != ""
-	hasUserPass := b.cfg.Username != "" || b.cfg.Password != ""
-	if !hasToken && !hasUserPass {
-		return true
-	}
-	if hasToken && subtle.ConstantTimeCompare([]byte(opts.AuthToken), []byte(b.cfg.AuthToken)) == 1 {
-		return true
-	}
-	if hasUserPass &&
-		subtle.ConstantTimeCompare([]byte(opts.User), []byte(b.cfg.Username)) == 1 &&
-		subtle.ConstantTimeCompare([]byte(opts.Pass), []byte(b.cfg.Password)) == 1 {
-		return true
-	}
-	return false
+func (b *Broker) checkAuth(_ ConnectOpts) bool {
+	// MidBox dev mode enforces no authentication: accept any token/user/pass/jwt/nkey.
+	return true
 }
 
 func (b *Broker) startBackground(stopCh <-chan struct{}, wg *sync.WaitGroup) {

@@ -489,17 +489,14 @@ func TestMultipartUploadEndToEndAndAbort(t *testing.T) {
 
 func TestSigV4HeaderPresignedAndAWSChunked(t *testing.T) {
 	svc, baseURL := startTestService(t, "", map[string]any{
-		"access_key":   "ak_test",
-		"secret_key":   "sk_test_secret",
-		"region":       "us-west-2",
-		"require_auth": true,
+		"region": "us-west-2",
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	// 1. Unsigned request rejected with 403
+	// 1. Unsigned request succeeds in dev mode
 	resp, _ := doReq(t, client, http.MethodGet, baseURL+"/", nil, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for unsigned request, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for unsigned request, got %d", resp.StatusCode)
 	}
 
 	// 2. Signed CreateBucket succeeds
@@ -514,17 +511,16 @@ func TestSigV4HeaderPresignedAndAWSChunked(t *testing.T) {
 		t.Fatalf("signed create bucket status: %d", resp.StatusCode)
 	}
 
-	// 3. Wrong secret rejected with 403 SignatureDoesNotMatch
-	badReq, _ := http.NewRequest(http.MethodGet, baseURL+"/", nil)
-	SignRequestHeader(badReq, "ak_test", "wrong_secret", "us-west-2", emptySHA256, time.Now())
-	badResp, err := client.Do(badReq)
+	// 3. Arbitrary/mismatched SigV4 secret is accepted and ignored in dev mode
+	anyReq, _ := http.NewRequest(http.MethodGet, baseURL+"/", nil)
+	SignRequestHeader(anyReq, "any_ak", "any_wrong_secret", "ap-southeast-1", emptySHA256, time.Now())
+	anyResp, err := client.Do(anyReq)
 	if err != nil {
-		t.Fatalf("bad sig request: %v", err)
+		t.Fatalf("arbitrary sig request: %v", err)
 	}
-	badBody, _ := io.ReadAll(badResp.Body)
-	badResp.Body.Close()
-	if badResp.StatusCode != http.StatusForbidden || !strings.Contains(string(badBody), "SignatureDoesNotMatch") {
-		t.Fatalf("expected 403 SignatureDoesNotMatch, got %d: %s", badResp.StatusCode, badBody)
+	anyResp.Body.Close()
+	if anyResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for arbitrary SigV4 secret in dev mode, got %d", anyResp.StatusCode)
 	}
 
 	// 4. Signed PutObject with explicit payload SHA256
@@ -558,11 +554,11 @@ func TestSigV4HeaderPresignedAndAWSChunked(t *testing.T) {
 		t.Fatalf("presigned PUT failed: %d", resp.StatusCode)
 	}
 
-	// 7. Expired presigned URL rejected with 403
-	expiredURL := GeneratePresignedURL("http", svc.endpointHost(), http.MethodGet, "secure", "hello world.json", "ak_test", "sk_test_secret", "us-west-2", 10*time.Second, time.Now().Add(-2*time.Minute))
-	resp, _ = doReq(t, client, http.MethodGet, expiredURL, nil, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for expired presigned URL, got %d", resp.StatusCode)
+	// 7. Arbitrary / expired presigned URL is also accepted in dev mode
+	expiredURL := GeneratePresignedURL("http", svc.endpointHost(), http.MethodGet, "secure", "hello world.json", "other_ak", "other_sk", "us-west-2", 10*time.Second, time.Now().Add(-2*time.Minute))
+	resp, data = doReq(t, client, http.MethodGet, expiredURL, nil, nil)
+	if resp.StatusCode != http.StatusOK || string(data) != string(content) {
+		t.Fatalf("expected 200 for permissive presigned URL in dev mode, got %d", resp.StatusCode)
 	}
 
 	// 8. aws-chunked streaming payload decoding (STREAMING-AWS4-HMAC-SHA256-PAYLOAD + trailer)

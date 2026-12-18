@@ -328,6 +328,14 @@ type DisconnectPacket struct {
 
 func (*DisconnectPacket) Type() byte { return PacketDisconnect }
 
+// AuthPacket represents an MQTT v5.0 AUTH control packet (type 15).
+type AuthPacket struct {
+	ReasonCode byte
+	Props      *Properties
+}
+
+func (*AuthPacket) Type() byte { return PacketAuth }
+
 // ---- Variable Byte Integer & Binary Helpers ----
 
 func readVarIntFromReader(r *bufio.Reader) (uint32, error) {
@@ -872,6 +880,25 @@ func ReadPacket(r *bufio.Reader, protoVersion byte) (Packet, error) {
 		}
 		return pkt, nil
 
+	case PacketAuth:
+		if flags != 0 {
+			return nil, ErrMalformedPacket
+		}
+		pkt := &AuthPacket{}
+		if protoVersion == Proto5 && buf.Len() > 0 {
+			pkt.ReasonCode, err = buf.ReadByte()
+			if err != nil {
+				return nil, ErrMalformedPacket
+			}
+			if buf.Len() > 0 {
+				pkt.Props, err = decodeProperties(buf)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return pkt, nil
+
 	default:
 		return nil, fmt.Errorf("%w: unsupported packet type %d", ErrMalformedPacket, pktType)
 	}
@@ -1261,6 +1288,15 @@ func EncodePacket(pkt Packet, protoVersion byte) ([]byte, error) {
 
 	case *DisconnectPacket:
 		fixedHeader = PacketDisconnect << 4
+		if protoVersion == Proto5 && (p.ReasonCode != 0 || (p.Props != nil && !p.Props.IsEmpty())) {
+			body = append(body, p.ReasonCode)
+			if p.Props != nil && !p.Props.IsEmpty() {
+				body = appendProperties(body, p.Props)
+			}
+		}
+
+	case *AuthPacket:
+		fixedHeader = PacketAuth << 4
 		if protoVersion == Proto5 && (p.ReasonCode != 0 || (p.Props != nil && !p.Props.IsEmpty())) {
 			body = append(body, p.ReasonCode)
 			if p.Props != nil && !p.Props.IsEmpty() {

@@ -564,26 +564,31 @@ func TestAuthenticationAndKeepAliveTimeout(t *testing.T) {
 		"password": "secret",
 	})
 
-	// Wrong credentials rejected on v3.1.1
-	bad3 := dialMQTT(t, addr, Proto311)
-	ackBad3 := bad3.connect(&ConnectPacket{ClientID: "bad3", CleanStart: true, Username: "iot", Password: "wrong"})
-	bad3.close()
-	if ackBad3.ReasonCode != V3ConnBadUsernameOrPassword {
-		t.Fatalf("expected v3 bad auth (4), got %d", ackBad3.ReasonCode)
+	// Dev mode enforces no auth: arbitrary credentials accepted on v3.1.1
+	c3 := dialMQTT(t, addr, Proto311)
+	ack3 := c3.connect(&ConnectPacket{ClientID: "any3", CleanStart: true, Username: "any-user", Password: "any-password"})
+	c3.close()
+	if ack3.ReasonCode != V3ConnAccepted {
+		t.Fatalf("expected v3 accepted (0), got %d", ack3.ReasonCode)
 	}
 
-	// Wrong credentials rejected on v5.0
-	bad5 := dialMQTT(t, addr, Proto5)
-	ackBad5 := bad5.connect(&ConnectPacket{ClientID: "bad5", CleanStart: true, Username: "wrong", Password: "secret"})
-	bad5.close()
-	if ackBad5.ReasonCode != ReasonBadUserNameOrPassword {
-		t.Fatalf("expected v5 bad auth (0x86), got 0x%02x", ackBad5.ReasonCode)
+	// Arbitrary credentials + MQTT 5.0 AUTH packet accepted on v5.0
+	c5 := dialMQTT(t, addr, Proto5)
+	ack5 := c5.connect(&ConnectPacket{ClientID: "any5", CleanStart: true, Username: "other-user", Password: "other-password"})
+	if ack5.ReasonCode != ReasonSuccess {
+		t.Fatalf("expected v5 accepted (0), got 0x%02x", ack5.ReasonCode)
 	}
+	c5.send(&AuthPacket{ReasonCode: 0x19}) // Re-authenticate
+	authResp, ok := c5.mustRead(2 * time.Second).(*AuthPacket)
+	if !ok || authResp.ReasonCode != ReasonSuccess {
+		t.Fatalf("expected v5 AUTH success response, got %#v", authResp)
+	}
+	c5.close()
 
-	// Valid credentials + KeepAlive=1s timeout test
+	// Anonymous + KeepAlive=1s timeout test
 	watcher := dialMQTT(t, addr, Proto311)
 	defer watcher.close()
-	watcher.connect(&ConnectPacket{ClientID: "ka-watch", CleanStart: true, Username: "iot", Password: "secret"})
+	watcher.connect(&ConnectPacket{ClientID: "ka-watch", CleanStart: true})
 	watcher.subscribe(1, SubOption{Filter: "ka/#", QoS: 0})
 
 	idle := dialMQTT(t, addr, Proto311)
@@ -599,7 +604,7 @@ func TestAuthenticationAndKeepAliveTimeout(t *testing.T) {
 		WillPayload: []byte("expired"),
 	})
 	if ack.ReasonCode != V3ConnAccepted {
-		t.Fatalf("valid auth failed: %d", ack.ReasonCode)
+		t.Fatalf("connect failed: %d", ack.ReasonCode)
 	}
 	// Do not send PINGREQ; broker should expire after 1.5s and publish LWT.
 	lwt := watcher.mustRead(3 * time.Second).(*PublishPacket)

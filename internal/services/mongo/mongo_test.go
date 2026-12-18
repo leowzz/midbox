@@ -1375,3 +1375,47 @@ func BenchmarkWireInsertFind(b *testing.B) {
 		})
 	}
 }
+
+func TestPermissiveAuthCommands(t *testing.T) {
+	svc := startTestService(t, t.TempDir())
+	c := dialWire(t, svc.Addr())
+	defer c.Close()
+
+	// getnonce succeeds
+	nonceResp := c.opMsg(t, "admin", Doc{{Key: "getnonce", Value: int32(1)}})
+	assertOK(t, nonceResp)
+	if nonceResp.String("nonce", "") == "" {
+		t.Fatalf("getnonce missing nonce: %+v", nonceResp)
+	}
+
+	// legacy authenticate with arbitrary credentials succeeds
+	authResp := c.opMsg(t, "admin", Doc{
+		{Key: "authenticate", Value: int32(1)},
+		{Key: "user", Value: "prod-user"},
+		{Key: "nonce", Value: "0000000000000000"},
+		{Key: "key", Value: "arbitrary-digest"},
+	})
+	assertOK(t, authResp)
+
+	// saslStart (PLAIN) with arbitrary payload completes immediately
+	saslResp := c.opMsg(t, "admin", Doc{
+		{Key: "saslStart", Value: int32(1)},
+		{Key: "mechanism", Value: "PLAIN"},
+		{Key: "payload", Value: Binary{Subtype: 0, Data: []byte("\x00any-user\x00any-pass")}},
+	})
+	assertOK(t, saslResp)
+	if !saslResp.Bool("done", false) {
+		t.Fatalf("saslStart expected done=true: %+v", saslResp)
+	}
+
+	// saslContinue succeeds
+	contResp := c.opMsg(t, "admin", Doc{
+		{Key: "saslContinue", Value: int32(1)},
+		{Key: "conversationId", Value: int32(1)},
+		{Key: "payload", Value: Binary{Subtype: 0, Data: []byte{}}},
+	})
+	assertOK(t, contResp)
+	if !contResp.Bool("done", false) {
+		t.Fatalf("saslContinue expected done=true: %+v", contResp)
+	}
+}

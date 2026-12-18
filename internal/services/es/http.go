@@ -82,6 +82,20 @@ func (h *httpHandler) routeGlobal(w http.ResponseWriter, r *http.Request, parts 
 			h.handleClusterHealth(w, r, target)
 			return
 		}
+	case "_security":
+		// MidBox dev mode enforces no authentication: accept any Authorization header
+		// (Basic/ApiKey/Bearer) and return a synthetic superuser identity for _authenticate checks.
+		if len(parts) >= 2 && parts[1] == "_authenticate" && r.Method == http.MethodGet {
+			h.writeJSON(w, http.StatusOK, map[string]any{
+				"username":  "midbox",
+				"roles":     []string{"superuser"},
+				"full_name": "MidBox Dev User",
+				"email":     "",
+				"metadata":  map[string]any{},
+				"enabled":   true,
+			})
+			return
+		}
 	case "_cat":
 		if len(parts) >= 2 {
 			switch parts[1] {

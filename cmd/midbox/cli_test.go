@@ -166,6 +166,7 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 
 	checks := map[string]string{
 		"MIDBOX_CONSOLE_URL":          "http://127.0.0.1:8080",
+		"REDIS_URL":                   "redis://127.0.0.1:6379/0",
 		"REDIS_HOST":                  "127.0.0.1",
 		"REDIS_PORT":                  "6379",
 		"S3_ENDPOINT":                 "http://127.0.0.1:9000",
@@ -176,14 +177,14 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 		"KAFKA_BROKERS":               "127.0.0.1:9092",
 		"ELASTICSEARCH_URL":           "http://127.0.0.1:9200",
 		"MONGODB_URI":                 "mongodb://127.0.0.1:27017/app",
-		"MQTT_URL":                    "mqtt://u:p@127.0.0.1:1883",
-		"MQTT_WS_URL":                 "ws://u:p@127.0.0.1:1883/mqtt",
+		"MQTT_URL":                    "mqtt://127.0.0.1:1883",
+		"MQTT_WS_URL":                 "ws://127.0.0.1:1883/mqtt",
 		"SMTP_HOST":                   "127.0.0.1",
 		"SMTP_PORT":                   "1025",
 		"SMTP_URL":                    "smtp://127.0.0.1:1025",
-		"AMQP_URL":                    "amqp://guest:guest@127.0.0.1:5672/",
-		"RABBITMQ_URL":                "amqp://guest:guest@127.0.0.1:5672/",
-		"NATS_URL":                    "nats://tok123@127.0.0.1:4222",
+		"AMQP_URL":                    "amqp://127.0.0.1:5672/",
+		"RABBITMQ_URL":                "amqp://127.0.0.1:5672/",
+		"NATS_URL":                    "nats://127.0.0.1:4222",
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318",
 		"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
 	}
@@ -192,9 +193,6 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 			t.Fatalf("env %s = %q, want %q", k, kv[k], want)
 		}
 	}
-	if !strings.HasPrefix(kv["REDIS_URL"], "redis://:") || !strings.HasSuffix(kv["REDIS_URL"], "@127.0.0.1:6379/0") {
-		t.Fatalf("unexpected REDIS_URL: %q", kv["REDIS_URL"])
-	}
 
 	// Shell single-quote escaping test (including single quotes, $, backticks, newlines).
 	quoted := shellSingleQuote("a'b$c`d\ne")
@@ -202,15 +200,15 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 		t.Fatalf("shellSingleQuote got %q", quoted)
 	}
 
-	// RabbitMQ vhost escaping + special chars in credentials.
+	// RabbitMQ vhost escaping (no credentials embedded in dev mode).
 	vhostCases := []struct {
 		vhost string
 		want  string
 	}{
-		{"/", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/"},
-		{"app", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/app"},
-		{"/app", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/%2Fapp"},
-		{"team/app", "amqp://u%3A1:p%40%27$%60%0A@127.0.0.1:5672/team%2Fapp"},
+		{"/", "amqp://127.0.0.1:5672/"},
+		{"app", "amqp://127.0.0.1:5672/app"},
+		{"/app", "amqp://127.0.0.1:5672/%2Fapp"},
+		{"team/app", "amqp://127.0.0.1:5672/team%2Fapp"},
 	}
 	for _, tc := range vhostCases {
 		vars := buildServiceEnvVars(core.ServiceSnapshot{
@@ -219,9 +217,7 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 			Port:  5672,
 			State: core.StateRunning,
 			Options: map[string]any{
-				"username": "u:1",
-				"password": "p@'$`\n",
-				"vhost":    tc.vhost,
+				"vhost": tc.vhost,
 			},
 		})
 		if len(vars) != 2 || vars[0].Value != tc.want || vars[1].Value != tc.want {
@@ -558,12 +554,12 @@ func TestEndToEndCLIDaemonWorkflow(t *testing.T) {
 	mustRun("ns", "use", "default", "--json")
 	mustRun("ns", "delete", "agent-e2e", "--purge", "--json")
 
-	// 6. Config get & config set (port + password option with single quote for shell-escaping test).
+	// 6. Config get & config set (port + databases option).
 	cfgGetOut := mustRun("config", "get", "redis", "--json")
 	if !strings.Contains(cfgGetOut, `"option_specs"`) {
 		t.Fatalf("unexpected config get output: %s", cfgGetOut)
 	}
-	cfgSetOut := mustRun("config", "set", "redis", "--port", itoa(redisPort2), "--set", "password=s'ecret", "--json")
+	cfgSetOut := mustRun("config", "set", "redis", "--port", itoa(redisPort2), "--set", "databases=8", "--json")
 	if !strings.Contains(cfgSetOut, itoa(redisPort2)) || !strings.Contains(cfgSetOut, `"state": "running"`) {
 		t.Fatalf("unexpected config set output: %s", cfgSetOut)
 	}
@@ -585,8 +581,7 @@ func TestEndToEndCLIDaemonWorkflow(t *testing.T) {
 	if !strings.Contains(envExport, "export MIDBOX_CONSOLE_URL='http://"+consoleAddr+"'") {
 		t.Fatalf("missing MIDBOX_CONSOLE_URL in export:\n%s", envExport)
 	}
-	if !strings.Contains(envExport, `export REDIS_URL='redis://:s%27ecret@127.0.0.1:`+itoa(redisPort2)+`/0'`) &&
-		!strings.Contains(envExport, `export REDIS_URL='redis://:s'\''ecret@127.0.0.1:`+itoa(redisPort2)+`/0'`) {
+	if !strings.Contains(envExport, "export REDIS_URL='redis://127.0.0.1:"+itoa(redisPort2)+"/0'") {
 		t.Fatalf("unexpected REDIS_URL in export:\n%s", envExport)
 	}
 	if !strings.Contains(envExport, "export SMTP_PORT='"+itoa(smtpPort)+"'") {

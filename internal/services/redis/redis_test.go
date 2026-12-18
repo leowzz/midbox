@@ -361,3 +361,60 @@ func BenchmarkTCPPipeline100Set(b *testing.B) {
 		}
 	}
 }
+
+func TestPermissiveAuthAndHello(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), core.StartOptions{
+		Project: "test",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: t.TempDir(),
+		Options: map[string]any{"aof": false, "password": "legacy-ignored-password"},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+
+	send := func(args ...string) string {
+		t.Helper()
+		if _, err := conn.Write(EncodeCommand(args)); err != nil {
+			t.Fatal(err)
+		}
+		line, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(line)
+	}
+
+	// Direct command without AUTH works even if legacy password option was passed.
+	if got := send("PING"); got != "+PONG" {
+		t.Fatalf("PING without AUTH got %q, want +PONG", got)
+	}
+	// Arbitrary single-arg AUTH succeeds.
+	if got := send("AUTH", "any-prod-password"); got != "+OK" {
+		t.Fatalf("AUTH pass got %q, want +OK", got)
+	}
+	// Arbitrary user+pass AUTH succeeds.
+	if got := send("AUTH", "prod-acl-user", "prod-acl-pass"); got != "+OK" {
+		t.Fatalf("AUTH user pass got %q, want +OK", got)
+	}
+	// HELLO 2 AUTH with arbitrary credentials succeeds.
+	if got := send("HELLO", "2", "AUTH", "other-user", "other-pass", "SETNAME", "dev-app"); !strings.HasPrefix(got, "*8") {
+		t.Fatalf("HELLO 2 AUTH got %q, want *8 array header", got)
+	}
+}

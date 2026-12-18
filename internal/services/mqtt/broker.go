@@ -298,8 +298,6 @@ func (c *clientConn) close() {
 
 // Broker implements the core MQTT v3.1.1 & v5.0 broker engine.
 type Broker struct {
-	username        string
-	password        string
 	persistRetained bool
 	persistSessions bool
 
@@ -335,8 +333,6 @@ type Broker struct {
 }
 
 type brokerConfig struct {
-	Username        string
-	Password        string
 	DataDir         string
 	MaxMessageRing  int
 	PersistRetained bool
@@ -359,8 +355,6 @@ func newBroker(cfg brokerConfig) (*Broker, error) {
 		reapIv = defaultReapInterval
 	}
 	b := &Broker{
-		username:        cfg.Username,
-		password:        cfg.Password,
 		persistRetained: cfg.PersistRetained,
 		persistSessions: cfg.PersistSessions,
 		router:          NewTopicRouter(),
@@ -492,18 +486,8 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		return
 	}
 
-	// Validate authentication if configured.
-	if b.username != "" || b.password != "" {
-		if connectPkt.Username != b.username || connectPkt.Password != b.password {
-			rc := V3ConnBadUsernameOrPassword
-			if c.protoVersion == Proto5 {
-				rc = ReasonBadUserNameOrPassword
-			}
-			_ = c.sendSync(&ConnAckPacket{ReasonCode: rc})
-			b.errorCount.Add(1)
-			return
-		}
-	}
+	// MidBox dev mode enforces no authentication: accept any username/password
+	// (including empty credentials or MQTT 5.0 enhanced AuthMethod/AuthData).
 
 	// Validate or assign ClientID.
 	clientID := connectPkt.ClientID
@@ -652,6 +636,11 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 			b.handleUnsubscribe(c, p)
 		case *PingReqPacket:
 			c.send(&PingRespPacket{})
+		case *AuthPacket:
+			// MidBox dev mode accepts any MQTT 5.0 AUTH / re-authentication packet.
+			if c.protoVersion == Proto5 {
+				c.send(&AuthPacket{ReasonCode: ReasonSuccess})
+			}
 		case *DisconnectPacket:
 			if c.protoVersion == Proto5 && p.ReasonCode == ReasonDisconnectWithWill {
 				// Client explicitly requested LWT publication on disconnect.

@@ -287,30 +287,24 @@ func TestSubjectRouterQueueAndAutoUnsub(t *testing.T) {
 
 func TestWireProtocolAuthAndErrors(t *testing.T) {
 	svc := startTestService(t, map[string]any{
-		"auth_token":     "s3cr3t-token",
-		"max_payload_kb": 64,
+		"max_payload_kb":  64,
 		"persist_history": false,
 	}, t.TempDir())
 
-	// INFO reports auth_required=true and configured fields.
-	bad := dialTestClient(t, svc.Addr())
-	defer bad.close()
-	if !bad.info.AuthRequired || !bad.info.Headers || bad.info.ServerName != "midbox-nats" || bad.info.MaxPayload != 64*1024 {
-		t.Fatalf("unexpected INFO: %+v", bad.info)
+	// INFO reports auth_required=false in dev mode.
+	cAny := dialTestClient(t, svc.Addr())
+	defer cAny.close()
+	if cAny.info.AuthRequired || !cAny.info.Headers || cAny.info.ServerName != "midbox-nats" || cAny.info.MaxPayload != 64*1024 {
+		t.Fatalf("unexpected INFO: %+v", cAny.info)
 	}
 
-	// Wrong token -> Authorization Violation and close.
-	bad.writeRaw("CONNECT {\"auth_token\":\"wrong\",\"verbose\":false}\r\n")
-	errLine := bad.readLine(2 * time.Second)
-	if !strings.Contains(errLine, "Authorization Violation") {
-		t.Fatalf("expected Authorization Violation, got %q", errLine)
-	}
-	_ = bad.conn.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := bad.br.ReadByte(); err == nil {
-		t.Fatalf("expected connection closed after auth violation")
+	// Arbitrary token/jwt/nkey credentials are accepted and ignored.
+	cAny.writeRaw("CONNECT {\"auth_token\":\"any-token\",\"jwt\":\"eyJ.fake.jwt\",\"sig\":\"fake-sig\",\"verbose\":true}\r\n")
+	if got := cAny.readLine(2 * time.Second); got != "+OK" {
+		t.Fatalf("expected +OK for arbitrary token CONNECT, got %q", got)
 	}
 
-	// Valid token + verbose:true -> +OK, PING -> PONG, invalid subject -> -ERR, unknown op -> -ERR.
+	// Verbose CONNECT + PING -> PONG, invalid subject -> -ERR, unknown op -> -ERR.
 	good := dialTestClient(t, svc.Addr())
 	defer good.close()
 	good.writeRaw("CONNECT {\"auth_token\":\"s3cr3t-token\",\"verbose\":true,\"pedantic\":true,\"name\":\"tester\",\"lang\":\"go\"}\r\n")
@@ -423,23 +417,22 @@ func TestWireProtocolPubSubHeadersNoRespondersAndUnsub(t *testing.T) {
 
 func TestUsernamePasswordAuth(t *testing.T) {
 	svc := startTestService(t, map[string]any{
-		"username":        "admin",
-		"password":        "pass123",
 		"persist_history": false,
 	}, t.TempDir())
 
-	bad := dialTestClient(t, svc.Addr())
-	defer bad.close()
-	bad.writeRaw("CONNECT {\"user\":\"admin\",\"pass\":\"wrong\",\"verbose\":false}\r\n")
-	if got := bad.readLine(2 * time.Second); !strings.Contains(got, "Authorization Violation") {
-		t.Fatalf("expected Authorization Violation for wrong pass, got %q", got)
+	// Dev mode accepts any user/pass without rejection.
+	any := dialTestClient(t, svc.Addr())
+	defer any.close()
+	any.writeRaw("CONNECT {\"user\":\"admin\",\"pass\":\"any-pass\",\"verbose\":true}\r\n")
+	if got := any.readLine(2 * time.Second); got != "+OK" {
+		t.Fatalf("expected +OK for arbitrary user/pass, got %q", got)
 	}
 
-	good := dialTestClient(t, svc.Addr())
-	defer good.close()
-	good.writeRaw("CONNECT {\"user\":\"admin\",\"pass\":\"pass123\",\"verbose\":true}\r\n")
-	if got := good.readLine(2 * time.Second); got != "+OK" {
-		t.Fatalf("expected +OK for valid user/pass, got %q", got)
+	anon := dialTestClient(t, svc.Addr())
+	defer anon.close()
+	anon.writeRaw("CONNECT {\"verbose\":true}\r\n")
+	if got := anon.readLine(2 * time.Second); got != "+OK" {
+		t.Fatalf("expected +OK for anonymous CONNECT, got %q", got)
 	}
 }
 

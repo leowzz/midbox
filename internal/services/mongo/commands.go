@@ -69,6 +69,28 @@ func (s *Service) executeCommandWithRuntime(rt runtimeState, dbName string, cmdD
 		}, true
 	case "endsessions":
 		return Doc{{Key: "ok", Value: float64(1)}}, true
+	case "getnonce":
+		// MidBox dev mode enforces no authentication: return a static nonce for legacy clients.
+		return Doc{
+			{Key: "nonce", Value: "0000000000000000"},
+			{Key: "ok", Value: float64(1)},
+		}, true
+	case "authenticate":
+		// MidBox dev mode enforces no authentication: ignore credentials and succeed.
+		return Doc{{Key: "ok", Value: float64(1)}}, true
+	case "saslstart", "saslcontinue":
+		// MidBox dev mode enforces no authentication: immediately complete SASL handshakes
+		// (PLAIN, MONGODB-X509, MONGODB-AWS, GSSAPI, etc.) while ignoring supplied credentials.
+		convID := cmdDoc.Int64("conversationId", 1)
+		if convID <= 0 {
+			convID = 1
+		}
+		return Doc{
+			{Key: "conversationId", Value: int32(convID)},
+			{Key: "done", Value: true},
+			{Key: "payload", Value: Binary{Subtype: 0, Data: []byte{}}},
+			{Key: "ok", Value: float64(1)},
+		}, true
 	case "connectionstatus":
 		return Doc{
 			{Key: "authInfo", Value: Doc{

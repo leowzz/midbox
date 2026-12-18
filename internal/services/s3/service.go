@@ -30,13 +30,12 @@ const maxInspectPreviewBytes = 256 * 1024
 // runtimeState holds immutable configuration & store handles for a running Service instance.
 // Access is guarded by Service.runMu so Start/Stop never race with ServeHTTP, Inspect, or Metrics.
 type runtimeState struct {
-	store       *Store
-	opts        core.StartOptions
-	accessKey   string
-	secretKey   string
-	region      string
-	requireAuth bool
-	startedAt   time.Time
+	store     *Store
+	opts      core.StartOptions
+	accessKey string
+	secretKey string
+	region    string
+	startedAt time.Time
 }
 
 func (rt *runtimeState) endpointHost() string {
@@ -81,35 +80,14 @@ func (s *Service) Meta() core.ServiceMeta {
 		DefaultHost: "127.0.0.1",
 		DefaultPort: 9000,
 		Workbench:   "storage",
-		Description: "Embedded S3-compatible object storage with streaming disk blobs, multipart uploads, AWS SigV4, and presigned URLs.",
+		Description: "Embedded S3-compatible object storage with streaming disk blobs, multipart uploads, and presigned URLs (accepts any credentials or anonymous requests).",
 		Options: []core.OptionSpec{
-			{
-				Key:         "access_key",
-				Label:       "Access Key ID",
-				Type:        "string",
-				Default:     "midbox",
-				Description: "AWS SigV4 access key ID for S3 clients and presigned URLs.",
-			},
-			{
-				Key:         "secret_key",
-				Label:       "Secret Access Key",
-				Type:        "string",
-				Default:     "midboxsecret",
-				Description: "AWS SigV4 secret access key used to sign and verify requests.",
-			},
 			{
 				Key:         "region",
 				Label:       "Region",
 				Type:        "string",
 				Default:     "us-east-1",
-				Description: "Default AWS region returned by GetBucketLocation and used for SigV4 scope.",
-			},
-			{
-				Key:         "require_auth",
-				Label:       "Require SigV4 Auth",
-				Type:        "bool",
-				Default:     false,
-				Description: "When enabled, verifies AWS SigV4 headers or presigned query signatures on every request.",
+				Description: "Default AWS region returned by GetBucketLocation and used when generating presigned URLs.",
 			},
 		},
 	}
@@ -134,7 +112,6 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if region == "" {
 		region = "us-east-1"
 	}
-	requireAuth := optBool(opts.Options, "require_auth", false)
 
 	store, err := openStore(opts.DataDir)
 	if err != nil {
@@ -167,13 +144,12 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	rt := &runtimeState{
-		store:       store,
-		opts:        resolvedOpts,
-		accessKey:   accessKey,
-		secretKey:   secretKey,
-		region:      region,
-		requireAuth: requireAuth,
-		startedAt:   time.Now(),
+		store:     store,
+		opts:      resolvedOpts,
+		accessKey: accessKey,
+		secretKey: secretKey,
+		region:    region,
+		startedAt: time.Now(),
 	}
 
 	s.runMu.Lock()
@@ -254,7 +230,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 		extra = map[string]any{
 			"buckets":                  buckets,
 			"region":                   rt.region,
-			"require_auth":             rt.requireAuth,
+			"require_auth":             false,
 			"access_key":               rt.accessKey,
 			"active_multipart_uploads": uploads,
 			"endpoint":                 "http://" + rt.endpointHost(),
@@ -333,7 +309,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"region":         rt.region,
 			"access_key":     rt.accessKey,
 			"secret_key":     rt.secretKey,
-			"require_auth":   rt.requireAuth,
+			"require_auth":   false,
 			"bucket_count":   bCount,
 			"object_count":   objCount,
 			"total_bytes":    totalBytes,

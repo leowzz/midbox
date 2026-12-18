@@ -885,11 +885,7 @@ await nc.flush();`;
     const subsCount = Number(extra.subscriptions ?? subscriptions.length);
     const subjectsCount = Number(extra.subjects_count ?? subjects.length);
 
-    const authLabel = configuredToken
-      ? "Auth Token required (configured)"
-      : configuredUser
-        ? `Username / Password (user: ${configuredUser})`
-        : "Anonymous allowed";
+    const authLabel = "Disabled (dev mode — accepts anonymous or any token/credentials)";
 
     const rows: Array<{ key: string; value: ReactNode }> = [
       {

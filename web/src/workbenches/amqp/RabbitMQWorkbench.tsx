@@ -340,12 +340,10 @@ export default function RabbitMQWorkbench({
 
   const running = service.state === "running";
   const brokerAddr = `${service.host}:${service.port}`;
-  const username = String(service.options?.username ?? overview?.username ?? "guest");
-  const password = String(service.options?.password ?? "guest");
   const vhost = String(service.options?.vhost ?? overview?.vhost ?? "/");
   const amqpUrl =
     overview?.amqp_url ||
-    `amqp://${username}:${password}@${brokerAddr}${vhost === "/" ? "/" : `/${vhost.replace(/^\/+/, "")}`}`;
+    `amqp://${brokerAddr}${vhost === "/" ? "/" : `/${vhost.replace(/^\/+/, "")}`}`;
 
   const inspect = useCallback(
     <T,>(action: string, params: Record<string, unknown> = {}) =>
@@ -899,15 +897,14 @@ await ch.consume("${sampleQueue}", (msg) => {
   rabbitmq:
     host: ${service.host}
     port: ${service.port}
-    username: ${username}
-    password: ${password}
     virtual-host: "${vhost}"
+    # Any existing username/password in your dev config is accepted and ignored.
 
 # Java usage:
 # rabbitTemplate.convertAndSend("orders.topic", "order.created.us", payload);`,
       },
     };
-  }, [amqpUrl, password, queues, service.host, service.port, username, vhost]);
+  }, [amqpUrl, queues, service.host, service.port, vhost]);
 
   const runtimeRows = useMemo(() => {
     const rows: Array<{ key: string; value: ReactNode }> = [

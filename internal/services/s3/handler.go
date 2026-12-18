@@ -47,25 +47,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.totalOps.Add(1)
 
 	q := r.URL.Query()
-	isMultipartPost := bucket != "" && key == "" && r.Method == http.MethodPost && !q.Has("delete") && isMultipartFormData(r)
-
-	var expectedSHA256 string
-	if rt.requireAuth && !isMultipartPost {
-		var err error
-		expectedSHA256, err = verifySigV4(r, rt.accessKey, rt.secretKey, rt.region, time.Now())
-		if err != nil {
-			s.errorCount.Add(1)
-			switch {
-			case errors.Is(err, errSignatureMismatch):
-				writeS3Error(w, http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", r.URL.Path, reqID)
-			case errors.Is(err, errPresignedExpired):
-				writeS3Error(w, http.StatusForbidden, "AccessDenied", "Request has expired.", r.URL.Path, reqID)
-			default:
-				writeS3Error(w, http.StatusForbidden, "AccessDenied", "Access Denied.", r.URL.Path, reqID)
-			}
-			return
-		}
-	}
+	// MidBox dev mode enforces no authentication: any Authorization header,
+	// SigV4/SigV2 signature, presigned query, or anonymous request is accepted.
+	expectedSHA256 := ""
 
 	// Service-level request: GET /
 	if bucket == "" {
@@ -707,14 +691,8 @@ func (s *Service) handlePostObject(rt *runtimeState, w http.ResponseWriter, r *h
 		ct = "application/octet-stream"
 	}
 
-	// Verify Policy + SigV4 whenever require_auth=true OR Policy/X-Amz-Signature are provided.
-	if rt.requireAuth || fields["policy"] != "" || fields["x-amz-signature"] != "" {
-		if pErr := verifyPostPolicyAndSigV4(fields, bucket, finalKey, ct, fileSize, rt.accessKey, rt.secretKey, time.Now()); pErr != nil {
-			s.errorCount.Add(1)
-			writeS3Error(w, pErr.Status, pErr.Code, pErr.Message, "/"+bucket, reqID)
-			return
-		}
-	}
+	// MidBox dev mode enforces no authentication: ignore any Policy/X-Amz-Signature fields.
+	_ = fileSize
 
 	var userMeta map[string]string
 	for k, v := range fields {
