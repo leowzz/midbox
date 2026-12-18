@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Loader2,
-  Pause,
   Play,
   RefreshCw,
   SlidersHorizontal,
@@ -11,7 +10,6 @@ import { api } from "@/api/client";
 import type { ServiceSnapshot } from "@/api/types";
 import {
   Button,
-  EngineDot,
   SegmentedTabs,
   StatusPill,
 } from "@/components/ui";
@@ -340,8 +338,8 @@ export function DashboardPage({
   const isWarming = warming || (loading && data === null);
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-[26px]">
-      <div className="w-full max-w-[1240px] mx-auto flex flex-col gap-5">
+    <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-6">
+      <div className="w-full max-w-[1360px] mx-auto flex flex-col gap-5">
         {/* Header Bar */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -380,7 +378,7 @@ export function DashboardPage({
             >
               {autoRefresh ? (
                 <>
-                  <Pause className="w-3.5 h-3.5" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-ok-dot animate-pulse shrink-0" />
                   <span>{t("dashboard.live5s")}</span>
                 </>
               ) : (
@@ -472,39 +470,6 @@ export function DashboardPage({
                 value={selectedMetric}
                 onChange={(id) => setSelectedMetric(id as EngineMetricKey)}
               />
-            </div>
-
-            {/* Engine Filter Pills */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setSelectedEngineKey(null)}
-                className={`inline-flex items-center gap-1.5 h-[25px] px-2.5 rounded-full text-[11.5px] font-medium border cursor-pointer transition-colors ${
-                  selectedEngineKey === null
-                    ? "bg-accent text-accent-fg border-accent"
-                    : "bg-subtle text-muted border-line hover:text-ink hover:border-line-strong"
-                }`}
-              >
-                {t("dashboard.allEngines", { count: engineChartSeries.length })}
-              </button>
-              {engineChartSeries.map((s) => {
-                const active = selectedEngineKey === s.key;
-                return (
-                  <button
-                    key={s.key}
-                    type="button"
-                    onClick={() => setSelectedEngineKey(active ? null : s.key)}
-                    className={`inline-flex items-center gap-1.5 h-[25px] px-2.5 rounded-full text-[11.5px] font-medium border cursor-pointer transition-colors ${
-                      active
-                        ? "bg-accent text-accent-fg border-accent"
-                        : "bg-surface text-muted border-line hover:text-ink hover:border-line-strong"
-                    }`}
-                  >
-                    <EngineDot colorVar={s.color} size={6} />
-                    <span>{s.label}</span>
-                  </button>
-                );
-              })}
             </div>
 
             <MultiEngineTrendChart

@@ -1,8 +1,33 @@
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import type { DashboardPoint } from "./types";
 import { formatTimeShort } from "./utils";
+
+// Measure the chart container width so custom SVG charts render 1:1 without horizontal letterboxing.
+export function useChartWidth(fallback = 560) {
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(fallback);
+
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    setNode(el);
+  }, []);
+
+  useEffect(() => {
+    if (!node) return;
+    const update = () => {
+      const next = Math.max(260, Math.round(node.clientWidth));
+      setWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, [node]);
+
+  return { ref, width };
+}
 
 // --- Inline KPI Sparkline ---
 
@@ -106,13 +131,14 @@ export function AreaTrendChart({
   const { t } = useI18n();
   const gradId = useId().replace(/:/g, "");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const { ref: containerRef, width: measuredWidth } = useChartWidth(560);
 
-  const width = 560;
-  const height = 140;
-  const padL = 46;
-  const padR = 14;
+  const width = Math.max(260, measuredWidth - 12);
+  const height = 136;
+  const padL = 44;
+  const padR = 12;
   const padT = 12;
-  const padB = 24;
+  const padB = 22;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
@@ -226,17 +252,26 @@ export function AreaTrendChart({
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2 text-[12px]">
         <span className="font-medium text-ink">{title}</span>
-        <span className="font-mono text-[11.5px] text-muted tnum">
-          {hovered
-            ? `${formatVal(hovered.point.value)} @ ${formatTimeShort(hovered.point.timestamp_ns)}`
-            : formatVal(latest.point.value)}
+        <span className="font-mono text-[11.5px] tnum">
+          {hovered ? (
+            <>
+              <span className="text-ink font-semibold">{formatVal(hovered.point.value)}</span>
+              <span className="text-faint ml-1.5">{formatTimeShort(hovered.point.timestamp_ns)}</span>
+            </>
+          ) : (
+            <span className="text-ink font-semibold">{formatVal(latest.point.value)}</span>
+          )}
         </span>
       </div>
 
-      <div className="relative rounded-[8px] border border-line bg-subtle/40 px-1.5 pt-1 pb-0.5">
+      <div
+        ref={containerRef}
+        className="relative rounded-[8px] border border-line bg-subtle/40 px-1.5 pt-1 pb-0.5"
+      >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-[132px] select-none block"
+          style={{ height }}
+          className="w-full select-none block"
           role="img"
           aria-label={t("dashboard.trendChartAria", { title })}
         >

@@ -1,7 +1,8 @@
 import { useId, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { EngineDot } from "@/components/ui";
 import { useI18n } from "@/i18n";
+import { useChartWidth } from "./TrendCharts";
 import type { DashboardPoint, EngineChartSeries, EngineMetricKey } from "./types";
 import { formatAxisValue, formatEngineMetricValue, formatTimeShort } from "./utils";
 
@@ -21,10 +22,21 @@ export function MultiEngineTrendChart({
   const { t } = useI18n();
   const gradId = useId().replace(/:/g, "");
   const [hoverTs, setHoverTs] = useState<number | null>(null);
+  const { ref: containerRef, width: measuredWidth } = useChartWidth(560);
 
   const visibleSeries = useMemo(
     () => (selectedKey ? seriesList.filter((s) => s.key === selectedKey) : seriesList),
     [seriesList, selectedKey],
+  );
+
+  const selectedSeries = useMemo(
+    () => (selectedKey ? seriesList.find((s) => s.key === selectedKey) ?? null : null),
+    [seriesList, selectedKey],
+  );
+
+  const aggregateLatest = useMemo(
+    () => visibleSeries.reduce((acc, s) => acc + (Number.isFinite(s.latest) ? s.latest : 0), 0),
+    [visibleSeries],
   );
 
   const allPoints = useMemo(() => {
@@ -35,12 +47,12 @@ export function MultiEngineTrendChart({
     return pts;
   }, [visibleSeries]);
 
-  const width = 560;
-  const height = 226;
-  const padL = metric === "storage_bytes" ? 62 : 48;
-  const padR = 14;
+  const width = Math.max(260, measuredWidth - 12);
+  const height = 228;
+  const padL = metric === "storage_bytes" ? 60 : 44;
+  const padR = 12;
   const padT = 14;
-  const padB = 26;
+  const padB = 24;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
@@ -167,11 +179,50 @@ export function MultiEngineTrendChart({
   const flipTooltip = hoverPct > 58;
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <div className="relative rounded-[8px] border border-line bg-subtle/40 px-1.5 pt-1 pb-0.5">
+    <div className="flex flex-col gap-2.5 flex-1">
+      {/* Scope & Live Value Summary Row (mirrors Host Process chart header) */}
+      <div className="flex items-center justify-between gap-2 text-[12px] min-h-[20px]">
+        <div className="flex items-center gap-2 min-w-0">
+          {selectedSeries ? (
+            <>
+              <span className="inline-flex items-center gap-1.5 font-medium text-ink truncate">
+                <EngineDot colorVar={selectedSeries.color} size={7} />
+                <span className="truncate">{selectedSeries.label}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectKey(null)}
+                className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink px-1.5 py-[1px] rounded-[5px] bg-subtle border border-line hover:border-line-strong cursor-pointer transition-colors shrink-0"
+              >
+                <X className="w-2.5 h-2.5" />
+                <span>{t("dashboard.clearEngineFilter")}</span>
+              </button>
+            </>
+          ) : (
+            <span className="font-medium text-muted">
+              {t("dashboard.allEngines", { count: seriesList.length })}
+            </span>
+          )}
+        </div>
+        <span className="font-mono text-[11.5px] tnum shrink-0">
+          {hoverTs !== null ? (
+            <span className="text-faint">{formatTimeShort(hoverTs)}</span>
+          ) : (
+            <span className="text-ink font-semibold">
+              {formatEngineMetricValue(aggregateLatest, metric)}
+            </span>
+          )}
+        </span>
+      </div>
+
+      <div
+        ref={containerRef}
+        className="relative rounded-[8px] border border-line bg-subtle/40 px-1.5 pt-1 pb-0.5"
+      >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-[226px] select-none block"
+          style={{ height }}
+          className="w-full select-none block"
           role="img"
           aria-label={t("dashboard.engineTrendChartAria")}
         >
@@ -330,23 +381,52 @@ export function MultiEngineTrendChart({
         )}
       </div>
 
-      {/* Interactive color legend */}
+      {/* Unified Interactive Engine Filter & Legend */}
       {seriesList.length > 0 && (
-        <div className="flex items-center flex-wrap gap-x-3 gap-y-1.5 text-[11.5px]">
+        <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
+          <button
+            type="button"
+            onClick={() => onSelectKey(null)}
+            className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+              selectedKey === null
+                ? "bg-accent text-accent-fg border-accent"
+                : "bg-subtle text-muted border-line hover:text-ink hover:border-line-strong"
+            }`}
+          >
+            {t("dashboard.allEngines", { count: seriesList.length })}
+          </button>
           {seriesList.map((s) => {
-            const active = selectedKey === null || selectedKey === s.key;
+            const isSelected = selectedKey === s.key;
+            const isDimmed = selectedKey !== null && !isSelected;
+            const hasValue = s.latest > 0;
             return (
               <button
                 key={s.key}
                 type="button"
-                onClick={() => onSelectKey(selectedKey === s.key ? null : s.key)}
-                className={`inline-flex items-center gap-1.5 bg-transparent border-0 p-0 cursor-pointer transition-opacity ${
-                  active ? "opacity-100 text-ink" : "opacity-40 text-muted hover:opacity-80"
+                onClick={() => onSelectKey(isSelected ? null : s.key)}
+                className={`inline-flex items-center gap-1.5 h-[24px] px-2 rounded-full text-[11px] border cursor-pointer transition-all ${
+                  isSelected
+                    ? "bg-accent text-accent-fg border-accent"
+                    : isDimmed
+                      ? "bg-surface text-muted border-line opacity-45 hover:opacity-90 hover:border-line-strong"
+                      : "bg-surface text-muted border-line hover:text-ink hover:border-line-strong"
                 }`}
               >
-                <EngineDot colorVar={s.color} size={7} />
-                <span className="font-medium">{s.label}</span>
-                <span className="font-mono text-muted tnum">
+                <EngineDot colorVar={s.color} size={6} />
+                <span className={`font-medium ${isSelected ? "text-accent-fg" : hasValue ? "text-ink" : ""}`}>
+                  {s.label}
+                </span>
+                <span
+                  className={`font-mono text-[10.5px] tnum ${
+                    isSelected
+                      ? "text-accent-fg/85"
+                      : hasValue
+                        ? metric === "errors_total"
+                          ? "text-err font-semibold"
+                          : "text-ink font-semibold"
+                        : "text-faint"
+                  }`}
+                >
                   {formatEngineMetricValue(s.latest, metric)}
                 </span>
               </button>
