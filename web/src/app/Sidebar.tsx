@@ -20,6 +20,11 @@ import { IconButton, StatusDot } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
 import { groupSidebarServices, type ServiceGroupId } from "./serviceGroups";
+import {
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  useSidebarResize,
+} from "./useSidebarResize";
 
 const COLLAPSED_GROUPS_KEY = "midbox.sidebar.collapsedGroups";
 
@@ -77,6 +82,13 @@ export function Sidebar({
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
   const wsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const {
+    sidebarWidth,
+    isResizing,
+    startResize,
+    resetSidebarWidth,
+    handleResizeKeyDown,
+  } = useSidebarResize(collapsed);
   const serviceGroups = useMemo(() => groupSidebarServices(services), [services]);
   const otlpSvc = services.find((s) => s.meta.type === "otlp");
   const selfMonitorLive =
@@ -339,7 +351,12 @@ export function Sidebar({
   }
 
   return (
-    <aside className="hidden md:flex flex-col w-[220px] shrink-0 bg-sidebar border-r border-line px-3 pt-3.5 pb-3 gap-3.5 min-h-0 transition-[width] duration-150 ease-out">
+    <aside
+      style={{ width: `${sidebarWidth}px` }}
+      className={`hidden md:flex flex-col shrink-0 bg-sidebar border-r border-line px-3 pt-3.5 pb-3 gap-3.5 min-h-0 relative z-20 ${
+        isResizing ? "" : "transition-[width] duration-150 ease-out"
+      }`}
+    >
       <div className="flex items-center justify-between px-1 py-0.5">
         <button
           type="button"
@@ -551,6 +568,28 @@ export function Sidebar({
             {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </IconButton>
         </div>
+      </div>
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={t("nav.resizeSidebar")}
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={sidebarWidth}
+        title={t("nav.resizeSidebar")}
+        onPointerDown={startResize}
+        onDoubleClick={resetSidebarWidth}
+        onKeyDown={handleResizeKeyDown}
+        className="absolute top-0 -right-[4px] bottom-0 w-[9px] cursor-col-resize z-30 group select-none touch-none focus:outline-none"
+      >
+        <div
+          className={`w-[2px] h-full mx-auto transition-colors ${
+            isResizing
+              ? "bg-accent/70"
+              : "bg-transparent group-hover:bg-line-strong group-focus-visible:bg-accent/70"
+          }`}
+        />
       </div>
     </aside>
   );
