@@ -101,33 +101,12 @@ func (s *Supervisor) CreateProjectWithServices(name, description string, enabled
 				return fmt.Errorf("project %q conflicts with existing project %q", name, existing)
 			}
 		}
-		usedPorts := make(map[int]bool)
-		for _, p := range c.Projects {
-			for _, m := range metas {
-				if sc, ok := p.Services[m.Type]; ok && sc.Port > 0 {
-					usedPorts[sc.Port] = true
-				} else {
-					usedPorts[m.DefaultPort] = true
-				}
-			}
-			for _, sc := range p.Services {
-				if sc.Port > 0 {
-					usedPorts[sc.Port] = true
-				}
-			}
-		}
-		s.mu.RLock()
-		for _, inst := range s.instances {
-			if inst.state == StateRunning && inst.port > 0 {
-				usedPorts[inst.port] = true
-			}
-		}
-		s.mu.RUnlock()
+		usedPorts := s.collectUsedPorts(c, metas, nil)
 		svcs := make(map[string]config.ServiceConfig, len(metas))
 		for _, m := range metas {
-			port := m.DefaultPort
-			for usedPorts[port] {
-				port++
+			port, err := allocateAvailablePort(usedPorts, m.DefaultHost, m.DefaultPort)
+			if err != nil {
+				return err
 			}
 			usedPorts[port] = true
 			svcs[m.Type] = config.ServiceConfig{
@@ -173,10 +152,17 @@ func (s *Supervisor) UpdateProject(ctx context.Context, name string, description
 			if proj.Services == nil {
 				proj.Services = make(map[string]config.ServiceConfig, len(metas))
 			}
+			usedPorts := s.collectUsedPorts(c, metas, nil)
 			for _, m := range metas {
 				sc, exists := proj.Services[m.Type]
 				if !exists {
 					sc = defaultServiceConfig(m)
+					if name != "default" {
+						if port, err := allocateAvailablePort(usedPorts, sc.Host, m.DefaultPort); err == nil {
+							sc.Port = port
+							usedPorts[port] = true
+						}
+					}
 				}
 				sc.Enabled = enabledSet[m.Type]
 				proj.Services[m.Type] = sc

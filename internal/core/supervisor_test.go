@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/leo/midbox/internal/config"
@@ -304,5 +305,125 @@ func TestProjectTLSNameAndCaseInsensitiveCollision(t *testing.T) {
 	}
 	if _, err := os.Stat(caPath); err != nil {
 		t.Fatalf("expected Dev CA at %q to remain intact after purging tls namespace: %v", caPath, err)
+	}
+}
+
+type stubTCPPostgres struct {
+	defaultPort int
+	ln          net.Listener
+}
+
+func (s *stubTCPPostgres) Meta() core.ServiceMeta {
+	return core.ServiceMeta{
+		Type:        "postgres",
+		DisplayName: "PostgreSQL",
+		Category:    "database",
+		DefaultHost: "127.0.0.1",
+		DefaultPort: s.defaultPort,
+	}
+}
+
+func (s *stubTCPPostgres) Start(_ context.Context, opts core.StartOptions) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)))
+	if err != nil {
+		return err
+	}
+	s.ln = ln
+	return nil
+}
+
+func (s *stubTCPPostgres) Stop(_ context.Context) error {
+	if s.ln != nil {
+		err := s.ln.Close()
+		s.ln = nil
+		return err
+	}
+	return nil
+}
+
+func (s *stubTCPPostgres) Metrics() core.ServiceMetrics { return core.ServiceMetrics{} }
+
+func TestPostgresAutoIncrementsPortsAcrossNamespacesAndConflicts(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "midbox.json")
+	cfgMgr, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	basePort := getFreePort(t)
+	reg := core.NewRegistry()
+	reg.MustRegister(func() core.Service { return &stubTCPPostgres{defaultPort: basePort} })
+
+	// Pre-seed a legacy non-default namespace "stag" with a conflicting disabled default port.
+	if err := cfgMgr.Update(func(c *config.Config) error {
+		c.Projects["stag"] = config.ProjectConfig{
+			Name: "stag",
+			Services: map[string]config.ServiceConfig{
+				"postgres": {
+					Enabled: false,
+					Host:    "127.0.0.1",
+					Port:    basePort,
+				},
+			},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed stag config: %v", err)
+	}
+
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	// 1. Existing non-default namespace with conflicting disabled default port is reconciled automatically.
+	stagSvcs, err := sup.ListServices("stag")
+	if err != nil || len(stagSvcs) != 1 {
+		t.Fatalf("list stag services: %+v err=%v", stagSvcs, err)
+	}
+	if stagSvcs[0].Port <= basePort {
+		t.Fatalf("expected stag/postgres port to be auto-incremented above %d, got %d", basePort, stagSvcs[0].Port)
+	}
+
+	// 2. Starting default/postgres occupies basePort; explicitly setting stag/postgres back to basePort
+	//    still auto-increments on StartService when port is unavailable.
+	if err := sup.StartService(context.Background(), "default", "postgres"); err != nil {
+		t.Fatalf("start default/postgres: %v", err)
+	}
+	if err := sup.UpdateServiceConfig(context.Background(), "stag", "postgres", "127.0.0.1", basePort, nil); err != nil {
+		t.Fatalf("set stag/postgres to occupied port: %v", err)
+	}
+	if err := sup.StartService(context.Background(), "stag", "postgres"); err != nil {
+		t.Fatalf("expected stag/postgres to auto-increment away from occupied %d, got err: %v", basePort, err)
+	}
+	stagSvcs, _ = sup.ListServices("stag")
+	if stagSvcs[0].State != core.StateRunning || stagSvcs[0].Port == basePort {
+		t.Fatalf("expected stag/postgres running on incremented port != %d, got %+v", basePort, stagSvcs[0])
+	}
+
+	// 3. External OS listener occupying the next port is also skipped when creating a new namespace
+	//    and when starting postgres on an externally blocked port.
+	extBlocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ext blocker: %v", err)
+	}
+	defer extBlocker.Close()
+	blockedPort := extBlocker.Addr().(*net.TCPAddr).Port
+
+	if err := sup.CreateProject("qa", "qa env"); err != nil {
+		t.Fatalf("create qa project: %v", err)
+	}
+	qaSvcs, _ := sup.ListServices("qa")
+	if len(qaSvcs) != 1 || qaSvcs[0].Port == basePort || qaSvcs[0].Port == stagSvcs[0].Port {
+		t.Fatalf("expected qa/postgres to get unique incremented port, got %+v", qaSvcs)
+	}
+	if err := sup.UpdateServiceConfig(context.Background(), "qa", "postgres", "127.0.0.1", blockedPort, nil); err != nil {
+		t.Fatalf("set qa/postgres to externally blocked port: %v", err)
+	}
+	if err := sup.StartService(context.Background(), "qa", "postgres"); err != nil {
+		t.Fatalf("expected qa/postgres to auto-increment past externally blocked port %d, got err: %v", blockedPort, err)
+	}
+	qaSvcs, _ = sup.ListServices("qa")
+	if qaSvcs[0].State != core.StateRunning || qaSvcs[0].Port == blockedPort {
+		t.Fatalf("expected qa/postgres running on port != %d, got %+v", blockedPort, qaSvcs[0])
 	}
 }

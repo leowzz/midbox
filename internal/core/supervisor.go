@@ -71,6 +71,7 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 	} else {
 		s.tlsMgr = mgr
 	}
+	s.reconcileNamespacePorts()
 	return s
 }
 
@@ -206,9 +207,29 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		svcCfg.Port = meta.DefaultPort
 	}
 	mergedOpts := mergeDefaults(meta, svcCfg.Options)
-	resolvedAddr = fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port)
-
 	key := instanceKey{project: project, service: serviceType}
+
+	// Auto-increment port if the service has no explicit config yet, or for services
+	// like postgres when the target port is already occupied (managed or external OS).
+	if shouldAutoIncrementOnStart(serviceType, hasCfg && svcCfg.Port > 0) {
+		s.mu.RLock()
+		hasManagedCollision := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port) != nil
+		s.mu.RUnlock()
+		if hasManagedCollision || !isTCPPortAvailable(svcCfg.Host, svcCfg.Port) {
+			used := s.collectUsedPorts(&cfg, s.registry.List(), &key)
+			used[svcCfg.Port] = true
+			if nextPort, err := allocateAvailablePort(used, svcCfg.Host, svcCfg.Port+1); err == nil {
+				s.logger.Info("port unavailable, auto-incremented service port",
+					"project", project,
+					"service", serviceType,
+					"from_port", svcCfg.Port,
+					"to_port", nextPort,
+				)
+				svcCfg.Port = nextPort
+			}
+		}
+	}
+	resolvedAddr = fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port)
 
 	s.mu.Lock()
 	if cur, exists := s.instances[key]; exists && cur.state == StateRunning {
