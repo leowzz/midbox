@@ -143,7 +143,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
-	ln, err := net.Listen("tcp", addr)
+	rawLn, err := net.Listen("tcp", addr)
 	if err != nil {
 		store.Close()
 		if aof != nil {
@@ -151,6 +151,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		}
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
+	ln := core.WrapAutoTLSListener(rawLn, core.ResolveServerTLSConfig(opts.TLSConfig))
 
 	s.aof = aof
 	s.store = store

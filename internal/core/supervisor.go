@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"os"
@@ -62,6 +63,7 @@ type SystemOverview struct {
 	NamespacesDir       string  `json:"namespaces_dir"`
 	NamespaceConfigPath string  `json:"namespace_config_path"`
 	DataDir             string  `json:"data_dir"`
+	TLSCACertPath       string  `json:"tls_ca_cert,omitempty"`
 }
 
 // Supervisor orchestrates middleware lifecycles across isolated projects.
@@ -74,6 +76,7 @@ type Supervisor struct {
 	startedAt   time.Time
 	instances   map[instanceKey]*managedInstance
 	telemetry   *TelemetryHub
+	tlsMgr      *TLSManager
 	opsSampleMu sync.Mutex
 	opsSamples  map[instanceKey]opsRateSample
 }
@@ -94,7 +97,37 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 	}
 	s.telemetry = NewTelemetryHub(s.collectSelfMonitorMetrics)
 	s.logger = WrapLoggerWithTelemetry(logger, s)
+	cfg := cfgMgr.Snapshot()
+	if mgr, err := NewTLSManager(cfg.DataDir, cfg.TLSCert, cfg.TLSKey); err != nil {
+		s.logger.Warn("failed to initialize TLS manager, falling back to in-memory dev CA", "err", err)
+	} else {
+		s.tlsMgr = mgr
+	}
 	return s
+}
+
+// ServerTLSConfig returns a permissive dev *tls.Config for auto-TLS listeners.
+func (s *Supervisor) ServerTLSConfig(nextProtos ...string) *tls.Config {
+	if s != nil && s.tlsMgr != nil {
+		return s.tlsMgr.ServerTLSConfig(nextProtos...)
+	}
+	return DefaultServerTLSConfig(nextProtos...)
+}
+
+// TLSCACertPath returns the on-disk PEM path of MidBox's Dev Root CA certificate.
+func (s *Supervisor) TLSCACertPath() string {
+	if s != nil && s.tlsMgr != nil {
+		return s.tlsMgr.CACertPath()
+	}
+	return ""
+}
+
+// TLSCACertPEM returns the PEM-encoded Dev Root CA certificate bytes.
+func (s *Supervisor) TLSCACertPEM() []byte {
+	if s != nil && s.tlsMgr != nil {
+		return s.tlsMgr.CACertPEM()
+	}
+	return nil
 }
 
 // Registry exposes the plugin registry.
@@ -256,11 +289,12 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 	}
 
 	startOpts := StartOptions{
-		Project: project,
-		Host:    svcCfg.Host,
-		Port:    svcCfg.Port,
-		DataDir: dataDir,
-		Options: mergedOpts,
+		Project:   project,
+		Host:      svcCfg.Host,
+		Port:      svcCfg.Port,
+		DataDir:   dataDir,
+		Options:   mergedOpts,
+		TLSConfig: s.ServerTLSConfig(),
 	}
 	if err := svc.Start(ctx, startOpts); err != nil {
 		cleaned := cleanStartError(resolvedAddr, err)
@@ -861,6 +895,7 @@ func (s *Supervisor) Overview() SystemOverview {
 		NamespacesDir:       s.cfgMgr.NamespacesDir(),
 		NamespaceConfigPath: s.cfgMgr.NamespacePath(cfg.ActiveProject),
 		DataDir:             cfg.DataDir,
+		TLSCACertPath:       s.TLSCACertPath(),
 	}
 }
 

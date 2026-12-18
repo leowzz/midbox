@@ -33,6 +33,8 @@ type Config struct {
 	DataDir       string                   `json:"data_dir"`
 	NamespacesDir string                   `json:"namespaces_dir,omitempty"`
 	ActiveProject string                   `json:"active_project"`
+	TLSCert       string                   `json:"tls_cert,omitempty"`
+	TLSKey        string                   `json:"tls_key,omitempty"`
 	Projects      map[string]ProjectConfig `json:"projects"`
 }
 
@@ -44,6 +46,8 @@ type rootConfigFile struct {
 	DataDir       string                   `json:"data_dir"`
 	NamespacesDir string                   `json:"namespaces_dir,omitempty"`
 	ActiveProject string                   `json:"active_project"`
+	TLSCert       string                   `json:"tls_cert,omitempty"`
+	TLSKey        string                   `json:"tls_key,omitempty"`
 	Projects      map[string]ProjectConfig `json:"projects,omitempty"`
 }
 
@@ -119,6 +123,8 @@ func Load(path string) (*Manager, error) {
 		DataDir:       root.DataDir,
 		NamespacesDir: root.NamespacesDir,
 		ActiveProject: root.ActiveProject,
+		TLSCert:       root.TLSCert,
+		TLSKey:        root.TLSKey,
 		Projects:      make(map[string]ProjectConfig),
 	}
 
@@ -323,6 +329,8 @@ func (m *Manager) saveLocked() error {
 		DataDir:       m.cfg.DataDir,
 		NamespacesDir: m.cfg.NamespacesDir,
 		ActiveProject: m.cfg.ActiveProject,
+		TLSCert:       m.cfg.TLSCert,
+		TLSKey:        m.cfg.TLSKey,
 	}
 	if err := writeJSONAtomic(m.path, root); err != nil {
 		return fmt.Errorf("write root config %s: %w", m.path, err)

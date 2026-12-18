@@ -32,6 +32,7 @@ type ServerInfo struct {
 	Headers      bool   `json:"headers"`
 	MaxPayload   int64  `json:"max_payload"`
 	AuthRequired bool   `json:"auth_required"`
+	TLSAvailable bool   `json:"tls_available,omitempty"`
 	ClientID     uint64 `json:"client_id"`
 	ClientIP     string `json:"client_ip"`
 	Host         string `json:"host,omitempty"`

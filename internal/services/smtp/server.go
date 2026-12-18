@@ -3,6 +3,7 @@ package smtp
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,21 +13,26 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
-	smtpBanner       = "220 midbox-smtp ESMTP Service Ready"
-	smtpHostname     = "midbox-smtp"
-	maxCommandLen    = 8 * 1024
-	connReadTimeout  = 5 * time.Minute
-	connWriteTimeout = 30 * time.Second
+	smtpBanner          = "220 midbox-smtp ESMTP Service Ready"
+	smtpHostname        = "midbox-smtp"
+	maxCommandLen       = 8 * 1024
+	connReadTimeout     = 5 * time.Minute
+	connWriteTimeout    = 30 * time.Second
+	implicitTLSPeekWait = 50 * time.Millisecond
 )
 
 var errDrainExceeded = errors.New("smtp data drain limit exceeded")
 
 type smtpServer struct {
-	store        *messageStore
-	maxSizeBytes int64
+	store             *messageStore
+	maxSizeBytes      int64
+	tlsCfg            *tls.Config
+	advertiseStartTLS bool
 
 	activeConns      atomic.Int64
 	totalOps         atomic.Int64
@@ -34,13 +40,15 @@ type smtpServer struct {
 	messagesReceived atomic.Int64
 }
 
-func newSMTPServer(store *messageStore, maxSizeMB int) *smtpServer {
+func newSMTPServer(store *messageStore, maxSizeMB int, tlsCfg *tls.Config, advertiseStartTLS bool) *smtpServer {
 	if maxSizeMB < 1 {
 		maxSizeMB = 1
 	}
 	return &smtpServer{
-		store:        store,
-		maxSizeBytes: int64(maxSizeMB) * 1024 * 1024,
+		store:             store,
+		maxSizeBytes:      int64(maxSizeMB) * 1024 * 1024,
+		tlsCfg:            tlsCfg,
+		advertiseStartTLS: advertiseStartTLS,
 	}
 }
 
@@ -56,6 +64,7 @@ type smtpSession struct {
 	remoteAddr string
 
 	helo        string
+	isTLS       bool
 	authed      bool
 	hasMailFrom bool
 	mailFrom    string
@@ -66,12 +75,58 @@ func (srv *smtpServer) handleConn(conn net.Conn) {
 	srv.activeConns.Add(1)
 	defer srv.activeConns.Add(-1)
 
+	activeConn := conn
+	isTLS := false
+	// Auto-detect implicit SMTPS (client immediately sends TLS ClientHello on connect)
+	// while keeping plaintext SMTP working seamlessly on the same port.
+	if srv.tlsCfg != nil {
+		var peek [6]byte
+		_ = conn.SetReadDeadline(time.Now().Add(implicitTLSPeekWait))
+		n, err := conn.Read(peek[:1])
+		_ = conn.SetReadDeadline(time.Time{})
+		if n > 0 {
+			if peek[0] == 0x16 {
+				total := n
+				_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+				for total < len(peek) {
+					k, rerr := conn.Read(peek[total:])
+					total += k
+					if rerr != nil {
+						break
+					}
+				}
+				pc := core.NewPrefixConn(conn, peek[:total])
+				if core.IsTLSClientHello(peek[:total]) {
+					tlsConn := tls.Server(pc, srv.tlsCfg)
+					if herr := tlsConn.Handshake(); herr != nil {
+						srv.errorCount.Add(1)
+						return
+					}
+					_ = conn.SetReadDeadline(time.Time{})
+					activeConn = tlsConn
+					isTLS = true
+				} else {
+					_ = conn.SetReadDeadline(time.Time{})
+					activeConn = pc
+				}
+			} else {
+				activeConn = core.NewPrefixConn(conn, peek[:n])
+			}
+		} else if err != nil {
+			var ne net.Error
+			if !errors.As(err, &ne) || !ne.Timeout() {
+				return
+			}
+		}
+	}
+
 	sess := &smtpSession{
 		srv:        srv,
-		conn:       conn,
-		br:         bufio.NewReaderSize(conn, 16*1024),
-		bw:         bufio.NewWriterSize(conn, 4*1024),
+		conn:       activeConn,
+		br:         bufio.NewReaderSize(activeConn, 16*1024),
+		bw:         bufio.NewWriterSize(activeConn, 4*1024),
 		remoteAddr: conn.RemoteAddr().String(),
+		isTLS:      isTLS,
 	}
 
 	if err := sess.writeLine(smtpBanner); err != nil {
@@ -79,7 +134,7 @@ func (srv *smtpServer) handleConn(conn net.Conn) {
 	}
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
+		_ = sess.conn.SetReadDeadline(time.Now().Add(connReadTimeout))
 		line, tooLong, err := readLine(sess.br, maxCommandLen)
 		if err != nil {
 			return
@@ -150,8 +205,7 @@ func (srv *smtpServer) handleConn(conn net.Conn) {
 			_ = sess.writeLine("221 2.0.0 " + smtpHostname + " closing connection")
 			return
 		case "STARTTLS":
-			srv.errorCount.Add(1)
-			if err := sess.writeLine("502 5.5.1 STARTTLS not supported"); err != nil {
+			if !sess.handleStartTLS(arg) {
 				return
 			}
 		default:
@@ -206,13 +260,55 @@ func (s *smtpSession) handleEhlo(arg string) bool {
 	}
 	s.helo = domain
 	s.resetTx()
-	return s.writeLines(
-		"250-"+smtpHostname,
+	lines := []string{
+		"250-" + smtpHostname,
 		fmt.Sprintf("250-SIZE %d", s.srv.maxSizeBytes),
 		"250-8BITMIME",
 		"250-PIPELINING",
-		"250 AUTH PLAIN LOGIN CRAM-MD5 XOAUTH2 ANONYMOUS",
-	) == nil
+	}
+	if s.srv.advertiseStartTLS && s.srv.tlsCfg != nil && !s.isTLS {
+		lines = append(lines, "250-STARTTLS")
+	}
+	lines = append(lines, "250 AUTH PLAIN LOGIN CRAM-MD5 XOAUTH2 ANONYMOUS")
+	return s.writeLines(lines...) == nil
+}
+
+func (s *smtpSession) handleStartTLS(arg string) bool {
+	if s.srv.tlsCfg == nil {
+		s.srv.errorCount.Add(1)
+		return s.writeLine("502 5.5.1 STARTTLS not supported") == nil
+	}
+	if s.isTLS {
+		s.srv.errorCount.Add(1)
+		return s.writeLine("503 5.5.1 Already using TLS") == nil
+	}
+	if strings.TrimSpace(arg) != "" {
+		s.srv.errorCount.Add(1)
+		return s.writeLine("501 5.5.4 Syntax: STARTTLS takes no arguments") == nil
+	}
+	if err := s.writeLine("220 2.0.0 Ready to start TLS"); err != nil {
+		return false
+	}
+	var baseConn net.Conn = s.conn
+	if s.br.Buffered() > 0 {
+		buf := make([]byte, s.br.Buffered())
+		_, _ = io.ReadFull(s.br, buf)
+		baseConn = core.NewPrefixConn(s.conn, buf)
+	}
+	tlsConn := tls.Server(baseConn, s.srv.tlsCfg)
+	_ = s.conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := tlsConn.Handshake(); err != nil {
+		s.srv.errorCount.Add(1)
+		return false
+	}
+	_ = s.conn.SetDeadline(time.Time{})
+	s.conn = tlsConn
+	s.br = bufio.NewReaderSize(tlsConn, 16*1024)
+	s.bw = bufio.NewWriterSize(tlsConn, 4*1024)
+	s.isTLS = true
+	s.helo = ""
+	s.resetTx()
+	return true
 }
 
 func (s *smtpSession) handleAuth(arg string) bool {

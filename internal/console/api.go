@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -51,6 +52,7 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
+	mux.HandleFunc("GET /api/tls/ca.crt", s.handleTLSCACert)
 
 	// Projects / Namespaces
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)
@@ -88,9 +90,18 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	return s
 }
 
-// ListenAndServe starts the console HTTP server.
+// ListenAndServe starts the console HTTP/HTTPS auto-TLS server.
 func (s *Server) ListenAndServe() error {
-	return s.httpServer.ListenAndServe()
+	addr := s.httpServer.Addr
+	if addr == "" {
+		addr = ":http"
+	}
+	rawLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	ln := core.WrapAutoTLSListener(rawLn, s.supervisor.ServerTLSConfig("http/1.1"))
+	return s.httpServer.Serve(ln)
 }
 
 // Shutdown gracefully stops the HTTP server.
@@ -107,6 +118,18 @@ func (s *Server) resolveProject(r *http.Request) string {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleTLSCACert(w http.ResponseWriter, r *http.Request) {
+	pemBytes := s.supervisor.TLSCACertPEM()
+	if len(pemBytes) == 0 {
+		writeErr(w, http.StatusNotFound, "dev CA certificate unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Content-Disposition", `attachment; filename="midbox-dev-ca.crt"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pemBytes)
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {

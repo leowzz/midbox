@@ -77,6 +77,13 @@ func (s *Service) Meta() core.ServiceMeta {
 				Default:     true,
 				Description: "Persist raw .eml files and index.jsonl under DataDir across restarts.",
 			},
+			{
+				Key:         "starttls",
+				Label:       "Advertise STARTTLS",
+				Type:        "bool",
+				Default:     false,
+				Description: "Advertise 250-STARTTLS in EHLO (STARTTLS command and implicit SMTPS are always accepted on the same port).",
+			},
 		},
 	}
 }
@@ -92,6 +99,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.maxMessages = clampInt(optInt(opts.Options, "max_messages", 500), 10, 50000)
 	s.maxSizeMB = clampInt(optInt(opts.Options, "max_size_mb", 10), 1, 100)
 	s.persist = optBool(opts.Options, "persist", true)
+	advertiseStartTLS := optBool(opts.Options, "starttls", false)
 
 	store, err := newMessageStore(opts.DataDir, s.maxMessages, s.persist)
 	if err != nil {
@@ -104,7 +112,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 
-	srv := newSMTPServer(store, s.maxSizeMB)
+	srv := newSMTPServer(store, s.maxSizeMB, core.ResolveServerTLSConfig(opts.TLSConfig), advertiseStartTLS)
 	stopCh := make(chan struct{})
 
 	s.store = store

@@ -34,7 +34,7 @@
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | 分布式集群 / 主从复制 / HA | 支持分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
-| TLS / mTLS 传输加密 | 原生支持 TLS 端口与双向证书 | **❌ 不支持** | 全部监听明文 TCP/HTTP/WS（默认绑定 `127.0.0.1`），对外暴露请前置反代终结 TLS |
+| TLS / SSL 传输 | 原生支持 TLS 端口与双向证书 | **✅ 同端口自动识别** | **明文 + SSL/TLS 同端口共存**：8 款客户端先发包协议（Redis/S3/ES/OTLP/Kafka/MongoDB/MQTT 含 WS/RabbitMQ）与 Console 均自动识别 TLS ClientHello；NATS 宣告 `tls_available: true` 原地升级；SMTP 同端口自动识别隐式 SMTPS 并支持 `STARTTLS`（可选 `--set starttls=true` 在 `EHLO` 宣告）。默认在 `<data_dir>/tls/ca.crt` 持久化本地 Dev Root CA（也可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书；允许自带 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行不校验 |
 | 鉴权 / 认证 / ACL | 密码、Token、SigV4、SASL、RBAC/ACL | **❌ 刻意不做（宽松直通）** | **仅面向本机与内网 dev/测试环境**：全部 10 款中间件与 Console 控制面均不做任何鉴权校验；客户端传入任意认证握手与凭据直接忽略并放行（仅需替换 IP/端口即可接管开发依赖）。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
 | 数据目录隔离与备份 | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷走目录即可完整备份 |
 
@@ -43,7 +43,7 @@
 ## 1. Redis（`redis`）— 对标 Redis 7.2
 
 - **默认地址**：`127.0.0.1:6379`（纯 TCP）
-- **配置参数（`Options`）**：`aof`（bool，默认 `true`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）、`databases`（int `1-128`，默认 `16`）、`lua_time_limit_ms`（int，默认 `5000`）
+- **配置参数（`Options`）**：`aof`（bool，默认 `true`）、`fsync`（`everysec`/`always`/`no`，默认 `everysec`）、`aof_rewrite_min_mb`（int `0-1024`，默认 `16`，`0` 禁用自动重写）、`aof_rewrite_percentage`（int `0-1000`，默认 `100`，`0` 禁用自动重写）、`databases`（int `1-128`，默认 `16`）、`lua_time_limit_ms`（int，默认 `5000`）
 - **控制台工作台（`redis`）**：支持 DB 0..N-1 切换、键列表与详情查看、String 编辑、一键示例数据（`demo`）、手动 AOF 压缩、Quick Start SDK 片段与底部交互式 Redis CLI。
 
 ### 与官方 Redis 7.2 横向对比
@@ -62,7 +62,7 @@
 | **事务** | `MULTI`/`EXEC`/`DISCARD` + `WATCH` 乐观锁 | **✅ 已支持** | ✅ 连接级 `MULTI`/`EXEC`/`DISCARD` + `WATCH`/`UNWATCH` 乐观锁（被监视键变更或 `FLUSHDB`/`FLUSHALL` 时 `EXEC` 返回 Null Array 中止）；`EXEC` 持有全局执行锁，与普通写命令及 Lua 脚本互斥实现真正原子执行 |
 | **Bitmaps 与 Streams** | 位图运算、事件流与消费组 | **✅ 已支持** | ✅ **Bitmaps**：`SETBIT`、`GETBIT`、`BITCOUNT`（含 `BYTE`/`BIT` 模式）、`BITPOS`、`BITOP`（`AND`/`OR`/`XOR`/`NOT`）<br>✅ **Streams**：`XADD`（含 `*`/显式 ID/`MAXLEN`）、`XLEN`、`XRANGE`/`XREVRANGE`、`XREAD`（含 `BLOCK`）、`XDEL`、`XTRIM`、`XGROUP CREATE\|DESTROY\|SETID\|DELCONSUMER`、`XREADGROUP`、`XACK`、`XPENDING`、`XINFO STREAM\|GROUPS`（均支持 AOF 持久化） |
 | **其他扩展数据结构** | HyperLogLog、Geo、模块 | **❌ 不支持** | 未实现 `PFADD`/`PFCOUNT`、`GEOADD`/`GEOSEARCH` 及 RedisJSON/RediSearch |
-| **持久化与内存** | AOF（含重写）、RDB 快照、`maxmemory` 淘汰 | **🟡 部分支持** | ✅ 原生 RESP2 `appendonly.aof` 追加（支持 Lua Effects Replication 与尾部截断容错）+ `BGREWRITEAOF`/`SAVE` 原子重写<br>❌ 不支持 RDB（`dump.rdb`）、`maxmemory` 上限与 LRU/LFU 淘汰 |
+| **持久化与内存** | AOF（含重写）、RDB 快照、`maxmemory` 淘汰 | **🟡 部分支持** | ✅ 原生 RESP2 `appendonly.aof` 追加（支持 Lua Effects Replication 与尾部截断容错）+ 后台非阻塞 Snapshot+Delta 自动重写（按 `aof_rewrite_min_mb` / `aof_rewrite_percentage` 触发，零丢写）+ `BGREWRITEAOF`/`SAVE` 原子重写<br>❌ 不支持 RDB（`dump.rdb`）、`maxmemory` 上限与 LRU/LFU 淘汰 |
 | **未支持报错行为** | 标准 RESP2 错误 | **✅ 对齐** | 未知命令返回 `-ERR unknown command '<cmd>'`；类型不匹配返回 `-WRONGTYPE ...`；未缓存 SHA 返回 `-NOSCRIPT ...` |
 
 ---
@@ -162,7 +162,7 @@
 
 | 能力模块 | 官方 Broker 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **协议版本与传输** | MQTT v3.1 / v3.1.1 / v5.0、TCP、WebSocket、TLS/WSS | **🟡 部分支持** | ✅ 完整 MQTT **v3.1.1**（版本 4）与 **v5.0**（版本 5）全套 14 种核心报文（单包上限 16 MiB），单端口自动识别 TCP 与 RFC 6455 WebSocket `/mqtt`（协商 `mqtt`/`mqttv3.1`）<br>❌ 不支持过时的 MQTT v3.1（版本 3，返回 `CONNACK 0x01`）、不支持 MQTTS（`:8883`）与 WSS |
+| **协议版本与传输** | MQTT v3.1 / v3.1.1 / v5.0、TCP、WebSocket、TLS/WSS | **✅ 已支持** | ✅ 完整 MQTT **v3.1.1**（版本 4）与 **v5.0**（版本 5）全套核心报文（单包上限 16 MiB），单端口自动识别 TCP、`mqtts://`、RFC 6455 WebSocket `/mqtt` 与 `wss://`（协商 `mqtt`/`mqttv3.1`）<br>❌ 不支持过时的 MQTT v3.1（版本 3，返回 `CONNACK 0x01`） |
 | **QoS 与路由匹配** | QoS 0/1/2、`+`/`#` 通配符、`$` 主题隔离、`$share/` 共享订阅 | **✅ 已支持** | ✅ QoS 0 / QoS 1（`PUBACK`）/ QoS 2（四步 `PUBREC`/`PUBREL`/`PUBCOMP` + 去重）；Topic Trie 支持 `+`/`#` 与 `$` 根级隔离；支持 `$share/{group}/{filter}` 在线成员轮询分发 |
 | **Retained 与 LWT 遗嘱** | Retained 消息存储/过期/清除、异常断连 LWT、延迟遗嘱 | **✅ 已支持** | ✅ Retained 增删、新订阅推送、v5 `MessageExpiryInterval` 过期过滤与 `retained.json` 原子持久化；异常断连或 v5 `0x04 DisconnectWithWill` 触发 LWT，完整支持 v5 `WillDelayInterval` 延迟发布（按 `min(WillDelayInterval, SessionExpiryInterval)` 倒计时，期间同 ClientID 重连自动取消遗嘱） |
 | **会话管理、持久化与流控** | CleanSession/CleanStart、离线队列持久化、会话过期回收、KeepAlive、QoS 重传与流控 | **✅ 已支持** | ✅ v3.1.1 `CleanSession=0` 与 v5 `SessionExpiryInterval > 0` 保留订阅与最多 1,000 条离线 QoS 1/2 消息（重连回放），开启 `persist_sessions`（默认 `true`）时经 `sessions.json` 防抖原子持久化，重启自动恢复会话、订阅与离线队列；后台按 `SessionExpiryInterval` 精确到期清理离线会话；支持同 ClientID 接管（v5 发 `ReasonSessionTakenOver`）与 `1.5 * keepAlive` 超时断连；支持同连接内 QoS 1（`DUP=true`）/ QoS 2（`PUBREL`）定时重传与 v5 `ReceiveMaximum` 在途窗口流控及 FIFO 续发 |
@@ -175,7 +175,7 @@
 ## 7. SMTP Mail Catcher（`smtp`）— 对标 Mailpit / MailHog（RFC 5321/5322）
 
 - **默认地址**：`127.0.0.1:1025`（纯 TCP SMTP/ESMTP）
-- **配置参数（`Options`）**：`max_messages`（int `10-50000`，默认 `500`）、`max_size_mb`（int `1-100`，默认 `10`）、`persist`（bool，默认 `true`）
+- **配置参数（`Options`）**：`max_messages`（int `10-50000`，默认 `500`）、`max_size_mb`（int `1-100`，默认 `10`）、`persist`（bool，默认 `true`）、`starttls`（bool，默认 `false`，是否在 `EHLO` 宣告 `250-STARTTLS`）
 - **控制台工作台（`mail`）**：Inbox（SplitBrowser 列表 + 沙箱 `<iframe sandbox="">` HTML 预览 / 纯文本 / Headers / Raw `.eml` / 附件下载 / 一键复制 OTP 验证码）、Send Test Email 抽屉与 Quick Start（`seed_demo` 及 Go/Python/Node/`swaks` 示例）。
 
 ### 与官方 SMTP / 邮件捕获工具横向对比
@@ -183,7 +183,7 @@
 | 能力模块 | 官方 SMTP / Mailpit 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
 | **ESMTP 命令与状态机** | `HELO`/`EHLO`、`MAIL FROM`、`RCPT TO`、`DATA`、`RSET`、`NOOP`、`VRFY`、`HELP`、`QUIT` | **✅ 已支持** | ✅ 完整支持以上全部命令；`EHLO` 声明 `SIZE`、`8BITMIME`、`PIPELINING`、`AUTH PLAIN LOGIN CRAM-MD5 XOAUTH2 ANONYMOUS`；支持 `MAIL FROM` 的 `SIZE=`/`BODY=` 与空发件人 `<>`、多 `RCPT TO`、RFC 5321 点号反转义（dot-unstuffing）、有界行内存防护与严格 EOF 校验（未以 `\r\n.\r\n` 结束时不落盘截断邮件） |
-| **认证与大小限制** | `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`/`XOAUTH2`、`SIZE` 限制 | **🟡 宽松直通** | ✅ 零鉴权模式：匿名直接发信，且宽松接受任意凭据的 `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`/`XOAUTH2`/`ANONYMOUS`（一律返回 `235`）；严格执行 `max_size_mb`（超限返回 `552`）<br>❌ 不做真实密码校验、不支持 `STARTTLS`/SMTPS（`:465`） |
+| **认证与大小限制** | `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`/`XOAUTH2`、`STARTTLS`/SMTPS、`SIZE` 限制 | **🟡 宽松直通** | ✅ 零鉴权模式：匿名直接发信，宽松接受任意凭据的 `AUTH PLAIN`/`LOGIN`/`CRAM-MD5`/`XOAUTH2`/`ANONYMOUS`（一律返回 `235`）；同端口自动识别隐式 SMTPS 且始终受理 `STARTTLS` 升级（配置 `starttls=true` 时在 `EHLO` 宣告 `250-STARTTLS`）；严格执行 `max_size_mb`（超限返回 `552`）<br>❌ 不做真实密码校验 |
 | **MIME 解析与 OTP 提取** | 多层 Multipart、编码解码、附件下载、验证码识别 | **✅ 已支持** | ✅ 纯标准库解析 RFC 2047 UTF-8/Latin-1 邮件头、递归 Multipart（提取 `text/plain`、`text/html` 与附件）、`base64`/`quoted-printable` 解码、安全附件下载（防路径穿越）及中英文 4-8 位 OTP 验证码自动提取 |
 | **存储、外发与收件协议** | 邮件持久化、SMTP 外发中继、IMAP/POP3 | **🟡 部分支持** | ✅ 开启 `persist` 时原子落盘 `<DataDir>/messages/<id>.eml` + `index.jsonl` 索引，支持启动恢复、按 `max_messages` 自动淘汰与索引压缩<br>❌ 仅本地捕获不执行真实 MX/SMTP 外发中继，不支持 DKIM/SPF/DMARC 校验与 IMAP/POP3 |
 | **未支持报错行为** | RFC 5321 标准响应码 | **✅ 对齐** | 未知命令返回 `500`、参数错误 `501`、命令顺序错 `503`、超大小上限 `552` |
@@ -219,7 +219,7 @@
 
 | 能力模块 | 官方 NATS Server 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 宽松直通** | ✅ 完整 `INFO`/`CONNECT` 握手、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项；零鉴权模式（`auth_required: false`），客户端传入任意 `auth_token`/`user`/`pass`/`jwt`/`sig`/`nkey` 均直接忽略并放行<br>❌ 不做真实校验、Account 多租户、WebSocket 与 TLS |
+| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 宽松直通** | ✅ 完整 `INFO`/`CONNECT` 握手（宣告 `tls_available: true` 并支持客户端原地升级 TLS）、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项；零鉴权模式（`auth_required: false`），客户端传入任意 `auth_token`/`user`/`pass`/`jwt`/`sig`/`nkey` 均直接忽略并放行<br>❌ 不做真实校验、Account 多租户与 WebSocket |
 | **Subject 路由与 Queue Group** | 零分配 `*`/`>` 通配符、Queue Group 负载均衡、`UNSUB <sid> <max_msgs>` | **✅ 已支持** | ✅ Subject Trie 支持 `*`（单段）与 `>`（尾段）通配符、Queue Group 轮询分发（含并发 `max_msgs` 耗尽自动回退其他在线成员不丢消息）、`echo:false` 自发屏蔽与 `UNSUB <sid> [max_msgs]` 自动退订 |
 | **Headers 与 Request-Reply** | `PUB`/`HPUB`、`MSG`/`HMSG`、`NATS/1.0` Headers、`503 No Responders` | **✅ 已支持** | ✅ 完整 `PUB`/`HPUB` 与 `MSG`/`HMSG` 编解码、严格校验 `NATS/1.0` 头块与 `max_payload_kb` 上限、向未声明 `headers:true` 的订阅者自动降级为 `MSG`、支持 Reply-To 请求-响应及无订阅者时即时返回 `503 No Responders` `HMSG` |
 | **JetStream 与拓扑扩展** | JetStream（Streams/Consumers/KV/Object Store）、Leaf Nodes、Gateways、集群 | **❌ 不支持** | 聚焦 Core NATS 内存发布订阅与请求响应；不实现 JetStream 持久化流与 KV/Object Store（轻量消息历史经 `history.jsonl` 持久化供控制台回溯） |

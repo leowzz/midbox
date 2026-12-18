@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"time"
 )
 
@@ -69,11 +70,12 @@ type ServiceSnapshot struct {
 
 // StartOptions contains the resolved launch settings passed to a middleware instance.
 type StartOptions struct {
-	Project string
-	Host    string
-	Port    int
-	DataDir string
-	Options map[string]any
+	Project   string
+	Host      string
+	Port      int
+	DataDir   string
+	Options   map[string]any
+	TLSConfig *tls.Config
 }
 
 // Service is the minimal lifecycle contract every optional middleware implements.

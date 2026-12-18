@@ -119,11 +119,12 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
-	ln, err := net.Listen("tcp", addr)
+	rawLn, err := net.Listen("tcp", addr)
 	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
+	ln := core.WrapAutoTLSListener(rawLn, core.ResolveServerTLSConfig(opts.TLSConfig, "http/1.1"))
 	resolvedOpts := opts
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		resolvedOpts.Port = tcpAddr.Port

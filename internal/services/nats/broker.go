@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
@@ -36,6 +39,7 @@ type brokerConfig struct {
 	PersistHistory    bool
 	DataDir           string
 	KeepAliveInterval time.Duration
+	TLSConfig         *tls.Config
 }
 
 // ClientView is the JSON representation of an active NATS client for Inspector.
@@ -399,6 +403,7 @@ func (b *Broker) handleConn(conn net.Conn) {
 	c := &clientConn{
 		id:          id,
 		broker:      b,
+		rawConn:     conn,
 		conn:        conn,
 		remoteAddr:  remoteAddr,
 		clientIP:    clientIP,
@@ -417,9 +422,12 @@ func (b *Broker) handleConn(conn net.Conn) {
 	b.clientsMu.Unlock()
 	b.connectedClients.Add(1)
 
+	writerStarted := false
 	defer func() {
 		c.closeNow()
-		<-c.writeDone
+		if writerStarted {
+			<-c.writeDone
+		}
 		c.cleanupSubscriptions()
 		b.clientsMu.Lock()
 		delete(b.clients, id)
@@ -427,9 +435,7 @@ func (b *Broker) handleConn(conn net.Conn) {
 		b.connectedClients.Add(-1)
 	}()
 
-	go c.writeLoop()
-
-	// Immediately send server INFO greeting.
+	// Immediately send server INFO greeting before optional client TLS upgrade.
 	infoLine, err := FormatInfoLine(ServerInfo{
 		ServerID:     b.serverID,
 		ServerName:   serverName,
@@ -438,6 +444,7 @@ func (b *Broker) handleConn(conn net.Conn) {
 		Headers:      true,
 		MaxPayload:   b.cfg.MaxPayloadBytes,
 		AuthRequired: b.authRequired(),
+		TLSAvailable: b.cfg.TLSConfig != nil,
 		ClientID:     id,
 		ClientIP:     clientIP,
 		Host:         b.cfg.Host,
@@ -446,20 +453,50 @@ func (b *Broker) handleConn(conn net.Conn) {
 	if err != nil {
 		return
 	}
-	if !c.send(infoLine) {
+	if _, err := conn.Write(infoLine); err != nil {
 		return
 	}
+	c.outBytes.Add(int64(len(infoLine)))
+	b.outBytes.Add(int64(len(infoLine)))
+
+	br := bufio.NewReaderSize(conn, 32*1024)
+	if b.cfg.TLSConfig != nil {
+		peek, err := br.Peek(1)
+		if err != nil {
+			return
+		}
+		if peek[0] == 0x16 {
+			hdr, err := br.Peek(6)
+			if err == nil && core.IsTLSClientHello(hdr) {
+				buffered := make([]byte, br.Buffered())
+				_, _ = io.ReadFull(br, buffered)
+				tlsConn := tls.Server(core.NewPrefixConn(conn, buffered), b.cfg.TLSConfig)
+				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+				if err := tlsConn.Handshake(); err != nil {
+					b.errorCount.Add(1)
+					return
+				}
+				_ = conn.SetDeadline(time.Time{})
+				c.conn = tlsConn
+				br = bufio.NewReaderSize(tlsConn, 32*1024)
+			}
+		}
+	}
+
+	writerStarted = true
+	go c.writeLoop()
 
 	pingDone := make(chan struct{})
 	go c.pingLoop(pingDone)
 	defer close(pingDone)
 
-	c.readLoop()
+	c.readLoop(br)
 }
 
 type clientConn struct {
 	id          uint64
 	broker      *Broker
+	rawConn     net.Conn
 	conn        net.Conn
 	remoteAddr  string
 	clientIP    string
@@ -574,7 +611,7 @@ func (c *clientConn) sendAndClose(frame []byte) {
 func (c *clientConn) closeNow() {
 	c.closeOnce.Do(func() {
 		close(c.closeCh)
-		_ = c.conn.Close()
+		_ = c.rawConn.Close()
 	})
 }
 
@@ -649,8 +686,7 @@ func (c *clientConn) pingLoop(done <-chan struct{}) {
 	}
 }
 
-func (c *clientConn) readLoop() {
-	br := bufio.NewReaderSize(c.conn, 32*1024)
+func (c *clientConn) readLoop(br *bufio.Reader) {
 	for {
 		line, err := readControlLine(br, maxControlLineBytes)
 		if err != nil {

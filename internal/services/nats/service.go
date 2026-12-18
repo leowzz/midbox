@@ -126,6 +126,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		MaxMessageRing:  s.maxMessageRing,
 		PersistHistory:  s.persistHistory,
 		DataDir:         opts.DataDir,
+		TLSConfig:       core.ResolveServerTLSConfig(opts.TLSConfig),
 	})
 	if err != nil {
 		_ = ln.Close()
