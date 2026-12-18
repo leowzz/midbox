@@ -86,22 +86,22 @@ func (s *Service) Meta() core.ServiceMeta {
 				Key:         "max_spans",
 				Label:       "Max Spans",
 				Type:        "int",
-				Default:     5000,
-				Description: "Maximum spans retained in memory and compacted WAL (100-100000).",
+				Default:     50000,
+				Description: "Maximum spans retained in memory and compacted WAL (100-500000).",
 			},
 			{
 				Key:         "max_metrics",
 				Label:       "Max Metric Points",
 				Type:        "int",
-				Default:     5000,
-				Description: "Maximum metric data points retained in memory and compacted WAL (100-100000).",
+				Default:     50000,
+				Description: "Maximum metric data points retained in memory and compacted WAL (100-500000).",
 			},
 			{
 				Key:         "max_logs",
 				Label:       "Max Logs",
 				Type:        "int",
-				Default:     5000,
-				Description: "Maximum log records retained in memory and compacted WAL (100-100000).",
+				Default:     50000,
+				Description: "Maximum log records retained in memory and compacted WAL (100-500000).",
 			},
 			{
 				Key:         "retention_hours",
@@ -131,9 +131,9 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.opts = opts
 	s.selfMonitor = optBool(opts.Options, "self_monitor", true)
 	s.scrapeIntervalSec = clampInt(optInt(opts.Options, "scrape_interval_sec", 5), 1, 300)
-	s.maxSpans = clampInt(optInt(opts.Options, "max_spans", 5000), 100, 100000)
-	s.maxMetrics = clampInt(optInt(opts.Options, "max_metrics", 5000), 100, 100000)
-	s.maxLogs = clampInt(optInt(opts.Options, "max_logs", 5000), 100, 100000)
+	s.maxSpans = clampInt(optInt(opts.Options, "max_spans", 50000), 100, 500000)
+	s.maxMetrics = clampInt(optInt(opts.Options, "max_metrics", 50000), 100, 500000)
+	s.maxLogs = clampInt(optInt(opts.Options, "max_logs", 50000), 100, 500000)
 	s.retentionHours = clampInt(optInt(opts.Options, "retention_hours", DefaultRetentionHours), 0, 8760)
 	s.persist = optBool(opts.Options, "persist", true)
 

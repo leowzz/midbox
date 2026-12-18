@@ -230,7 +230,7 @@
 ## 10. OTLP Telemetry（`otlp`）— 对标 OpenTelemetry Collector（OTLP/HTTP v1）
 
 - **默认地址**：`127.0.0.1:4318`（OTLP/HTTP JSON & Protobuf，内置 `/v1/traces`、`/v1/metrics`、`/v1/logs`、`/health`）
-- **配置参数（`Options`）**：`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-100000`，默认 `5000`）、`max_metrics`（int `100-100000`，默认 `5000`）、`max_logs`（int `100-100000`，默认 `5000`）、`retention_hours`（int `0-8760`，默认 `168` 即 7 天，`0` 禁用按时间过期）、`persist`（bool，默认 `true`）
+- **配置参数（`Options`）**：`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-500000`，默认 `50000`）、`max_metrics`（int `100-500000`，默认 `50000`）、`max_logs`（int `100-500000`，默认 `50000`）、`retention_hours`（int `0-8760`，默认 `168` 即 7 天，`0` 禁用按时间过期）、`persist`（bool，默认 `true`）
 - **控制台工作台（`observability`）**：Traces（过滤列表 + 父子 Trace Waterfall 瀑布图 + Span Attributes/Events 抽屉）、Metrics（高亮 `midbox.*` 序列 + 响应式 SVG Sparkline + 采样点表）、Logs（严重级/服务/Trace 过滤 + 点击 `trace_id` 跳转 Waterfall）与 Quick Start（自监控说明、`seed_demo` 及 `curl`/Go/Python/Node OTel SDK 示例）。
 
 ### 与官方 OpenTelemetry Collector 横向对比
