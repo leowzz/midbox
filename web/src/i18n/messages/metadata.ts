@@ -51,6 +51,14 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "AOF 刷盘策略",
       description: "在数据持久性与写入吞吐量之间进行权衡。",
     },
+    "redis.aof_rewrite_min_mb": {
+      label: "AOF 自动重写最小体积（MiB）",
+      description: "触发后台自动重写的最小 AOF 文件体积（0 - 1024 MiB，0 表示禁用自动重写）。",
+    },
+    "redis.aof_rewrite_percentage": {
+      label: "AOF 自动重写增长比例（%）",
+      description: "AOF 体积相对基准大小增长达到该百分比时触发后台自动重写（0 - 1000，0 表示禁用自动重写）。",
+    },
     "redis.databases": {
       label: "逻辑数据库数量",
       description: "逻辑 Redis 数据库数量（SELECT 0..N-1）。",
@@ -275,6 +283,14 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     },
   },
   en: {
+    "redis.aof_rewrite_min_mb": {
+      label: "AOF Rewrite Min Size (MiB)",
+      description: "Minimum AOF size in MiB before triggering automatic background rewrite (0 disables auto-rewrite).",
+    },
+    "redis.aof_rewrite_percentage": {
+      label: "AOF Rewrite Growth (%)",
+      description: "Trigger automatic AOF rewrite when AOF grows by this percentage over the base size (0 disables auto-rewrite).",
+    },
     "otlp.max_records": {
       label: "Max Records per Signal",
       description: "Shared retention cap for spans, metric points, and logs (100 - 500000; default 10000).",
