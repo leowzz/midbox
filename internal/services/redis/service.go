@@ -17,16 +17,17 @@ import (
 
 // Service implements a high-throughput embedded Redis server (RESP2 + in-memory + AOF).
 type Service struct {
-	mu       sync.Mutex
-	listener net.Listener
-	store    *Store
-	aof      *aofWriter
-	opts     core.StartOptions
-	logger   *core.ServiceLogger
-	numDBs   int
-	aofPath  string
-	fsync    string
-	running  atomic.Bool
+	mu           sync.Mutex
+	listener     net.Listener
+	store        *Store
+	aof          *aofWriter
+	opts         core.StartOptions
+	logger       *core.ServiceLogger
+	numDBs       int
+	aofPath      string
+	fsync        string
+	luaTimeLimit time.Duration
+	running      atomic.Bool
 
 	aofRewriteMinBytes atomic.Int64
 	aofRewritePct      atomic.Int64
@@ -147,6 +148,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if luaLimitMs < 50 {
 		luaLimitMs = 5000
 	}
+	s.luaTimeLimit = time.Duration(luaLimitMs) * time.Millisecond
 
 	var aof *aofWriter
 	if enableAOF {
@@ -158,7 +160,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		}
 	}
 
-	store := newStoreWithLuaLimit(s.numDBs, aof, time.Duration(luaLimitMs)*time.Millisecond)
+	store := newStoreWithLuaLimit(s.numDBs, aof, s.luaTimeLimit)
 	store.logger = opts.Logger
 	if aof != nil {
 		replayStart := time.Now()
@@ -201,6 +203,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.aof = aof
 	s.store = store
 	s.listener = ln
+	store.configFn = s.runtimeConfig
 	s.startedAt = time.Now()
 	s.stopCh = make(chan struct{})
 	s.svcCtx, s.svcCancel = context.WithCancel(context.Background())
@@ -255,6 +258,39 @@ func (s *Service) Stop(ctx context.Context) error {
 		return aof.Close()
 	}
 	return nil
+}
+
+func (s *Service) runtimeConfig() map[string]string {
+	appendOnly := "no"
+	if s.aof != nil {
+		appendOnly = "yes"
+	}
+	fsync := s.fsync
+	if fsync == "" {
+		fsync = "everysec"
+	}
+	port := s.opts.Port
+	if port == 0 && s.listener != nil {
+		if ta, ok := s.listener.Addr().(*net.TCPAddr); ok {
+			port = ta.Port
+		}
+	}
+	return map[string]string{
+		"appendonly":                  appendOnly,
+		"appendfsync":                 fsync,
+		"save":                        "",
+		"databases":                   strconv.Itoa(s.numDBs),
+		"auto-aof-rewrite-min-size":   strconv.FormatInt(s.aofRewriteMinBytes.Load(), 10),
+		"auto-aof-rewrite-percentage": strconv.FormatInt(s.aofRewritePct.Load(), 10),
+		"lua-time-limit":              strconv.FormatInt(s.luaTimeLimit.Milliseconds(), 10),
+		"maxmemory":                   "0",
+		"maxmemory-policy":            "noeviction",
+		"bind":                        s.opts.Host,
+		"port":                        strconv.Itoa(port),
+		"dir":                         s.opts.DataDir,
+		"appendfilename":              "appendonly.aof",
+		"requirepass":                 "",
+	}
 }
 
 func (s *Service) Metrics() core.ServiceMetrics {

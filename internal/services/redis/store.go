@@ -88,6 +88,7 @@ type Store struct {
 	aof      *aofWriter
 	lua      *luaEngine
 	logger   *core.ServiceLogger
+	configFn func() map[string]string
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 

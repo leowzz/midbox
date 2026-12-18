@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -408,10 +409,7 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 	case "COMMAND":
 		return ArrayReply([]Reply{})
 	case "CONFIG":
-		if len(args) >= 3 && strings.EqualFold(args[1], "GET") {
-			return ArrayReply([]Reply{})
-		}
-		return replyOK
+		return s.cmdConfig(args[1:])
 	case "BGREWRITEAOF":
 		if s.aof == nil {
 			return SimpleString("OK (AOF disabled)")
@@ -461,6 +459,87 @@ func buildScanReply(items []string, cursor, count int) Reply {
 		BulkString(strconv.Itoa(nextCursor)),
 		ArrayReply(batch),
 	})
+}
+
+func (s *Store) defaultConfig() map[string]string {
+	appendOnly := "no"
+	appendFsync := "everysec"
+	if s.aof != nil {
+		appendOnly = "yes"
+		if s.aof.fsync != "" {
+			appendFsync = s.aof.fsync
+		}
+	}
+	luaLimitMs := defaultLuaTimeLimit.Milliseconds()
+	if s.lua != nil && s.lua.timeLimit > 0 {
+		luaLimitMs = s.lua.timeLimit.Milliseconds()
+	}
+	return map[string]string{
+		"appendonly":                  appendOnly,
+		"appendfsync":                 appendFsync,
+		"save":                        "",
+		"databases":                   strconv.Itoa(len(s.dbs)),
+		"auto-aof-rewrite-min-size":   strconv.FormatInt(16*1024*1024, 10),
+		"auto-aof-rewrite-percentage": "100",
+		"lua-time-limit":              strconv.FormatInt(luaLimitMs, 10),
+		"maxmemory":                   "0",
+		"maxmemory-policy":            "noeviction",
+		"bind":                        "127.0.0.1",
+		"port":                        "6379",
+		"dir":                         "",
+		"appendfilename":              "appendonly.aof",
+		"requirepass":                 "",
+	}
+}
+
+func (s *Store) cmdConfig(args []string) Reply {
+	if len(args) == 0 {
+		return wrongArgs("config")
+	}
+	switch strings.ToUpper(args[0]) {
+	case "GET":
+		if len(args) < 2 {
+			return wrongArgs("config")
+		}
+		var cfg map[string]string
+		if s.configFn != nil {
+			cfg = s.configFn()
+		} else {
+			cfg = s.defaultConfig()
+		}
+		patterns := make([]string, len(args)-1)
+		for i, p := range args[1:] {
+			patterns[i] = strings.ToLower(p)
+		}
+		matched := make([]string, 0, len(cfg))
+		for k := range cfg {
+			lk := strings.ToLower(k)
+			for _, pat := range patterns {
+				if globMatch(pat, lk) {
+					matched = append(matched, k)
+					break
+				}
+			}
+		}
+		sort.Strings(matched)
+		out := make([]Reply, 0, len(matched)*2)
+		for _, k := range matched {
+			out = append(out, BulkString(k), BulkString(cfg[k]))
+		}
+		return ArrayReply(out)
+	case "SET":
+		if len(args) < 3 || (len(args)-1)%2 != 0 {
+			return wrongArgs("config")
+		}
+		return replyOK
+	case "RESETSTAT", "REWRITE":
+		if len(args) != 1 {
+			return wrongArgs("config")
+		}
+		return replyOK
+	default:
+		return ErrorReply(fmt.Sprintf("ERR unknown subcommand '%s'", args[0]))
+	}
 }
 
 func (s *Store) cmdPubSub(args []string) Reply {

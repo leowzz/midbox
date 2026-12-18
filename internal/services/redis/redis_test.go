@@ -819,3 +819,155 @@ func TestAOFRewriteUnavailableAndInProgressErrors(t *testing.T) {
 		t.Fatalf("BGREWRITEAOF with nil file = %+v, want unavailable error", rep)
 	}
 }
+
+func TestRedisConfigGetRealValues(t *testing.T) {
+	dir := t.TempDir()
+	port := freePort(t)
+	svc := New().(*Service)
+
+	err := svc.Start(context.Background(), core.StartOptions{
+		Project: "cfg-test",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: dir,
+		Options: map[string]any{
+			"aof":                    true,
+			"fsync":                  "always",
+			"databases":              8,
+			"aof_rewrite_min_mb":     32,
+			"aof_rewrite_percentage": 200,
+			"lua_time_limit_ms":      2500,
+		},
+	})
+	if err != nil {
+		t.Fatalf("start redis: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	replyStrings := func(rep Reply) []string {
+		t.Helper()
+		if rep.Type != ReplyArray {
+			t.Fatalf("expected ReplyArray, got %+v", rep)
+		}
+		out := make([]string, len(rep.Array))
+		for i, el := range rep.Array {
+			if el.Type != ReplyBulkString {
+				t.Fatalf("elem %d: expected ReplyBulkString, got %+v", i, el)
+			}
+			out[i] = el.Str
+		}
+		return out
+	}
+
+	// Single key lookups.
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "save"}, false)); !reflect.DeepEqual(got, []string{"save", ""}) {
+		t.Fatalf("CONFIG GET save = %v, want [save \"\"]", got)
+	}
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "appendonly"}, false)); !reflect.DeepEqual(got, []string{"appendonly", "yes"}) {
+		t.Fatalf("CONFIG GET appendonly = %v, want [appendonly yes]", got)
+	}
+
+	// Multi-key lookup (exact redis-benchmark probe) + case-insensitive & deduplicated.
+	wantBench := []string{"appendonly", "yes", "save", ""}
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "save", "appendonly"}, false)); !reflect.DeepEqual(got, wantBench) {
+		t.Fatalf("CONFIG GET save appendonly = %v, want %v", got, wantBench)
+	}
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "SAVE", "AppendOnly", "save"}, false)); !reflect.DeepEqual(got, wantBench) {
+		t.Fatalf("CONFIG GET case-insensitive dedup = %v, want %v", got, wantBench)
+	}
+
+	// Prefix glob lookup.
+	wantAppend := []string{
+		"appendfilename", "appendonly.aof",
+		"appendfsync", "always",
+		"appendonly", "yes",
+	}
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "append*"}, false)); !reflect.DeepEqual(got, wantAppend) {
+		t.Fatalf("CONFIG GET append* = %v, want %v", got, wantAppend)
+	}
+
+	// Full wildcard lookup verifying all live runtime config keys in sorted order.
+	wantAll := []string{
+		"appendfilename", "appendonly.aof",
+		"appendfsync", "always",
+		"appendonly", "yes",
+		"auto-aof-rewrite-min-size", strconv.FormatInt(32*1024*1024, 10),
+		"auto-aof-rewrite-percentage", "200",
+		"bind", "127.0.0.1",
+		"databases", "8",
+		"dir", dir,
+		"lua-time-limit", "2500",
+		"maxmemory", "0",
+		"maxmemory-policy", "noeviction",
+		"port", strconv.Itoa(port),
+		"requirepass", "",
+		"save", "",
+	}
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "*"}, false)); !reflect.DeepEqual(got, wantAll) {
+		t.Fatalf("CONFIG GET * =\n%v\nwant:\n%v", got, wantAll)
+	}
+
+	// Unknown key returns empty array.
+	if got := replyStrings(svc.store.Execute(0, []string{"CONFIG", "GET", "does-not-exist"}, false)); len(got) != 0 {
+		t.Fatalf("CONFIG GET unknown = %v, want []", got)
+	}
+
+	// Wire protocol round-trip for redis-benchmark probe.
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("dial redis: %v", err)
+	}
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	if _, err := conn.Write(EncodeCommand([]string{"CONFIG", "GET", "save", "appendonly"})); err != nil {
+		t.Fatalf("write CONFIG GET: %v", err)
+	}
+	gotWire, err := ReadCommand(r)
+	if err != nil {
+		t.Fatalf("read CONFIG GET wire reply: %v", err)
+	}
+	if !reflect.DeepEqual(gotWire, wantBench) {
+		t.Fatalf("wire CONFIG GET save appendonly = %v, want %v", gotWire, wantBench)
+	}
+
+	// CONFIG SET / RESETSTAT / REWRITE and wrong arg counts.
+	for _, okCmd := range [][]string{
+		{"CONFIG", "SET", "maxmemory", "0"},
+		{"CONFIG", "SET", "save", "", "appendfsync", "everysec"},
+		{"CONFIG", "RESETSTAT"},
+		{"CONFIG", "REWRITE"},
+	} {
+		if rep := svc.store.Execute(0, okCmd, false); rep.Type != ReplySimpleString || rep.Str != "OK" {
+			t.Fatalf("%v = %+v, want +OK", okCmd, rep)
+		}
+	}
+	for _, badCmd := range [][]string{
+		{"CONFIG"},
+		{"CONFIG", "GET"},
+		{"CONFIG", "SET"},
+		{"CONFIG", "SET", "save"},
+		{"CONFIG", "SET", "save", "", "appendonly"},
+		{"CONFIG", "RESETSTAT", "extra"},
+		{"CONFIG", "REWRITE", "extra"},
+	} {
+		if rep := svc.store.Execute(0, badCmd, false); rep.Type != ReplyError || !strings.Contains(rep.Str, "wrong number of arguments for 'config'") {
+			t.Fatalf("%v = %+v, want wrongArgs(config)", badCmd, rep)
+		}
+	}
+
+	// Verify AOF disabled reports appendonly=no.
+	svcNoAOF := New().(*Service)
+	if err := svcNoAOF.Start(context.Background(), core.StartOptions{
+		Project: "cfg-noaof",
+		Host:    "127.0.0.1",
+		Port:    freePort(t),
+		DataDir: t.TempDir(),
+		Options: map[string]any{"aof": false},
+	}); err != nil {
+		t.Fatalf("start redis without aof: %v", err)
+	}
+	defer func() { _ = svcNoAOF.Stop(context.Background()) }()
+	if got := replyStrings(svcNoAOF.store.Execute(0, []string{"CONFIG", "GET", "appendonly"}, false)); !reflect.DeepEqual(got, []string{"appendonly", "no"}) {
+		t.Fatalf("CONFIG GET appendonly (aof=false) = %v, want [appendonly no]", got)
+	}
+}
