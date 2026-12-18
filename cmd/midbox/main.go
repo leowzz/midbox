@@ -126,10 +126,10 @@ Usage:
 Daemon & Server:
   serve       Run control plane in the foreground
   up          Start detached background daemon and wait until healthy
-  down        Gracefully stop background daemon via PID file
+  down        Gracefully stop background daemon (local, -i <instance>, or --all)
 
 Discovery & Environment:
-  status, ps  Show control plane overview and middleware status table
+  status, ps  Show control plane overview and middleware status (use -a to list all instances)
   health      Check or wait for control plane and middleware readiness
   env         Emit connection strings (dotenv | export | json)
   list        List compiled-in middleware catalog (offline)
@@ -154,11 +154,13 @@ Other:
   help        Show this help (-h, --help)
 
 Global Client Flags (control-plane commands):
-  --addr <host:port|url>  Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)
-  --ns, --project <name>  Target namespace (env: MIDBOX_NS, default: active namespace)
-  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
-  --timeout <duration>    HTTP request timeout (default 15s)
-  --json                  Machine-readable JSON output (errors go to stderr as {"error":"..."})
+  --addr <host:port|url>    Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)
+  --instance, -i <selector> Target another running MidBox by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>               Target another running MidBox by PID
+  --ns, --project <name>    Target namespace (env: MIDBOX_NS, default: active namespace)
+  --config <path>           Path to midbox.json (env: MIDBOX_CONFIG)
+  --timeout <duration>      HTTP request timeout (default 15s)
+  --json                    Machine-readable JSON output (errors go to stderr as {"error":"..."})
 
 Run 'midbox <command> --help' for command-specific flags and examples.
 `, version)
@@ -213,20 +215,42 @@ func cmdServe(args []string, streams ioStreams) error {
 		addr = *consoleAddr
 	}
 
+	wd := currentWorkDir()
+	_, displayAddr := normalizeBaseURL(addr)
+	startedAt := time.Now().UTC()
+
 	pidFile := strings.TrimSpace(*pidFileFlag)
 	if pidFile == "" {
 		pidFile = filepath.Join(cfg.DataDir, "midbox.pid")
 	} else if absPID, err := filepath.Abs(pidFile); err == nil {
 		pidFile = absPID
 	}
-	cleanupPID := registerServePIDFile(pidFile, pidMetadata{
-		Addr:       addr,
+	cleanupPID, ownsPIDFile, effectiveLogFile := registerServePIDFile(pidFile, pidMetadata{
+		Addr:       displayAddr,
+		WorkDir:    wd,
 		ConfigPath: cfgMgr.Path(),
 		DataDir:    cfg.DataDir,
 		LogFile:    strings.TrimSpace(os.Getenv("MIDBOX_LOG_FILE")),
-		StartedAt:  time.Now().UTC(),
+		StartedAt:  startedAt,
 	})
 	defer cleanupPID()
+
+	recordedPIDFile := ""
+	if ownsPIDFile {
+		recordedPIDFile = pidFile
+	}
+	cleanupInstance := registerGlobalInstance(instanceRecord{
+		PID:        os.Getpid(),
+		Addr:       displayAddr,
+		WorkDir:    wd,
+		ConfigPath: cfgMgr.Path(),
+		DataDir:    cfg.DataDir,
+		LogFile:    effectiveLogFile,
+		PIDFile:    recordedPIDFile,
+		Exe:        currentExecutablePath(),
+		StartedAt:  startedAt,
+	}, logger)
+	defer cleanupInstance()
 
 	registry := buildRegistry()
 	supervisor := core.NewSupervisor(cfgMgr, registry, logger, version)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"net"
@@ -469,6 +470,7 @@ func TestEndToEndCLIDaemonWorkflow(t *testing.T) {
 		cmd.Env = append(os.Environ(),
 			"MIDBOX_ADDR="+consoleAddr,
 			"MIDBOX_CONFIG="+cfgPath,
+			"MIDBOX_REGISTRY_DIR="+filepath.Join(tmp, "registry"),
 		)
 		if stdin != "" {
 			cmd.Stdin = strings.NewReader(stdin)
@@ -734,6 +736,537 @@ func TestEndToEndCLIDaemonWorkflow(t *testing.T) {
 	downAgain := mustRun("down", "--pid-file", pidFile, "--json")
 	if !strings.Contains(downAgain, `"status": "not_running"`) {
 		t.Fatalf("expected idempotent not_running on second down: %s", downAgain)
+	}
+}
+
+func TestInstanceRegistryReadWriteAndPrune(t *testing.T) {
+	regDir := t.TempDir()
+	t.Setenv("MIDBOX_REGISTRY_DIR", regDir)
+	t.Setenv("MIDBOX_DISCOVERY_SCOPE", "registry")
+
+	// 1. Write a dead PID record.
+	deadPath := filepath.Join(regDir, "99999999.json")
+	if err := writeInstanceRecordAtomic(deadPath, instanceRecord{
+		PID:       99999999,
+		Addr:      "127.0.0.1:19999",
+		WorkDir:   t.TempDir(),
+		Exe:       "/nonexistent/midbox",
+		StartedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("write dead record: %v", err)
+	}
+
+	// 2. Write a recycled non-MidBox PID record (POSIX sleep).
+	var sleepCmd *exec.Cmd
+	var recycledPath string
+	if runtime.GOOS != "windows" {
+		sleepCmd = exec.Command("sleep", "30")
+		if err := sleepCmd.Start(); err != nil {
+			t.Fatalf("start sleep: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = sleepCmd.Process.Kill()
+			_ = sleepCmd.Wait()
+		})
+		recycledPath = instanceRecordPath(sleepCmd.Process.Pid)
+		if err := writeInstanceRecordAtomic(recycledPath, instanceRecord{
+			PID:       sleepCmd.Process.Pid,
+			Addr:      "127.0.0.1:19998",
+			WorkDir:   t.TempDir(),
+			Exe:       "/nonexistent/midbox",
+			StartedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("write recycled record: %v", err)
+		}
+	}
+
+	// 3. Discovery auto-prunes both stale entries and leaves unrelated sleep alive.
+	instances := discoverGlobalInstances(context.Background())
+	if len(instances) != 0 {
+		t.Fatalf("expected 0 live instances, got %+v", instances)
+	}
+	if _, err := os.Stat(deadPath); !os.IsNotExist(err) {
+		t.Fatalf("expected dead registry record to be pruned")
+	}
+	if sleepCmd != nil {
+		if _, err := os.Stat(recycledPath); !os.IsNotExist(err) {
+			t.Fatalf("expected recycled PID registry record to be pruned")
+		}
+		if !processAlive(sleepCmd.Process.Pid) {
+			t.Fatalf("discovery must never kill unrelated process")
+		}
+	}
+
+	// 4. `ps -a` and `ps -a --json` exit 0 cleanly when 0 instances are running.
+	var out, errBuf bytes.Buffer
+	code := runCLI([]string{"ps", "-a"}, ioStreams{in: strings.NewReader(""), out: &out, err: &errBuf})
+	if code != exitOK || !strings.Contains(out.String(), "No running MidBox instances found.") {
+		t.Fatalf("ps -a empty failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runCLI([]string{"ps", "-a", "--json"}, ioStreams{in: strings.NewReader(""), out: &out, err: &errBuf})
+	if code != exitOK {
+		t.Fatalf("ps -a --json empty failed: code=%d err=%q", code, errBuf.String())
+	}
+	var payload struct {
+		Count     int                  `json:"count"`
+		Instances []discoveredInstance `json:"instances"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Count != 0 || payload.Instances == nil || len(payload.Instances) != 0 {
+		t.Fatalf("unexpected empty ps -a --json: err=%v out=%s", err, out.String())
+	}
+}
+
+func TestInstanceSelectorMatching(t *testing.T) {
+	base := t.TempDir()
+	dirAlpha := filepath.Join(base, "svc-alpha")
+	dirBeta := filepath.Join(base, "svc-beta")
+	dirBilling := filepath.Join(base, "billing-api")
+	for _, d := range []string{dirAlpha, dirBeta, dirBilling} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	instances := []discoveredInstance{
+		{PID: 1001, Status: "running", Healthy: true, Addr: "127.0.0.1:8080", ConsoleURL: "http://127.0.0.1:8080", WorkDir: dirAlpha},
+		{PID: 1002, Status: "running", Healthy: true, Addr: "127.0.0.1:8081", ConsoleURL: "http://127.0.0.1:8081", WorkDir: dirBeta},
+		{PID: 1003, Status: "running", Healthy: true, Addr: "127.0.0.1:8082", ConsoleURL: "http://127.0.0.1:8082", WorkDir: dirBilling},
+	}
+
+	// By explicit --pid.
+	got, matched, err := matchInstanceSelector(instances, "", 1002, true)
+	if err != nil || !matched || got.PID != 1002 {
+		t.Fatalf("--pid 1002 failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+
+	// By pure integer --instance.
+	got, matched, err = matchInstanceSelector(instances, "1001", 0, false)
+	if err != nil || !matched || got.PID != 1001 {
+		t.Fatalf("-i 1001 failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+
+	// Unknown PID error.
+	if _, _, err := matchInstanceSelector(instances, "", 9999, true); err == nil || !strings.Contains(err.Error(), "9999") {
+		t.Fatalf("expected error for unknown PID 9999, got %v", err)
+	}
+
+	// By addr variants.
+	for _, sel := range []string{"127.0.0.1:8081", "http://127.0.0.1:8081/", ":8081"} {
+		got, matched, err = matchInstanceSelector(instances, sel, 0, false)
+		if err != nil || !matched || got.PID != 1002 {
+			t.Fatalf("addr selector %q failed: got=%+v matched=%v err=%v", sel, got, matched, err)
+		}
+	}
+
+	// Unknown addr with allowDirectAddr=true vs false.
+	got, matched, err = matchInstanceSelector(instances, "127.0.0.1:9999", 0, true)
+	if err != nil || matched || got.Addr != "127.0.0.1:9999" || got.ConsoleURL != "http://127.0.0.1:9999" {
+		t.Fatalf("direct addr fallback failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+	if _, _, err := matchInstanceSelector(instances, "127.0.0.1:9999", 0, false); err == nil {
+		t.Fatalf("expected error for unknown addr when allowDirectAddr=false")
+	}
+
+	// By exact workdir path.
+	got, matched, err = matchInstanceSelector(instances, dirAlpha, 0, false)
+	if err != nil || !matched || got.PID != 1001 {
+		t.Fatalf("exact workdir failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+
+	// By unique basename (exact and case-insensitive).
+	got, matched, err = matchInstanceSelector(instances, "svc-beta", 0, false)
+	if err != nil || !matched || got.PID != 1002 {
+		t.Fatalf("basename failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+	got, matched, err = matchInstanceSelector(instances, "SVC-BETA", 0, false)
+	if err != nil || !matched || got.PID != 1002 {
+		t.Fatalf("case-insensitive basename failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+
+	// By unique substring.
+	got, matched, err = matchInstanceSelector(instances, "billing", 0, false)
+	if err != nil || !matched || got.PID != 1003 {
+		t.Fatalf("unique substring failed: got=%+v matched=%v err=%v", got, matched, err)
+	}
+
+	// Ambiguous substring returns error listing both candidate PIDs + addrs + workdirs.
+	_, _, err = matchInstanceSelector(instances, "svc-", 0, false)
+	if err == nil {
+		t.Fatalf("expected ambiguous match error for 'svc-'")
+	}
+	if !strings.Contains(err.Error(), "1001") || !strings.Contains(err.Error(), "1002") || !strings.Contains(err.Error(), "127.0.0.1:8080") {
+		t.Fatalf("ambiguous error should list candidates, got: %v", err)
+	}
+}
+
+func TestProcessScanHelpersAndWantsJSON(t *testing.T) {
+	// parseLsofCWDOutput
+	lsofRaw := "p1234\nfcwd\nn/Users/leo/work/app-a\nf0\nn/dev/null\np5678\nfcwd\nn/Users/leo/work/app-b\n"
+	cwds := parseLsofCWDOutput([]byte(lsofRaw))
+	if cwds[1234] != "/Users/leo/work/app-a" || cwds[5678] != "/Users/leo/work/app-b" || len(cwds) != 2 {
+		t.Fatalf("unexpected parseLsofCWDOutput: %#v", cwds)
+	}
+
+	// isMidboxServerBinary
+	for _, good := range []string{"midbox", "/usr/local/bin/midbox", "./dist/midbox-dev", `C:\bin\midbox.exe`} {
+		if !isMidboxServerBinary(good) {
+			t.Fatalf("expected isMidboxServerBinary(%q) = true", good)
+		}
+	}
+	for _, bad := range []string{"/tmp/midbox.test", "go", "vim", "bash", "midbox.test.exe"} {
+		if isMidboxServerBinary(bad) {
+			t.Fatalf("expected isMidboxServerBinary(%q) = false", bad)
+		}
+	}
+
+	// isMidboxServerArgs
+	for _, good := range [][]string{
+		nil,
+		{"serve"},
+		{"serve", "--addr", "127.0.0.1:8080"},
+		{"--addr", ":9090", "--no-autostart"},
+	} {
+		if !isMidboxServerArgs(good) {
+			t.Fatalf("expected isMidboxServerArgs(%v) = true", good)
+		}
+	}
+	for _, bad := range [][]string{
+		{"ps", "-a"},
+		{"status"},
+		{"down", "--all"},
+		{"up"},
+		{"list"},
+		{"describe", "--json"},
+		{"inspect", "redis", "keys"},
+		{"help"},
+		{"version"},
+		{"--version"},
+		{"serve", "--help"},
+	} {
+		if isMidboxServerArgs(bad) {
+			t.Fatalf("expected isMidboxServerArgs(%v) = false", bad)
+		}
+	}
+
+	// parseServeFlagsFromArgs
+	addr, cfg, data, pidF := parseServeFlagsFromArgs([]string{"serve", "--addr=127.0.0.1:9090", "--config", "/a/midbox.json", "--data", "/a/data", "--pid-file=/a/midbox.pid"})
+	if addr != "127.0.0.1:9090" || cfg != "/a/midbox.json" || data != "/a/data" || pidF != "/a/midbox.pid" {
+		t.Fatalf("parseServeFlagsFromArgs mismatch: addr=%q cfg=%q data=%q pid=%q", addr, cfg, data, pidF)
+	}
+
+	// wantsJSON for redis with -i / --instance / --pid
+	if !wantsJSON("redis", []string{"-i", "12345", "--json", "GET", "k"}) {
+		t.Fatalf("expected wantsJSON true for `redis -i 12345 --json GET k`")
+	}
+	if wantsJSON("redis", []string{"-i", "12345", "SET", "k", "--json"}) {
+		t.Fatalf("expected wantsJSON false for `redis -i 12345 SET k --json`")
+	}
+	if !wantsJSON("redis", []string{"--instance", "my-api", "--json", "GET", "k"}) {
+		t.Fatalf("expected wantsJSON true for `redis --instance my-api --json GET k`")
+	}
+	if !wantsJSON("redis", []string{"--pid", "12345", "--json", "GET", "k"}) {
+		t.Fatalf("expected wantsJSON true for `redis --pid 12345 --json GET k`")
+	}
+
+	// formatUptime
+	if formatUptime(42) != "42s" || formatUptime(125) != "2m5s" || formatUptime(7320) != "2h2m" || formatUptime(90000) != "1d1h" {
+		t.Fatalf("unexpected formatUptime outputs: %q %q %q %q", formatUptime(42), formatUptime(125), formatUptime(7320), formatUptime(90000))
+	}
+}
+
+func TestMultiInstanceDiscoveryAndCrossInstanceManagementE2E(t *testing.T) {
+	tmp := t.TempDir()
+	binName := "midbox"
+	if runtime.GOOS == "windows" {
+		binName = "midbox.exe"
+	}
+	binPath := filepath.Join(tmp, binName)
+
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build midbox failed: %v\n%s", err, string(out))
+	}
+
+	regDir := filepath.Join(tmp, "registry")
+	dirA := filepath.Join(tmp, "project-alpha")
+	dirB := filepath.Join(tmp, "project-beta")
+	dirNeutral := filepath.Join(tmp, "neutral-runner")
+	for _, d := range []string{regDir, dirA, dirB, dirNeutral} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setupInstanceDir := func(dir string) (consoleAddr string, redisPort int, cfgPath string, dataDir string, pidFile string) {
+		consolePort := allocFreePort(t)
+		redisPort = allocFreePort(t)
+		consoleAddr = net.JoinHostPort("127.0.0.1", itoa(consolePort))
+		cfgPath = filepath.Join(dir, "midbox.json")
+		dataDir = filepath.Join(dir, "data")
+		nsDir := filepath.Join(dir, "namespaces")
+		pidFile = filepath.Join(dataDir, "midbox.pid")
+		if err := os.MkdirAll(nsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rootJSON := map[string]any{
+			"console_addr":   consoleAddr,
+			"data_dir":       dataDir,
+			"namespaces_dir": nsDir,
+			"active_project": "default",
+		}
+		rawRoot, _ := json.MarshalIndent(rootJSON, "", "  ")
+		if err := os.WriteFile(cfgPath, rawRoot, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		nsJSON := map[string]any{
+			"name":        "default",
+			"description": "Multi-instance E2E",
+			"services": map[string]any{
+				"redis": map[string]any{
+					"enabled": false,
+					"host":    "127.0.0.1",
+					"port":    redisPort,
+					"options": map[string]any{"aof": false, "fsync": "no", "databases": 16, "password": ""},
+				},
+			},
+		}
+		rawNS, _ := json.MarshalIndent(nsJSON, "", "  ")
+		if err := os.WriteFile(filepath.Join(nsDir, "default.json"), rawNS, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	addrA, _, cfgA, dataA, pidFileA := setupInstanceDir(dirA)
+	addrB, redisPortB, cfgB, dataB, pidFileB := setupInstanceDir(dirB)
+
+	// Build a clean environment without inherited MIDBOX_* overrides.
+	baseEnv := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "MIDBOX_") {
+			continue
+		}
+		baseEnv = append(baseEnv, kv)
+	}
+
+	runInDir := func(dir string, extraEnv []string, args ...string) (int, string, string) {
+		cmd := exec.Command(binPath, args...)
+		cmd.Dir = dir
+		env := append([]string(nil), baseEnv...)
+		env = append(env, "MIDBOX_REGISTRY_DIR="+regDir)
+		env = append(env, extraEnv...)
+		cmd.Env = env
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				t.Fatalf("exec failed: %v", err)
+			}
+		}
+		return code, outBuf.String(), errBuf.String()
+	}
+
+	mustRunInDir := func(dir string, extraEnv []string, args ...string) string {
+		t.Helper()
+		code, out, errOut := runInDir(dir, extraEnv, args...)
+		if code != 0 {
+			t.Fatalf("command %v in %s exited %d\nstdout:\n%s\nstderr:\n%s", args, dir, code, out, errOut)
+		}
+		return out
+	}
+
+	var pidA, pidB int
+	t.Cleanup(func() {
+		for _, p := range []int{pidA, pidB} {
+			if p > 0 && processAlive(p) {
+				_ = signalStop(p)
+				deadline := time.Now().Add(2 * time.Second)
+				for processAlive(p) && time.Now().Before(deadline) {
+					time.Sleep(40 * time.Millisecond)
+				}
+				if processAlive(p) {
+					_ = signalForceKill(p)
+				}
+			}
+		}
+	})
+
+	// 1. Launch Instance A in dirA and Instance B in dirB.
+	upAOut := mustRunInDir(dirA, nil, "up", "--config", cfgA, "--data", dataA, "--addr", addrA, "--no-autostart", "--wait", "10s", "--pid-file", pidFileA, "--json")
+	var upA upResult
+	if err := json.Unmarshal([]byte(upAOut), &upA); err != nil || upA.PID <= 0 {
+		t.Fatalf("unexpected upA: err=%v out=%s", err, upAOut)
+	}
+	pidA = upA.PID
+
+	upBOut := mustRunInDir(dirB, nil, "up", "--config", cfgB, "--data", dataB, "--addr", addrB, "--no-autostart", "--wait", "10s", "--pid-file", pidFileB, "--json")
+	var upB upResult
+	if err := json.Unmarshal([]byte(upBOut), &upB); err != nil || upB.PID <= 0 {
+		t.Fatalf("unexpected upB: err=%v out=%s", err, upBOut)
+	}
+	pidB = upB.PID
+
+	registryScope := []string{"MIDBOX_DISCOVERY_SCOPE=registry"}
+
+	// 2. Discover both instances via `ps -a --json` from neutral third directory.
+	psJSONOut := mustRunInDir(dirNeutral, registryScope, "ps", "-a", "--json")
+	var psResp struct {
+		Count     int                  `json:"count"`
+		Instances []discoveredInstance `json:"instances"`
+	}
+	if err := json.Unmarshal([]byte(psJSONOut), &psResp); err != nil {
+		t.Fatalf("decode ps -a --json: %v\n%s", err, psJSONOut)
+	}
+	if psResp.Count != 2 || len(psResp.Instances) != 2 {
+		t.Fatalf("expected 2 discovered instances, got %d: %s", psResp.Count, psJSONOut)
+	}
+	byPID := map[int]discoveredInstance{}
+	for _, inst := range psResp.Instances {
+		byPID[inst.PID] = inst
+	}
+	instA, okA := byPID[pidA]
+	instB, okB := byPID[pidB]
+	if !okA || !okB {
+		t.Fatalf("missing expected PIDs (%d, %d) in ps -a: %+v", pidA, pidB, psResp.Instances)
+	}
+	if instA.Addr != addrA || !sameResolvedPath(instA.WorkDir, dirA) || !instA.Healthy || instA.Status != "running" {
+		t.Fatalf("unexpected instA metadata: %+v", instA)
+	}
+	if instB.Addr != addrB || !sameResolvedPath(instB.WorkDir, dirB) || !instB.Healthy || instB.Status != "running" {
+		t.Fatalf("unexpected instB metadata: %+v", instB)
+	}
+
+	// 2b. Verify OS process scan path (without registry-only scope) also finds both instances
+	// even when pointed at an empty registry dir!
+	if runtime.GOOS != "windows" {
+		emptyReg := filepath.Join(tmp, "empty-registry")
+		if err := os.MkdirAll(emptyReg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		osScanOut := mustRunInDir(dirNeutral, []string{"MIDBOX_REGISTRY_DIR=" + emptyReg}, "ps", "-a", "--json")
+		var osScanResp struct {
+			Count     int                  `json:"count"`
+			Instances []discoveredInstance `json:"instances"`
+		}
+		if err := json.Unmarshal([]byte(osScanOut), &osScanResp); err != nil {
+			t.Fatalf("decode OS-scan ps -a --json: %v\n%s", err, osScanOut)
+		}
+		foundA, foundB := false, false
+		for _, inst := range osScanResp.Instances {
+			if inst.PID == pidA && inst.Addr == addrA && sameResolvedPath(inst.WorkDir, dirA) && inst.Healthy {
+				foundA = true
+			}
+			if inst.PID == pidB && inst.Addr == addrB && sameResolvedPath(inst.WorkDir, dirB) && inst.Healthy {
+				foundB = true
+			}
+		}
+		if !foundA || !foundB {
+			t.Fatalf("OS process scan missed test instances (foundA=%v foundB=%v): %s", foundA, foundB, osScanOut)
+		}
+	}
+
+	// 3. Human table `ps -a` from dirA marks dirA as (current).
+	psTable := mustRunInDir(dirA, registryScope, "ps", "-a")
+	if !strings.Contains(psTable, "PID") || !strings.Contains(psTable, "WORKDIR") ||
+		!strings.Contains(psTable, itoa(pidA)) || !strings.Contains(psTable, itoa(pidB)) ||
+		!strings.Contains(psTable, "(current)") {
+		t.Fatalf("unexpected ps -a table:\n%s", psTable)
+	}
+
+	// 4. Manage Instance B remotely from neutral directory using `-i <pidB>` and `-i project-beta`.
+	statusBOut := mustRunInDir(dirNeutral, registryScope, "status", "-i", itoa(pidB), "--json")
+	if !strings.Contains(statusBOut, `"active_project": "default"`) {
+		t.Fatalf("unexpected status -i pidB: %s", statusBOut)
+	}
+
+	mustRunInDir(dirNeutral, registryScope, "start", "redis", "-i", itoa(pidB), "--json")
+
+	// Verify running_count updated on Instance B (1) while Instance A remains 0.
+	psAfterStartOut := mustRunInDir(dirNeutral, registryScope, "ps", "-a", "--json")
+	if err := json.Unmarshal([]byte(psAfterStartOut), &psResp); err != nil {
+		t.Fatalf("decode ps -a after start: %v", err)
+	}
+	for _, inst := range psResp.Instances {
+		if inst.PID == pidB && inst.RunningCount != 1 {
+			t.Fatalf("expected instB running_count=1, got %d", inst.RunningCount)
+		}
+		if inst.PID == pidA && inst.RunningCount != 0 {
+			t.Fatalf("expected instA running_count=0, got %d", inst.RunningCount)
+		}
+	}
+
+	// Redis SET via -i <pidB>, GET via -i project-beta, --pid <pidB>, and MIDBOX_INSTANCE.
+	mustRunInDir(dirNeutral, registryScope, "redis", "-i", itoa(pidB), "SET", "hello", "world")
+	if got := strings.TrimSpace(mustRunInDir(dirNeutral, registryScope, "redis", "-i", "project-beta", "GET", "hello")); got != "world" {
+		t.Fatalf("redis -i project-beta GET hello = %q, want world", got)
+	}
+	if got := strings.TrimSpace(mustRunInDir(dirNeutral, registryScope, "redis", "--pid", itoa(pidB), "GET", "hello")); got != "world" {
+		t.Fatalf("redis --pid pidB GET hello = %q, want world", got)
+	}
+	if got := strings.TrimSpace(mustRunInDir(dirNeutral, append(registryScope, "MIDBOX_INSTANCE=project-beta"), "redis", "GET", "hello")); got != "world" {
+		t.Fatalf("MIDBOX_INSTANCE redis GET hello = %q, want world", got)
+	}
+
+	// env -i <pidB> --format json returns Instance B's console URL and Redis port.
+	envBOut := mustRunInDir(dirNeutral, registryScope, "env", "-i", itoa(pidB), "--format", "json")
+	var envB map[string]string
+	if err := json.Unmarshal([]byte(envBOut), &envB); err != nil {
+		t.Fatalf("decode env -i pidB: %v\n%s", err, envBOut)
+	}
+	if envB["MIDBOX_CONSOLE_URL"] != "http://"+addrB || envB["REDIS_PORT"] != itoa(redisPortB) {
+		t.Fatalf("unexpected env -i pidB: %+v", envB)
+	}
+
+	// 5. Stop Instance B remotely via `down -i <pidB> --json`; verify Instance B stops while Instance A stays alive!
+	downBOut := mustRunInDir(dirNeutral, registryScope, "down", "-i", itoa(pidB), "--timeout", "10s", "--json")
+	var downB map[string]any
+	if err := json.Unmarshal([]byte(downBOut), &downB); err != nil || downB["stopped"] != true {
+		t.Fatalf("unexpected down -i pidB output: %s", downBOut)
+	}
+	if processAlive(pidB) {
+		t.Fatalf("Instance B (pid=%d) should be stopped", pidB)
+	}
+	if !processAlive(pidA) {
+		t.Fatalf("Instance A (pid=%d) must remain alive when stopping Instance B", pidA)
+	}
+	if _, err := os.Stat(pidFileB); !os.IsNotExist(err) {
+		t.Fatalf("expected Instance B pid file to be removed")
+	}
+
+	// 6. Stop remaining Instance A via `down --all --json` (strictly scoped to isolated registry!).
+	downAllOut := mustRunInDir(dirNeutral, registryScope, "down", "--all", "--timeout", "10s", "--json")
+	var downAllResp struct {
+		Stopped []struct {
+			PID int `json:"pid"`
+		} `json:"stopped"`
+		Failed []any `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(downAllOut), &downAllResp); err != nil {
+		t.Fatalf("decode down --all --json: %v\n%s", err, downAllOut)
+	}
+	if len(downAllResp.Stopped) != 1 || downAllResp.Stopped[0].PID != pidA || len(downAllResp.Failed) != 0 {
+		t.Fatalf("unexpected down --all response: %s", downAllOut)
+	}
+	if processAlive(pidA) {
+		t.Fatalf("Instance A (pid=%d) should be stopped after down --all", pidA)
+	}
+
+	// 7. Verify `ps -a --json` now reports 0 running instances and exits 0.
+	finalPSOut := mustRunInDir(dirNeutral, registryScope, "ps", "-a", "--json")
+	var finalPS struct {
+		Count     int                  `json:"count"`
+		Instances []discoveredInstance `json:"instances"`
+	}
+	if err := json.Unmarshal([]byte(finalPSOut), &finalPS); err != nil || finalPS.Count != 0 || len(finalPS.Instances) != 0 {
+		t.Fatalf("expected 0 instances after down --all, got: %s", finalPSOut)
 	}
 }
 

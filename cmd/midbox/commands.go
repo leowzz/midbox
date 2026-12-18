@@ -56,19 +56,26 @@ func cmdStatus(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	var cf commonClientFlags
 	cf.register(fs)
+	var allFlag bool
+	fs.BoolVar(&allFlag, "all", false, "Discover and list all MidBox instances running on this machine")
+	fs.BoolVar(&allFlag, "a", false, "Alias for --all")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprint(streams.out, `Usage: midbox status [flags]   (alias: ps)
 
 Show MidBox control plane overview and middleware service status.
+Use -a / --all to discover all MidBox instances running on this machine.
 
 Flags:
-  --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
-  --ns, --project <name>  Target namespace (env: MIDBOX_NS)
-  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
-  --timeout <duration>    HTTP timeout (default 15s)
-  --json                  Emit JSON {overview, project, services}
+  --all, -a                 List all discovered MidBox instances with PID and working directory
+  --instance, -i <selector> Target another running MidBox by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>               Target another running MidBox by PID
+  --addr <host:port|url>    Control plane address (env: MIDBOX_ADDR)
+  --ns, --project <name>    Target namespace (env: MIDBOX_NS)
+  --config <path>           Path to midbox.json (env: MIDBOX_CONFIG)
+  --timeout <duration>      HTTP timeout (default 15s)
+  --json                    Emit JSON ({overview, project, services} or {count, instances} with -a)
 `)
 		return nil
 	}
@@ -79,7 +86,17 @@ Flags:
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	if allFlag {
+		if cf.pid > 0 || strings.TrimSpace(cf.instance) != "" {
+			return usageError("cannot combine --all with --instance/--pid")
+		}
+		return cmdStatusAll(streams, cf.jsonOut)
+	}
+
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
 	ov, err := api.Overview(ctx)
 	if err != nil {
@@ -115,6 +132,52 @@ Flags:
 	return tw.Flush()
 }
 
+func cmdStatusAll(streams ioStreams, jsonOut bool) error {
+	instances := discoverGlobalInstances(context.Background())
+	if instances == nil {
+		instances = []discoveredInstance{}
+	}
+	if jsonOut {
+		return writePrettyJSON(streams.out, map[string]any{
+			"count":     len(instances),
+			"instances": instances,
+		})
+	}
+	if len(instances) == 0 {
+		_, _ = fmt.Fprintln(streams.out, "No running MidBox instances found.")
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(streams.out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "PID\tSTATUS\tADDR\tNS\tSERVICES\tUPTIME\tWORKDIR")
+	for _, inst := range instances {
+		ns := inst.ActiveProject
+		if ns == "" {
+			ns = "-"
+		}
+		svcs := "-"
+		uptime := "-"
+		if inst.Healthy {
+			svcs = fmt.Sprintf("%d/%d", inst.RunningCount, inst.TotalServices)
+			uptime = formatUptime(inst.UptimeSeconds)
+		}
+		wd := inst.WorkDir
+		if wd == "" {
+			wd = "-"
+		}
+		if inst.Current {
+			wd += " (current)"
+		}
+		addr := inst.Addr
+		if addr == "" {
+			addr = "-"
+		}
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			inst.PID, inst.Status, addr, ns, svcs, uptime, wd)
+	}
+	return tw.Flush()
+}
+
 func cmdHealth(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	var cf commonClientFlags
@@ -132,6 +195,8 @@ Exits 0 when ready, 1 on unhealthy/timeout.
 Flags:
   --wait <duration>       Poll until healthy or timeout (default 0, single check)
   --services <a,b,...>    Require all listed services to be in running state
+  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
   --ns, --project <name>  Target namespace (env: MIDBOX_NS)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
@@ -148,7 +213,10 @@ Flags:
 	}
 
 	requiredSvcs := splitCSV(*servicesFlag)
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	ns := cf.resolveNS()
 
 	checkOnce := func() (string, map[string]string, error) {
@@ -257,6 +325,8 @@ Flags:
   --format <fmt>          Output format: dotenv (default), export, json
   --services <a,b,...>    Emit only specified middlewares
   --all                   Include stopped configured middlewares too
+  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
   --ns, --project <name>  Target namespace (env: MIDBOX_NS)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
@@ -282,7 +352,10 @@ Flags:
 		return usageError("unsupported --format %q (use dotenv, export, or json)", format)
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	resp, err := api.ListServices(context.Background(), cf.resolveNS())
 	if err != nil {
 		return runtimeError("%v", err)
@@ -512,6 +585,8 @@ func cmdLifecycle(action string, args []string, streams ioStreams) error {
 %s one or more middleware services (or 'all') in the target namespace.
 
 Flags:
+  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
   --ns, --project <name>  Target namespace (env: MIDBOX_NS)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
@@ -527,7 +602,10 @@ Flags:
 		return usageError("usage: midbox %s <service|all> [service2 ...]", action)
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	ns := cf.resolveNS()
 	ctx := context.Background()
 
@@ -660,7 +738,7 @@ Flags (config set):
   --set <k=v>             Set option value (repeatable; auto-coerced by option type)
   --enable                Start and mark service enabled
   --disable               Stop and mark service disabled
-  --addr, --ns, --json, --timeout
+  --instance, -i, --pid, --addr, --ns, --json, --timeout
 `)
 }
 
@@ -691,7 +769,10 @@ func cmdConfigGet(args []string, streams ioStreams) error {
 	}
 
 	svcType := pos[0]
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	resp, err := api.ListServices(context.Background(), cf.resolveNS())
 	if err != nil {
 		return runtimeError("%v", err)
@@ -763,7 +844,10 @@ func cmdConfigSet(args []string, streams ioStreams) error {
 	}
 
 	svcType := pos[0]
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	ns := cf.resolveNS()
 	ctx := context.Background()
 
@@ -921,7 +1005,7 @@ Subcommands:
   use <name>                                              Switch active namespace and start its enabled services
   delete <name> [--purge]                                 Delete a non-default namespace (--purge removes data dir)
 
-Common flags: --addr, --config, --timeout, --json
+Common flags: --instance, -i, --pid, --addr, --config, --timeout, --json
 `)
 }
 
@@ -941,7 +1025,10 @@ func cmdNSList(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	resp, err := api.ListProjects(context.Background())
 	if err != nil {
 		return runtimeError("%v", err)
@@ -985,7 +1072,10 @@ func cmdNSCreate(args []string, streams ioStreams) error {
 		return usageError("usage: midbox ns create <name> [--desc ...] [--enable a,b] [--activate]")
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	res, err := api.CreateProject(context.Background(), pos[0], *descFlag, splitCSV(*enableFlag), *activateFlag)
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1013,7 +1103,10 @@ func cmdNSUse(args []string, streams ioStreams) error {
 		return usageError("usage: midbox ns use <name>")
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	res, err := api.ActivateProject(context.Background(), pos[0])
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1043,7 +1136,10 @@ func cmdNSDelete(args []string, streams ioStreams) error {
 		return usageError("usage: midbox ns delete <name> [--purge]")
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	res, err := api.DeleteProject(context.Background(), pos[0], *purgeFlag)
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1076,6 +1172,8 @@ Run 'midbox describe <service>' to see available actions for a service.
 Flags:
   --param, -p <k=v>       Action parameter (repeatable; true/false/null/numbers/JSON auto-parsed)
   --data <json|->         JSON object base for params ('-' reads from stdin)
+  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
   --ns, --project <name>  Target namespace (env: MIDBOX_NS)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
@@ -1116,7 +1214,10 @@ Flags:
 		params[k] = parseParamValue(pair[eq+1:])
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), pos[0], pos[1], params)
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1150,7 +1251,7 @@ func cmdSeed(args []string, streams ioStreams) error {
 Populate realistic demo data for one or more running middlewares (maps redis->demo, others->seed_demo).
 
 Flags:
-  --addr, --ns, --project, --config, --timeout, --json
+  --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json
 `)
 		return nil
 	}
@@ -1161,7 +1262,10 @@ Flags:
 		return usageError("usage: midbox seed <service|all> [service2 ...]")
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	ns := cf.resolveNS()
 	ctx := context.Background()
 
@@ -1274,6 +1378,8 @@ MidBox flags must come before the Redis command so negative numbers like -1 pass
 
 Flags:
   --db <N>                Redis logical DB index (default 0)
+  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
   --ns, --project <name>  Target namespace (env: MIDBOX_NS)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
@@ -1291,7 +1397,10 @@ Flags:
 	}
 
 	cmdLine := formatRedisInline(cmdArgs)
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "redis", "exec", map[string]any{
 		"db":      *dbFlag,
 		"command": cmdLine,
@@ -1397,7 +1506,7 @@ Subcommands:
                                             Send a test email directly into the SMTP catcher inbox
   clear                                     Delete all caught emails
 
-Common flags: --addr, --ns, --project, --config, --timeout, --json
+Common flags: --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json
 `)
 }
 
@@ -1432,7 +1541,10 @@ func cmdMailList(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "smtp", "messages", map[string]any{
 		"q":      *qFlag,
 		"limit":  *limitFlag,
@@ -1487,7 +1599,10 @@ func cmdMailGet(args []string, streams ioStreams) error {
 		return usageError("usage: midbox mail get <id> [flags]")
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "smtp", "get", map[string]any{"id": pos[0]})
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1552,7 +1667,10 @@ func cmdMailOTP(args []string, streams ioStreams) error {
 		query = toFilter
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "smtp", "messages", map[string]any{
 		"q":     query,
 		"limit": *limitFlag,
@@ -1644,7 +1762,10 @@ func cmdMailSend(args []string, streams ioStreams) error {
 		params["html"] = *htmlFlag
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "smtp", "send_test", params)
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1677,7 +1798,10 @@ func cmdMailClear(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "smtp", "clear", nil)
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1742,7 +1866,7 @@ Subcommands:
                                                             Query structured log records
   clear [--signal all|traces|metrics|logs]                  Clear captured telemetry signals
 
-Common flags: --addr, --ns, --project, --config, --timeout, --json
+Common flags: --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json
 `)
 }
 
@@ -1762,7 +1886,10 @@ func cmdOTLPSummary(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "otlp", "summary", nil)
 	if err != nil {
 		return runtimeError("%v", err)
@@ -1812,7 +1939,10 @@ func cmdOTLPTraces(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "otlp", "traces", map[string]any{
 		"service": *serviceFlag,
 		"status":  *statusFlag,
@@ -1868,7 +1998,10 @@ func cmdOTLPTrace(args []string, streams ioStreams) error {
 		return usageError("usage: midbox otlp trace <trace_id> [flags]")
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "otlp", "trace", map[string]any{
 		"trace_id": pos[0],
 	})
@@ -1932,7 +2065,10 @@ func cmdOTLPMetrics(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "otlp", "metrics", map[string]any{
 		"name":    *nameFlag,
 		"service": *serviceFlag,
@@ -2008,7 +2144,10 @@ func cmdOTLPLogs(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "otlp", "logs", map[string]any{
 		"service":  *serviceFlag,
 		"severity": *severityFlag,
@@ -2073,7 +2212,10 @@ func cmdOTLPClear(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
-	api := cf.newClient()
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
 	raw, err := api.Inspect(context.Background(), cf.resolveNS(), "otlp", "clear", map[string]any{
 		"signal": *signalFlag,
 	})

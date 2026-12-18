@@ -107,9 +107,11 @@ func buildFullDescription() fullDescription {
 		Name:    "midbox",
 		Version: version,
 		EnvVars: map[string]string{
-			"MIDBOX_ADDR":   "Control plane address or URL (overridden by --addr)",
-			"MIDBOX_NS":     "Target namespace (overridden by --ns / --project)",
-			"MIDBOX_CONFIG": "Path to midbox.json (overridden by --config)",
+			"MIDBOX_ADDR":         "Control plane address or URL (overridden by --addr)",
+			"MIDBOX_INSTANCE":     "Target MidBox instance selector: PID, workdir, basename, or addr (overridden by -i / --instance / --pid)",
+			"MIDBOX_REGISTRY_DIR": "Override global per-user instance registry directory (default: user cache dir)",
+			"MIDBOX_NS":           "Target namespace (overridden by --ns / --project)",
+			"MIDBOX_CONFIG":       "Path to midbox.json (overridden by --config)",
 		},
 		ExitCodes: map[string]string{
 			"0": "success",
@@ -119,8 +121,8 @@ func buildFullDescription() fullDescription {
 		Commands: []cliCommandDesc{
 			{Name: "serve", Usage: "midbox serve [--config ...] [--addr ...] [--data ...] [--ns ...] [--enable a,b] [--no-autostart] [--debug]", Summary: "Run MidBox control plane in the foreground"},
 			{Name: "up", Usage: "midbox up [--enable a,b] [--ns ...] [--addr ...] [--wait 10s] [--log-file ...] [--pid-file ...] [--json]", Summary: "Start MidBox as a background daemon and wait until healthy (idempotent if already running)"},
-			{Name: "down", Usage: "midbox down [--pid-file ...] [--config ...] [--data ...] [--timeout 10s] [--force] [--json]", Summary: "Gracefully stop the background MidBox daemon"},
-			{Name: "status", Aliases: []string{"ps"}, Usage: "midbox status [--ns ...] [--addr ...] [--json]", Summary: "Show control plane overview and service states"},
+			{Name: "down", Usage: "midbox down [-i <sel>|--pid <pid>|-a|--all] [--pid-file ...] [--config ...] [--data ...] [--timeout 10s] [--force] [--json]", Summary: "Gracefully stop the local MidBox daemon, a targeted instance (-i/--pid), or all instances (--all)"},
+			{Name: "status", Aliases: []string{"ps"}, Usage: "midbox status [-a|--all] [-i <sel>|--pid <pid>] [--ns ...] [--addr ...] [--json]", Summary: "Show control plane overview and service states, or list all running MidBox instances (-a/--all)"},
 			{Name: "health", Usage: "midbox health [--wait 10s] [--services redis,smtp] [--ns ...] [--json]", Summary: "Check or wait for control plane and middleware readiness"},
 			{Name: "env", Usage: "midbox env [--format dotenv|export|json] [--services a,b] [--all] [--ns ...]", Summary: "Emit connection string environment variables for running services"},
 			{Name: "start", Usage: "midbox start <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Start one or more middlewares (or all)"},
@@ -311,9 +313,11 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 func printFullDescriptionText(streams ioStreams, d fullDescription) {
 	_, _ = fmt.Fprintf(streams.out, "MidBox v%s — Agent-First Embedded Middleware CLI\n\n", d.Version)
 	_, _ = fmt.Fprintln(streams.out, "Environment Variables:")
-	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_ADDR    Control plane address or URL (overridden by --addr)")
-	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_NS      Target namespace (overridden by --ns / --project)")
-	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG  Path to midbox.json (overridden by --config)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_ADDR          Control plane address or URL (overridden by --addr)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_INSTANCE      Target instance selector by PID/workdir/basename/addr (overridden by -i/--instance/--pid)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_REGISTRY_DIR  Override global per-user instance registry directory")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_NS            Target namespace (overridden by --ns / --project)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG        Path to midbox.json (overridden by --config)")
 	_, _ = fmt.Fprintln(streams.out, "\nCommands:")
 	for _, c := range d.Commands {
 		_, _ = fmt.Fprintf(streams.out, "  %-10s %s\n", c.Name, c.Summary)

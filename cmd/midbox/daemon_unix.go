@@ -97,24 +97,6 @@ func matchesMidboxCommandLine(cmdLine, expectedExe string) bool {
 	return matchesMidboxExecutable(fields[0], expectedExe)
 }
 
-func sameResolvedPath(a, b string) bool {
-	if a == b {
-		return true
-	}
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
-	if ca == cb {
-		return true
-	}
-	if ra, err := filepath.EvalSymlinks(ca); err == nil {
-		ca = ra
-	}
-	if rb, err := filepath.EvalSymlinks(cb); err == nil {
-		cb = rb
-	}
-	return ca == cb
-}
-
 func signalStop(pid int) error {
 	if pid <= 0 {
 		return errors.New("invalid pid")

@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/leo/midbox/internal/core"
@@ -19,6 +21,7 @@ import (
 type pidMetadata struct {
 	PID        int       `json:"pid"`
 	Addr       string    `json:"addr"`
+	WorkDir    string    `json:"workdir,omitempty"`
 	Exe        string    `json:"exe,omitempty"`
 	ConfigPath string    `json:"config_path,omitempty"`
 	DataDir    string    `json:"data_dir,omitempty"`
@@ -117,33 +120,37 @@ func removePIDFileIfMatches(path string, pid int) {
 }
 
 // registerServePIDFile records the running `midbox serve` PID unless another live MidBox process owns the file.
-// The returned cleanup removes the PID file on graceful exit if it still belongs to this process.
-func registerServePIDFile(pidFile string, meta pidMetadata) func() {
+// Returns (cleanupFn, ownsPIDFile, effectiveLogFile). The cleanup removes the PID file on graceful exit
+// if it still belongs to this process.
+func registerServePIDFile(pidFile string, meta pidMetadata) (func(), bool, string) {
 	if strings.TrimSpace(pidFile) == "" {
-		return func() {}
+		return func() {}, false, meta.LogFile
 	}
 	selfPID := os.Getpid()
 	meta.PID = selfPID
 	if meta.Exe == "" {
 		meta.Exe = currentExecutablePath()
 	}
+	if meta.WorkDir == "" {
+		meta.WorkDir = currentWorkDir()
+	}
 	if meta.StartedAt.IsZero() {
 		meta.StartedAt = time.Now().UTC()
 	}
 	if existing, err := readPIDFile(pidFile); err == nil {
 		if existing.PID > 0 && existing.PID != selfPID && processAlive(existing.PID) && processIsMidbox(existing.PID, existing) {
-			return func() {}
+			return func() {}, false, meta.LogFile
 		}
 		if existing.PID == selfPID && meta.LogFile == "" && existing.LogFile != "" {
 			meta.LogFile = existing.LogFile
 		}
 	}
 	if err := writePIDFileAtomic(pidFile, meta); err != nil {
-		return func() {}
+		return func() {}, false, meta.LogFile
 	}
 	return func() {
 		removePIDFileIfMatches(pidFile, selfPID)
-	}
+	}, true, meta.LogFile
 }
 
 func tailFile(path string, maxLines int) string {
@@ -347,6 +354,7 @@ func cmdUp(args []string, streams ioStreams) error {
 		_ = writePIDFileAtomic(pidFile, pidMetadata{
 			PID:        childPID,
 			Addr:       displayAddr,
+			WorkDir:    currentWorkDir(),
 			Exe:        resolvedExe,
 			ConfigPath: absConfig,
 			DataDir:    resolvedData,
@@ -463,11 +471,59 @@ func printUpResult(ctx context.Context, api *apiClient, streams ioStreams, jsonO
 	return nil
 }
 
+func stopMidboxProcess(pid int, meta pidMetadata, pidFile string, waitLimit time.Duration, force bool) (stopped bool, err error) {
+	if waitLimit <= 0 {
+		waitLimit = 10 * time.Second
+	}
+	if !processAlive(pid) || !processIsMidbox(pid, meta) {
+		if pidFile != "" {
+			removePIDFileIfMatches(pidFile, pid)
+		}
+		removeInstanceRecordIfMatches(pid)
+		return false, nil
+	}
+
+	if err := signalStop(pid); err != nil {
+		return false, fmt.Errorf("stop midbox pid %d: %w", pid, err)
+	}
+
+	deadline := time.Now().Add(waitLimit)
+	for processAlive(pid) && processIsMidbox(pid, meta) {
+		if time.Now().After(deadline) {
+			if force {
+				_ = signalForceKill(pid)
+				forceDeadline := time.Now().Add(2 * time.Second)
+				for processAlive(pid) && processIsMidbox(pid, meta) && time.Now().Before(forceDeadline) {
+					time.Sleep(50 * time.Millisecond)
+				}
+				if !processAlive(pid) || !processIsMidbox(pid, meta) {
+					break
+				}
+			}
+			return false, fmt.Errorf("timed out after %s waiting for midbox pid %d to exit", waitLimit, pid)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if pidFile != "" {
+		removePIDFileIfMatches(pidFile, pid)
+	}
+	removeInstanceRecordIfMatches(pid)
+	return true, nil
+}
+
 func cmdDown(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("down", flag.ContinueOnError)
 	pidFileFlag := fs.String("pid-file", "", "PID metadata file path (default: <data_dir>/midbox.pid)")
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
 	dataDir := fs.String("data", "", "Override root data directory")
+	var instanceFlag string
+	fs.StringVar(&instanceFlag, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr")
+	fs.StringVar(&instanceFlag, "i", "", "Alias for --instance")
+	pidFlag := fs.Int("pid", 0, "Target MidBox instance by PID")
+	var allFlag bool
+	fs.BoolVar(&allFlag, "all", false, "Stop all running MidBox instances on this machine")
+	fs.BoolVar(&allFlag, "a", false, "Alias for --all")
 	timeout := fs.Duration("timeout", 10*time.Second, "Maximum time to wait for graceful shutdown")
 	force := fs.Bool("force", false, "Send SIGKILL if process does not exit within --timeout")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
@@ -484,6 +540,78 @@ func cmdDown(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
+	instanceSelector := strings.TrimSpace(instanceFlag)
+	if *pidFlag < 0 {
+		return usageError("invalid --pid %d (must be positive)", *pidFlag)
+	}
+	if *pidFlag > 0 && instanceSelector != "" {
+		return usageError("cannot specify both --pid and --instance")
+	}
+	if allFlag && (*pidFlag > 0 || instanceSelector != "") {
+		return usageError("cannot combine --all with --instance/--pid")
+	}
+	if allFlag && strings.TrimSpace(*pidFileFlag) != "" {
+		return usageError("cannot combine --all with --pid-file")
+	}
+	if (*pidFlag > 0 || instanceSelector != "") && strings.TrimSpace(*pidFileFlag) != "" {
+		return usageError("cannot combine --pid-file with --instance/--pid")
+	}
+
+	waitLimit := *timeout
+	if waitLimit <= 0 {
+		waitLimit = 10 * time.Second
+	}
+
+	// Mode 1: `midbox down --all` / `-a` stops every discovered live MidBox instance.
+	if allFlag {
+		return cmdDownAll(streams, waitLimit, *force, *jsonOut)
+	}
+
+	// Mode 2: `midbox down -i <selector>` / `--pid <pid>` (or MIDBOX_INSTANCE when no local overrides passed).
+	if instanceSelector == "" && *pidFlag == 0 && strings.TrimSpace(*pidFileFlag) == "" && strings.TrimSpace(*dataDir) == "" {
+		if envInst := strings.TrimSpace(os.Getenv("MIDBOX_INSTANCE")); envInst != "" {
+			instanceSelector = envInst
+		}
+	}
+	if *pidFlag > 0 || instanceSelector != "" {
+		inst, _, err := resolveInstanceSelector(context.Background(), instanceSelector, *pidFlag, false)
+		if err != nil {
+			return runtimeError("%v", err)
+		}
+		meta := pidMetadata{PID: inst.PID, Addr: inst.Addr, WorkDir: inst.WorkDir, Exe: inst.exe}
+		stopped, err := stopMidboxProcess(inst.PID, meta, inst.PIDFile, waitLimit, *force)
+		if err != nil {
+			return runtimeError("%v", err)
+		}
+		if !stopped {
+			if *jsonOut {
+				return writePrettyJSON(streams.out, map[string]any{
+					"status":   "not_running",
+					"stopped":  false,
+					"pid":      inst.PID,
+					"addr":     inst.Addr,
+					"workdir":  inst.WorkDir,
+					"pid_file": inst.PIDFile,
+				})
+			}
+			_, _ = fmt.Fprintf(streams.out, "midbox pid=%d is no longer running\n", inst.PID)
+			return nil
+		}
+		if *jsonOut {
+			return writePrettyJSON(streams.out, map[string]any{
+				"status":   "stopped",
+				"stopped":  true,
+				"pid":      inst.PID,
+				"addr":     inst.Addr,
+				"workdir":  inst.WorkDir,
+				"pid_file": inst.PIDFile,
+			})
+		}
+		_, _ = fmt.Fprintf(streams.out, "midbox stopped (pid=%d, addr=%s, workdir=%s)\n", inst.PID, inst.Addr, inst.WorkDir)
+		return nil
+	}
+
+	// Mode 3: Default local PID file shutdown (backwards-compatible).
 	pidFile := resolvePIDFile(*pidFileFlag, *dataDir, *configPath)
 	meta, err := readPIDFile(pidFile)
 	if err != nil {
@@ -503,6 +631,7 @@ func cmdDown(args []string, streams ioStreams) error {
 
 	if !processAlive(meta.PID) || !processIsMidbox(meta.PID, meta) {
 		removePIDFileIfMatches(pidFile, meta.PID)
+		removeInstanceRecordIfMatches(meta.PID)
 		if *jsonOut {
 			return writePrettyJSON(streams.out, map[string]any{
 				"status":            "not_running",
@@ -516,33 +645,10 @@ func cmdDown(args []string, streams ioStreams) error {
 		return nil
 	}
 
-	if err := signalStop(meta.PID); err != nil {
-		return runtimeError("stop midbox pid %d: %v", meta.PID, err)
+	if _, err := stopMidboxProcess(meta.PID, meta, pidFile, waitLimit, *force); err != nil {
+		return runtimeError("%v", err)
 	}
 
-	waitLimit := *timeout
-	if waitLimit <= 0 {
-		waitLimit = 10 * time.Second
-	}
-	deadline := time.Now().Add(waitLimit)
-	for processAlive(meta.PID) && processIsMidbox(meta.PID, meta) {
-		if time.Now().After(deadline) {
-			if *force {
-				_ = signalForceKill(meta.PID)
-				forceDeadline := time.Now().Add(2 * time.Second)
-				for processAlive(meta.PID) && processIsMidbox(meta.PID, meta) && time.Now().Before(forceDeadline) {
-					time.Sleep(50 * time.Millisecond)
-				}
-				if !processAlive(meta.PID) || !processIsMidbox(meta.PID, meta) {
-					break
-				}
-			}
-			return runtimeError("timed out after %s waiting for midbox pid %d to exit", waitLimit, meta.PID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	removePIDFileIfMatches(pidFile, meta.PID)
 	if *jsonOut {
 		return writePrettyJSON(streams.out, map[string]any{
 			"status":   "stopped",
@@ -553,6 +659,89 @@ func cmdDown(args []string, streams ioStreams) error {
 		})
 	}
 	_, _ = fmt.Fprintf(streams.out, "midbox stopped (pid=%d)\n", meta.PID)
+	return nil
+}
+
+func cmdDownAll(streams ioStreams, waitLimit time.Duration, force bool, jsonOut bool) error {
+	instances := discoverGlobalInstances(context.Background())
+	if len(instances) == 0 {
+		if jsonOut {
+			return writePrettyJSON(streams.out, map[string]any{
+				"stopped": []map[string]any{},
+				"failed":  []map[string]any{},
+			})
+		}
+		_, _ = fmt.Fprintln(streams.out, "No running MidBox instances found.")
+		return nil
+	}
+
+	type stopOutcome struct {
+		inst    discoveredInstance
+		stopped bool
+		err     error
+	}
+	outcomes := make([]stopOutcome, len(instances))
+	var wg sync.WaitGroup
+	for i, inst := range instances {
+		wg.Add(1)
+		go func(idx int, target discoveredInstance) {
+			defer wg.Done()
+			meta := pidMetadata{PID: target.PID, Addr: target.Addr, WorkDir: target.WorkDir, Exe: target.exe}
+			stopped, err := stopMidboxProcess(target.PID, meta, target.PIDFile, waitLimit, force)
+			outcomes[idx] = stopOutcome{inst: target, stopped: stopped, err: err}
+		}(i, inst)
+	}
+	wg.Wait()
+
+	sort.Slice(outcomes, func(i, j int) bool {
+		return outcomes[i].inst.PID < outcomes[j].inst.PID
+	})
+
+	stoppedList := make([]map[string]any, 0, len(outcomes))
+	failedList := make([]map[string]any, 0)
+	var errMsgs []string
+	for _, o := range outcomes {
+		if o.err != nil {
+			failedList = append(failedList, map[string]any{
+				"pid":     o.inst.PID,
+				"addr":    o.inst.Addr,
+				"workdir": o.inst.WorkDir,
+				"error":   o.err.Error(),
+			})
+			errMsgs = append(errMsgs, fmt.Sprintf("pid=%d: %v", o.inst.PID, o.err))
+			continue
+		}
+		if o.stopped {
+			stoppedList = append(stoppedList, map[string]any{
+				"pid":      o.inst.PID,
+				"addr":     o.inst.Addr,
+				"workdir":  o.inst.WorkDir,
+				"pid_file": o.inst.PIDFile,
+			})
+		}
+	}
+
+	if jsonOut {
+		if len(failedList) > 0 {
+			return runtimeError("failed to stop %d MidBox instance(s): %s", len(failedList), strings.Join(errMsgs, "; "))
+		}
+		return writePrettyJSON(streams.out, map[string]any{
+			"stopped": stoppedList,
+			"failed":  failedList,
+		})
+	}
+
+	for _, s := range stoppedList {
+		_, _ = fmt.Fprintf(streams.out, "stopped midbox pid=%v addr=%v workdir=%v\n", s["pid"], s["addr"], s["workdir"])
+	}
+	if len(failedList) > 0 {
+		return runtimeError("failed to stop %d MidBox instance(s): %s", len(failedList), strings.Join(errMsgs, "; "))
+	}
+	if len(stoppedList) == 0 {
+		_, _ = fmt.Fprintln(streams.out, "No running MidBox instances found.")
+	} else {
+		_, _ = fmt.Fprintf(streams.out, "stopped %d MidBox instance(s)\n", len(stoppedList))
+	}
 	return nil
 }
 
@@ -581,9 +770,13 @@ Flags:
 func printDownHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: midbox down [flags]
 
-Gracefully stop a running MidBox daemon recorded in its PID file. Idempotent if not running.
+Gracefully stop a running MidBox daemon (local PID file by default, a specific instance via
+-i/--instance/--pid, or all instances via -a/--all). Idempotent if not running.
 
 Flags:
+  --instance, -i <sel>  Stop a discovered instance by PID, workdir, basename, or addr
+  --pid <pid>           Stop a discovered instance by PID
+  --all, -a             Stop all running MidBox instances on this machine
   --pid-file <path>     PID metadata file (default <data_dir>/midbox.pid)
   --config <path>       Path to midbox.json (env: MIDBOX_CONFIG)
   --data <dir>          Override root data directory

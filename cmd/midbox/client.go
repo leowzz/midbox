@@ -74,7 +74,7 @@ func wantsJSON(cmd string, args []string) bool {
 		if stopAtPositional && !strings.Contains(a, "=") {
 			// Skip the value token of known value-taking flags on `midbox redis`.
 			switch strings.TrimLeft(lower, "-") {
-			case "db", "addr", "ns", "project", "config", "timeout":
+			case "db", "addr", "ns", "project", "config", "timeout", "i", "instance", "pid":
 				i++
 			}
 		}
@@ -194,16 +194,21 @@ func defaultConfigPath() string {
 
 // commonClientFlags holds flags shared by all control-plane client commands.
 type commonClientFlags struct {
-	addr    string
-	ns      string
-	project string
-	config  string
-	jsonOut bool
-	timeout time.Duration
+	addr     string
+	instance string
+	pid      int
+	ns       string
+	project  string
+	config   string
+	jsonOut  bool
+	timeout  time.Duration
 }
 
 func (c *commonClientFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.addr, "addr", "", "Control plane address or URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)")
+	fs.StringVar(&c.instance, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)")
+	fs.StringVar(&c.instance, "i", "", "Alias for --instance")
+	fs.IntVar(&c.pid, "pid", 0, "Target MidBox instance by PID")
 	fs.StringVar(&c.ns, "ns", "", "Target namespace (env: MIDBOX_NS, default: active namespace)")
 	fs.StringVar(&c.project, "project", "", "Alias for --ns")
 	fs.StringVar(&c.config, "config", "", "Path to midbox.json for console_addr lookup (env: MIDBOX_CONFIG)")
@@ -297,13 +302,55 @@ func (c *commonClientFlags) resolveNS() string {
 	return strings.TrimSpace(os.Getenv("MIDBOX_NS"))
 }
 
-func (c *commonClientFlags) newClient() *apiClient {
-	baseURL, displayAddr := c.resolveAddr()
+func (c *commonClientFlags) resolveTargetAddr(ctx context.Context) (string, string, error) {
+	instSel := strings.TrimSpace(c.instance)
+	addrFlag := strings.TrimSpace(c.addr)
+
+	if c.pid < 0 {
+		return "", "", usageError("invalid --pid %d (must be positive)", c.pid)
+	}
+	if c.pid > 0 && instSel != "" {
+		return "", "", usageError("cannot specify both --pid and --instance")
+	}
+	if (c.pid > 0 || instSel != "") && addrFlag != "" {
+		return "", "", usageError("cannot combine --addr with --instance/--pid")
+	}
+	if addrFlag != "" {
+		base, disp := normalizeBaseURL(addrFlag)
+		return base, disp, nil
+	}
+	if c.pid > 0 || instSel != "" {
+		inst, _, err := resolveInstanceSelector(ctx, instSel, c.pid, true)
+		if err != nil {
+			return "", "", runtimeError("%v", err)
+		}
+		base, disp := normalizeBaseURL(inst.Addr)
+		return base, disp, nil
+	}
+	if strings.TrimSpace(os.Getenv("MIDBOX_ADDR")) == "" {
+		if envInst := strings.TrimSpace(os.Getenv("MIDBOX_INSTANCE")); envInst != "" {
+			inst, _, err := resolveInstanceSelector(ctx, envInst, 0, true)
+			if err != nil {
+				return "", "", runtimeError("%v", err)
+			}
+			base, disp := normalizeBaseURL(inst.Addr)
+			return base, disp, nil
+		}
+	}
+	base, disp := resolveConsoleAddr(c.addr, c.config)
+	return base, disp, nil
+}
+
+func (c *commonClientFlags) newClient() (*apiClient, error) {
+	baseURL, displayAddr, err := c.resolveTargetAddr(context.Background())
+	if err != nil {
+		return nil, err
+	}
 	timeout := c.timeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	return newAPIClient(baseURL, displayAddr, timeout)
+	return newAPIClient(baseURL, displayAddr, timeout), nil
 }
 
 // apiClient talks to the MidBox control-plane REST API.
