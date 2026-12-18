@@ -45,6 +45,7 @@ const KNOWN_MIDBOX_ENGINES: Record<string, string> = {
   s3: "S3",
   mqtt: "MQTT",
   smtp: "SMTP",
+  webhook: "Webhook",
   rabbitmq: "RabbitMQ",
   nats: "NATS",
   otlp: "OTLP",

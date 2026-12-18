@@ -153,6 +153,7 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 		{Meta: core.ServiceMeta{Type: "mongo", DefaultPort: 27017}, Host: "127.0.0.1", Port: 27017, State: core.StateRunning, Options: map[string]any{"default_db": "app"}},
 		{Meta: core.ServiceMeta{Type: "mqtt", DefaultPort: 1883}, Host: "127.0.0.1", Port: 1883, State: core.StateRunning, Options: map[string]any{"username": "u", "password": "p"}},
 		{Meta: core.ServiceMeta{Type: "smtp", DefaultPort: 1025}, Host: "127.0.0.1", Port: 1025, State: core.StateRunning},
+		{Meta: core.ServiceMeta{Type: "webhook", DefaultPort: 9789}, Host: "127.0.0.1", Port: 9789, State: core.StateRunning},
 		{Meta: core.ServiceMeta{Type: "rabbitmq", DefaultPort: 5672}, Host: "127.0.0.1", Port: 5672, State: core.StateRunning, Options: map[string]any{"username": "guest", "password": "guest", "vhost": "/"}},
 		{Meta: core.ServiceMeta{Type: "nats", DefaultPort: 4222}, Host: "127.0.0.1", Port: 4222, State: core.StateRunning, Options: map[string]any{"auth_token": "tok123"}},
 		{Meta: core.ServiceMeta{Type: "otlp", DefaultPort: 4318}, Host: "127.0.0.1", Port: 4318, State: core.StateRunning},
@@ -182,6 +183,9 @@ func TestEnvFormattingAndAllServices(t *testing.T) {
 		"SMTP_HOST":                   "127.0.0.1",
 		"SMTP_PORT":                   "1025",
 		"SMTP_URL":                    "smtp://127.0.0.1:1025",
+		"WEBHOOK_HOST":                "127.0.0.1",
+		"WEBHOOK_PORT":                "9789",
+		"WEBHOOK_URL":                 "http://127.0.0.1:9789",
 		"AMQP_URL":                    "amqp://127.0.0.1:5672/",
 		"RABBITMQ_URL":                "amqp://127.0.0.1:5672/",
 		"NATS_URL":                    "nats://127.0.0.1:4222",
@@ -364,6 +368,12 @@ func TestOfflineCommandsAndErrors(t *testing.T) {
 	code, out, errOut = run("describe", "smtp", "--json")
 	if code != exitOK || !strings.Contains(out, `"send_test"`) {
 		t.Fatalf("describe smtp --json failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// describe webhook --json
+	code, out, errOut = run("describe", "webhook", "--json")
+	if code != exitOK || !strings.Contains(out, `"verify_signature"`) || !strings.Contains(out, `"WEBHOOK_URL"`) {
+		t.Fatalf("describe webhook --json failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Usage error with --json emits JSON to stderr and exits 2.

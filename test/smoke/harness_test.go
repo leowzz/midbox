@@ -28,6 +28,7 @@ import (
 	"github.com/leo/midbox/internal/services/redis"
 	"github.com/leo/midbox/internal/services/s3"
 	"github.com/leo/midbox/internal/services/smtp"
+	"github.com/leo/midbox/internal/services/webhook"
 )
 
 // smokeEnv hosts an isolated, real MidBox control plane (Supervisor + Console HTTP Server)
@@ -67,6 +68,7 @@ func buildSmokeRegistry() *core.Registry {
 	reg.MustRegister(nats.New)
 	reg.MustRegister(otlp.New)
 	reg.MustRegister(postgres.New)
+	reg.MustRegister(webhook.New)
 	return reg
 }
 

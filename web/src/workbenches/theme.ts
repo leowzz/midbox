@@ -12,6 +12,7 @@ import {
   Search,
   Send,
   Waves,
+  Webhook,
   Zap,
 } from "lucide-react";
 
@@ -84,6 +85,13 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
     colorVar: "var(--engine-smtp)",
     icon: Mail,
     primitiveLabel: "SplitBrowser + MailViewer",
+  },
+  webhook: {
+    shortCode: "WH",
+    navLabel: "Webhook",
+    colorVar: "var(--engine-webhook)",
+    icon: Webhook,
+    primitiveLabel: "SplitBrowser + Rules + Replay",
   },
   rabbitmq: {
     shortCode: "RM",

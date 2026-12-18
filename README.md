@@ -35,6 +35,7 @@
 | **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML + SigV4 / 预签名 | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
 | **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS `/mqtt`） | Topic Trie 路由 + `retained.json` & `sessions.json` 持久化 | Live Stream / Retained / Clients |
 | **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（宽松 `AUTH`） | 原子 `.eml` 文件 + `index.jsonl` 索引与淘汰 | Inbox（HTML/文本/附件/OTP）/ Send Test |
+| **Webhook Catcher**（`webhook`） | `:9789` | HTTP / HTTPS（同端口自动 TLS） | `bodies/*.bin` + `index.jsonl` + `rules.json` | Requests / Rules（故障注入与转发）/ Replay |
 | **RabbitMQ (AMQP)**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish & Activity |
 | **NATS Core**（`nats`） | `:4222` | Core NATS Wire（`*`/`>`、Queue Group、`HPUB`/`HMSG`） | Subject Trie 路由 + 历史环形日志 `history.jsonl` | Live Stream / Subscriptions / Clients |
 | **OTLP Telemetry**（`otlp`） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL + 自监控 | Traces Waterfall / Metrics / Logs |
@@ -53,7 +54,7 @@ make build
 ./dist/midbox serve
 
 # 指定启动多个中间件
-./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp
+./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,rabbitmq,nats,otlp
 
 # 仅启动控制面，按需在控制台手动开启中间件
 ./dist/midbox serve --no-autostart
@@ -103,6 +104,7 @@ eval "$(./dist/midbox env --format export)"
 ./dist/midbox snapshot apply postgres before-mig  # 亚秒级 CoW 回滚（自动备份 _last）
 ./dist/midbox runtime status postgres --version 18
 ./dist/midbox mail otp                            # 直接提取最近邮件里的登录验证码
+./dist/midbox webhook wait --path /hooks/orders   # 阻塞等待匹配的 HTTP/HTTPS Webhook 回调
 ./dist/midbox otlp traces --status error --json   # 排查报错链路与日志
 
 # 6. Agent 单次自发现（离线返回全部命令、服务默认端口、配置项与 Inspector 动作）
@@ -130,11 +132,12 @@ internal/services/mqtt/     嵌入式 MQTT Broker (MQTT v3.1.1 & v5 / Topic Trie
 internal/services/es/       嵌入式 Elasticsearch (ES HTTP JSON / Inverted Index / BM25)
 internal/services/mongo/    嵌入式 MongoDB (OP_MSG / OP_COMPRESSED / BSON / Secondary & TTL Index)
 internal/services/smtp/     嵌入式 SMTP 邮件捕获 (SMTP/ESMTP / MIME / OTP 提取 / .eml 存储)
+internal/services/webhook/  嵌入式 HTTP/HTTPS Webhook 捕获器 (路径规则 / 延迟与顺序故障注入 / Challenge 回显 / 签名诊断 / Replay / Wait)
 internal/services/rabbitmq/ 嵌入式 RabbitMQ (AMQP 0-9-1 / Exchange & Queue / QoS / DLX / WAL)
 internal/services/nats/     嵌入式 Core NATS (Subject Trie / Queue Group / Headers / Request-Reply)
 internal/services/otlp/     嵌入式 OTLP/HTTP 遥测接收器 (JSON & Protobuf / MidBox 自监控)
 web/src/workbenches/        按引擎懒加载的统一 Web 控制台工作台 (React 19 + Vite)
-test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 11 款中间件)
+test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 12 款中间件)
 docs/                       功能与兼容边界清单、冒烟测试规范、性能与资源占用基准
 ```
 

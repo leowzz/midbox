@@ -9,6 +9,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     s3: "内置兼容 S3 协议的对象存储，支持流式落盘、分片上传与预签名 URL（支持任意凭据或匿名访问）。",
     mqtt: "内置 MQTT v3.1.1 / v5.0 Broker，支持主题字典树路由、QoS 0/1/2、保留消息持久化、共享订阅与 WebSocket 传输。",
     smtp: "内置 SMTP/ESMTP 邮件捕获器，支持 MIME 解析、附件下载、验证码提取、HTML 预览与 .eml 持久化存储。",
+    webhook: "内置 HTTP/HTTPS Webhook 捕获器与轻量响应桩，支持路径规则、延迟与顺序故障注入、Challenge 回显、签名诊断、一键重放与 CLI 阻塞等待。",
     rabbitmq: "内置 AMQP 0-9-1 Broker，支持 direct/fanout/topic/headers 交换机、持久化队列、QoS 预取、发布确认、死信交换机与 WAL 持久化。",
     nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
     otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
@@ -24,6 +25,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     s3: "Embedded S3-compatible object storage with streaming disk blobs, multipart uploads, and presigned URLs (accepts any credentials or anonymous requests).",
     mqtt: "Embedded MQTT v3.1.1 & v5.0 broker with Topic Trie routing, QoS 0/1/2, retained persistence, shared subscriptions, and WebSocket transport.",
     smtp: "Embedded SMTP/ESMTP mail catcher with MIME parsing, attachment download, OTP code extraction, HTML preview, and persistent .eml storage.",
+    webhook: "Embedded HTTP/HTTPS webhook catcher and lightweight response stub with path rules, delay/failure injection, challenge echo, signature diagnostics, replay, and blocking wait.",
     rabbitmq: "Embedded AMQP 0-9-1 broker supporting direct/fanout/topic/headers exchanges, durable queues, QoS prefetch, publisher confirms, dead-letter exchanges, and WAL persistence.",
     nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
     otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
@@ -148,6 +150,32 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "smtp.persist": {
       label: "持久化邮件",
       description: "在 DataDir 下持久化原始 .eml 文件与 index.jsonl，重启后保留。",
+    },
+
+    // Webhook
+    "webhook.max_requests": {
+      label: "最大保留请求数",
+      description: "淘汰最旧记录前最多保留的捕获 HTTP 请求数（10 - 50000）。",
+    },
+    "webhook.max_body_mb": {
+      label: "单条请求体上限（MB）",
+      description: "单条请求最多读取并保存的 Body 大小（1 - 64 MB）。",
+    },
+    "webhook.default_status": {
+      label: "默认状态码",
+      description: "未命中任何规则时返回的默认 HTTP 状态码（100 - 599）。",
+    },
+    "webhook.default_content_type": {
+      label: "默认 Content-Type",
+      description: "未命中规则时返回的默认响应 Content-Type 头。",
+    },
+    "webhook.default_body": {
+      label: "默认响应体",
+      description: "未命中规则时返回的默认响应体内容。",
+    },
+    "webhook.persist": {
+      label: "持久化请求与规则",
+      description: "将捕获的请求体、index.jsonl 与 rules.json 持久化到 DataDir，重启后保留。",
     },
 
     // RabbitMQ
@@ -278,6 +306,30 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "postgres.max_connections": {
       label: "Max Connections",
       description: "Maximum concurrent client connections allowed by PostgreSQL.",
+    },
+    "webhook.max_requests": {
+      label: "Max Requests",
+      description: "Maximum captured HTTP requests retained before evicting oldest (10 - 50000).",
+    },
+    "webhook.max_body_mb": {
+      label: "Max Body Size (MB)",
+      description: "Maximum captured request body size in megabytes (1 - 64).",
+    },
+    "webhook.default_status": {
+      label: "Default Status Code",
+      description: "HTTP status code returned when no rule matches (100 - 599).",
+    },
+    "webhook.default_content_type": {
+      label: "Default Content-Type",
+      description: "Default Content-Type header when no rule matches.",
+    },
+    "webhook.default_body": {
+      label: "Default Response Body",
+      description: "Default response payload returned when no rule matches.",
+    },
+    "webhook.persist": {
+      label: "Persist Requests & Rules",
+      description: "Persist captured request bodies, index.jsonl, and rules.json under DataDir across restarts.",
     },
   },
 };

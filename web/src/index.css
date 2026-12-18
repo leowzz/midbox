@@ -50,6 +50,7 @@
   --engine-mongo: #16a34a;
   --engine-s3: #ea580c;
   --engine-smtp: #0891b2;
+  --engine-webhook: #e11d48;
   --engine-rabbitmq: #c2410c;
   --engine-nats: #0284c7;
   --engine-otlp: #4f46e5;
@@ -122,6 +123,7 @@
   --engine-mongo: #4ade80;
   --engine-s3: #fb923c;
   --engine-smtp: #22d3ee;
+  --engine-webhook: #fb7185;
   --engine-rabbitmq: #ff7833;
   --engine-nats: #38bdf8;
   --engine-otlp: #818cf8;

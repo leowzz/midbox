@@ -1,8 +1,8 @@
 # MidBox 中间件能力矩阵（与官方横向对比）
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **11 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本机开发、内网 dev 联调与 CI 集成测试场景下快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **12 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本机开发、内网 dev 联调与 CI 集成测试场景下快速评估兼容性。
 
-> **设计规范（内网 Dev 零鉴权模式）**：MidBox 仅面向本机与内网开发环境调试使用，**全部 11 款中间件与 Console 控制面均刻意不做任何鉴权校验**。客户端传入的任意用户名、密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 头或 AMQP vhost 都会被**直接忽略并按协议放行**，替换某开发环境组件时只需把 IP/端口指向 MidBox 即可（无需删改业务侧原有认证配置）。严禁将 MidBox 直接暴露至公网或用于生产环境。
+> **设计规范（内网 Dev 零鉴权模式）**：MidBox 仅面向本机与内网开发环境调试使用，**全部 12 款中间件与 Console 控制面均刻意不做任何鉴权校验**。客户端传入的任意用户名、密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 头或 AMQP vhost 都会被**直接忽略并按协议放行**，替换某开发环境组件时只需把 IP/端口指向 MidBox 即可（无需删改业务侧原有认证配置）。严禁将 MidBox 直接暴露至公网或用于生产环境。
 
 ## 状态图例
 
@@ -29,8 +29,9 @@
 | **NATS Core**（`nats`） | NATS Server 2.x（Core NATS） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` 环形日志 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups 轮询、`PUB`/`HPUB` + `NATS/1.0` Headers、`UNSUB max_msgs`、`echo:false`、Request-Reply、`503 No Responders` 及任意 token/账密/JWT 宽松放行；无 JetStream、集群/Leaf Nodes |
 | **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector（OTLP/HTTP v1） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL | OTel SDK（Go/Python/Node/Java）、`curl` | 支持 `/v1/traces`、`/v1/metrics`（Gauge/Sum/Histogram）、`/v1/logs`（JSON/手写 Protobuf/gzip/CORS）及 MidBox 零开销自监控（进程/服务指标、控制台 Trace 与 slog 镜像）；无 OTLP/gRPC `:4317`、PromQL/TraceQL |
 | **PostgreSQL**（`postgres`） | PostgreSQL 16 / 17 / 18（托管原生进程） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 原生 PGDATA + CoW 目录快照（APFS/reflink） | `psql`、`pgx`、`lib/pq`、`psycopg`、`pg`、JDBC | 100% 原生 PostgreSQL SQL/JSONB/事务/外键/索引 + `trust` 零鉴权 + 同端口 SSL/TLS + 亚秒级 CoW 快照与回滚（自动 `clean` 基线与 `_last` 备份）；单节点开发态，需本地或自动缓存 PG 运行时 |
+| **Webhook Catcher**（`webhook`） | Webhook.site / RequestBin / Beeceptor（本地直替） | `:9789` | HTTP/1.1 & HTTPS（同端口自动 TLS） | `bodies/*.bin` + `index.jsonl` + `rules.json` | `curl`、`fetch`、`net/http`、`requests`、`midbox webhook` | 零配置全量捕获任意 HTTP/HTTPS 回调、路径规则（状态码/延迟/`fail_first_n` 故障注入/Challenge 回显/透明转发）、签名诊断（GitHub/Stripe/Svix/HMAC）、一键重放与 `midbox webhook wait` 阻塞等待；不做公网穿透隧道与重型脚本 Mock 编排 |
 
-### 全局通用边界（全部 11 款引擎适用）
+### 全局通用边界（全部 12 款引擎适用）
 
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -261,6 +262,24 @@
 | **CoW 快照与快速回滚** | 依赖手工 `pg_dump`/LVM/ZFS/容器镜像 | **✅ 一等内置能力** | ✅ 首次 `initdb` 并创建默认库后自动捕获 `clean` 系统基线快照；支持 `midbox snapshot list\|create\|apply\|delete` 与控制台一键操作。macOS APFS 使用 `cp -cRp`、Linux 使用 `cp --reflink=always` 实现零拷贝 CoW 克隆（不支持文件系统自动回退纯 Go 拷贝）；执行快照/回滚时自动 Quiesce 优雅停库 -> 原子目录切换 -> 重启就绪，回滚时自动保存 `_last` 备份，若切换或重启失败自动恢复原 `active/` 目录 |
 | **鉴权与开发态调优** | `scram-sha-256`、`pg_hba.conf`、强落盘刷盘 | **🟡 开发态调优** | ✅ 遵循 MidBox 开发态零鉴权约定：`initdb --auth=trust` 并生成 `trust` 规则 `pg_hba.conf`（任意密码直接放行）；默认开启开发态极速配置（`fsync = off`、`synchronous_commit = off`、`full_page_writes = off`、`shared_buffers = 32MB`）；新建命名空间或目标端口被占用时自动递增分配可用端口；启动前精准识别 `postmaster.pid`，自动清理 PID 复用锁文件并优雅回收 `PPID == 1` 孤儿进程<br>❌ 不做密码/角色访问控制与生产级崩溃刷盘保证 |
 | **高可用与多节点** | 流复制、逻辑复制槽集群、Patroni/HA | **❌ 不支持** | 单机单实例开发/CI 定位；线上生产环境请直接使用官方 PostgreSQL 或托管数据库服务 |
+
+---
+
+## 12. Webhook Catcher（`webhook`）— 对标 Webhook.site / RequestBin / Beeceptor（本地直替）
+
+- **默认地址**：`127.0.0.1:9789`（HTTP/1.1 与 HTTPS 同端口自动识别，复用 MidBox Dev Root CA）
+- **配置参数（`Options`）**：`max_requests`（int `10-50000`，默认 `500`）、`max_body_mb`（int `1-64`，默认 `4`）、`default_status`（int `100-599`，默认 `200`）、`default_content_type`（string，默认 `application/json`）、`default_body`（string，默认 `{"ok":true}`）、`persist`（bool，默认 `true`）
+- **控制台工作台（`webhook`）**：Requests（`SplitBrowser` 捕获列表、方法过滤、自动刷新、Pretty JSON / Raw / Headers / Query / Response / Replays 详情、现场签名校验、一键 Copy cURL 与 Replay 抽屉）、Rules（`ResourceTable` 规则管理与 `SlideDrawer` 规则编辑器）、Quick Start（实时指标、`seed_demo`、`curl`/Agent `wait`/多语言示例）及底部 `⌘J` Quick Send 面板。
+
+### 与常见 Webhook 调试工具横向对比
+
+| 能力模块 | 常见 Webhook 调试/Mock 工具能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **零配置捕获与双协议** | 任意路径捕获 HTTP/HTTPS、完整 Header/Query/Body | **✅ 已支持** | ✅ 无需预先创建端点，任意方法与路径直接捕获并返回配置默认响应（附带 `X-Midbox-Webhook-ID`）；同端口自动支持明文 HTTP 与 HTTPS（Dev Root CA）；保留原始 Body 字节（有界截断防 OOM）并自动格式化 JSON / 识别二进制 Base64 |
+| **路径规则与故障注入** | 自定义状态码/响应体、延迟、重试故障模拟、Challenge 回显 | **✅ 已支持** | ✅ 支持 `prefix`/`exact`/`wildcard` 路径与方法匹配；支持自定义状态码、响应头、响应体、`delay_ms`（0-30000 ms）、`fail_first_n`（前 N 次返回故障状态码，随后恢复正常，支持 `reset_rule` 重置计数）及 `echo_field`（自动回显 Query 或 JSON Challenge 字段） |
+| **重放与透明旁路转发** | 重放到本机调试服务、实时转发代理 | **✅ 已支持** | ✅ 支持将任意捕获请求原样或微调后重放到任意本机/内网 URL 并记录每次重放历史（状态码/耗时/响应体）；规则配置 `forward_url` 时实时透明转发并带 `X-Midbox-Webhook-Hop` 环路防护 |
+| **签名诊断与 CLI 阻塞等待** | 校验常见 Webhook 签名、自动化测试断言 | **✅ 已支持** | ✅ 严格遵守零鉴权不拦截原则，提供纯诊断式签名校验（支持 `auto`/`hmac-sha256`/`github`/`stripe`/`svix`）；提供 `midbox webhook wait --path ... --wait 10s` 零轮询阻塞等待与 `midbox webhook rule/replay/send` 快捷命令 |
+| **公网隧道与重型 Mock** | 公网暴露 URL（ngrok/cloudflared）、OpenAPI/JS 脚本编排 | **❌ 刻意不做** | 专注本机、内网与 CI 离线闭环；如需接收公网回调可将现有隧道工具指向 `:9789` |
 
 ---
 

@@ -36,6 +36,7 @@ const TYPE_PRIORITY: Record<string, number> = {
   mqtt: 33,
   otlp: 40,
   smtp: 41,
+  webhook: 42,
 };
 
 function resolveGroupId(category: string): ServiceGroupId {

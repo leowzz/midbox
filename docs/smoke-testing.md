@@ -10,7 +10,7 @@ MidBox 在 `test/smoke/` 下提供纯 Go 标准库（零外部 Go 测试依赖�
 | :--- | :--- | :--- |
 | **工程门禁（Harness）** | `make harness` | 串联 `check-size`（<= 800 行）、`check-arch`（架构边界红线）、`go vet ./...`、`check-cross`（`darwin/arm64` + `linux/amd64` + `windows/amd64` 零 CGO 编译）与 `typecheck-ui` |
 | **纯离线单元测试** | `make test-unit` | `go test -race ./cmd/... ./internal/... ./scripts/...`；排除 `test/smoke`，无网络下载依赖；本机无 PG 二进制时原生生命周期单测安全跳过 |
-| **内置引擎冒烟测试** | `make smoke-embedded` | 运行控制面与全部 10 个纯 Go 内置引擎（跳过 `TestSmokePostgres`）；**完全离线、零外部二进制、全量应在 10 秒内通过** |
+| **内置引擎冒烟测试** | `make smoke-embedded` | 运行控制面与全部 11 个纯 Go 内置引擎（跳过 `TestSmokePostgres`）；**完全离线、零外部二进制、全量应在 10 秒内通过** |
 | **托管原生引擎冒烟测试** | `make smoke-native` | 验证 `TestSmokePostgres` 等托管原生引擎；优先复用本地运行时缓存（`~/.midbox/runtimes` 或 `MIDBOX_RUNTIME_DIR`），设置 `MIDBOX_REQUIRE_NATIVE_PG=1` 时若运行时不可用**必须直接失败（`t.Fatalf`），严禁静默跳过**，并严格验证子进程退出与清理 |
 
 ## 运行方式
@@ -42,6 +42,7 @@ go test -race -v ./test/smoke -run TestSmokeMongo
 go test -race -v ./test/smoke -run TestSmokeS3
 go test -race -v ./test/smoke -run TestSmokeMQTT
 go test -race -v ./test/smoke -run TestSmokeSMTP
+go test -race -v ./test/smoke -run TestSmokeWebhook
 go test -race -v ./test/smoke -run TestSmokeRabbitMQ
 go test -race -v ./test/smoke -run TestSmokeNATS
 go test -race -v ./test/smoke -run TestSmokeOTLP
@@ -75,6 +76,7 @@ go test -race -count=2 ./test/smoke -skip TestSmokePostgres
 | `s3_smoke_test.go`<br>`TestSmokeS3` | Embedded | 真实 S3 HTTP XML：Bucket `PUT`/`HEAD`/`GET`/`DELETE`、Object `Put`/`Get`/`Head`/`Delete`、附加校验和（`CRC32`/`SHA256` 正常与 `400 BadDigest`）、Object Tagging（`?tagging` 与 `x-amz-tagging-count`）、单段与多段 `Range`（`206`/`multipart/byteranges`）、条件请求（`If-None-Match` / `If-Modified-Since` `304`）、`CopyObject`、`ListObjectsV2`（prefix + delimiter）、批量 `DeleteObjects`、Multipart 完整流程与复合 ETag、AWS SigV4 Header 验签、预签名 GET URL、浏览器预签名 `POST` 表单上传、Object Versioning（`?versioning`/多版本/`DeleteMarker`/`?versions`） | `buckets`、`list_objects`、`put_object`、`presign`、`seed_demo` | `restartService` 后校验对象实体文件与元数据日志恢复 |
 | `mqtt_smoke_test.go`<br>`TestSmokeMQTT` | Embedded | 真实 MQTT TCP 与 WebSocket：v3.1.1 & v5.0 `CONNECT`/`CONNACK`、`SUBSCRIBE`（`+`/`#` 通配符与 `$share/` 共享订阅）、`PUBLISH` QoS 0/1/2 完整握手、Retained 消息、异常断连 LWT 与 v5 `WillDelayInterval` 延迟遗嘱、持久会话离线入队与 v5 `ReceiveMaximum` 窗口流控、RFC 6455 `/mqtt` WebSocket 升级与收发 | `publish`、`messages`、`retained`、`clients`、`seed_demo` | `restartService` 后校验 `retained.json` 保留消息及 `sessions.json` 持久会话/订阅/离线队列恢复 |
 | `smtp_smoke_test.go`<br>`TestSmokeSMTP` | Embedded | 真实 SMTP/ESMTP TCP：`net/smtp.SendMail` 与原始 TCP 多段 MIME（HTML + 纯文本 + RFC 2047 UTF-8 主题 + 附件）、`503` 命令顺序校验、`AUTH PLAIN`/`LOGIN` 鉴权强制（`530`/`535`）与 OTP 验证码提取 | `messages`、`get`、`attachment`、`send_test`、`mark_read`、`delete`、`seed_demo`、`stats` | `restartService` 后校验 `<DataDir>/messages/*.eml` 与 `index.jsonl` 邮件及附件恢复 |
+| `webhook_smoke_test.go`<br>`TestSmokeWebhook` | Embedded | 真实 HTTP 与同端口 HTTPS（Dev Root CA）：默认 Catch-All、`wildcard` 路径规则、`fail_first_n` 顺序故障注入、GitHub 签名诊断与 Challenge 回显 | `get`、`save_rule`、`wait`（阻塞唤醒）、`replay`（转发至下游）、`seed_demo`、`stats`、`rules` | `restartService` 后校验 `bodies/*.bin`、`index.jsonl` 与 `rules.json` 完整恢复 |
 | `rabbitmq_smoke_test.go`<br>`TestSmokeRabbitMQ` | Embedded | 真实 AMQP 0-9-1 TCP：`Connection.Start`/`Tune`/`Open` 与 `403 ACCESS_REFUSED` 鉴权拒绝、`direct`/`fanout`/`topic` 路由、`Basic.Consume` + `Basic.Qos` 预取、`Ack`/`Nack`（`requeue` 与死信队列 DLX）、`Confirm.Select` 发布确认 | `overview`、`exchanges`、`queues`、`bindings`、`publish`、`peek`、`seed_demo` | `restartService` 后校验 `topology.json` 与 `messages.wal`/`messages.snap` 队列拓扑和持久化消息恢复 |
 | `nats_smoke_test.go`<br>`TestSmokeNATS` | Embedded | 真实 Core NATS TCP：`INFO`/`CONNECT` 与 `auth_token`/`user`/`pass` 认证、`*`/`>` 通配符、Queue Group 负载均衡、`echo:false`、`UNSUB max_msgs`、`HPUB`/`HMSG` 头传递与非 Header 订阅者降级、Request-Reply 与 `503 No Responders` | `messages`、`publish`、`request`、`subscriptions`、`clients`、`kick_client`、`seed_demo` | `restartService` 后校验 `history.jsonl` 历史消息恢复 |
 | `otlp_smoke_test.go`<br>`TestSmokeOTLP` | Embedded | 真实 OTLP/HTTP：`/health` 与 `/`、JSON + gzip 与手写 Protobuf v1 摄入 `/v1/traces`/`/v1/metrics`/`/v1/logs`、MidBox 自监控（`midbox.*` 宿主与服务指标、控制台 HTTP 与生命周期 Trace/Log，且验证重复查 OTLP 与 `/api/health` 无反馈死循环） | `summary`、`traces`、`trace`（Waterfall 深度）、`metrics`、`logs`、`seed_demo` | `restartService` 后校验 `traces.jsonl`/`metrics.jsonl`/`logs.jsonl` 遥测数据恢复 |

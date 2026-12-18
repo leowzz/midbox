@@ -29,6 +29,7 @@ import (
 	"github.com/leo/midbox/internal/services/redis"
 	"github.com/leo/midbox/internal/services/s3"
 	"github.com/leo/midbox/internal/services/smtp"
+	"github.com/leo/midbox/internal/services/webhook"
 )
 
 var version = "0.1.0"
@@ -91,7 +92,7 @@ func runCLI(args []string, streams ioStreams) int {
 			err := usageError("command %q does not accept a target instance PID", sub)
 			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
 			return exitCodeForError(err)
-		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "mail", "otlp", "down":
+		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "mail", "webhook", "otlp", "down":
 			injected := injectLeadingPID(sub, first, subArgs)
 			if err := dispatchCommand(sub, injected, streams); err != nil {
 				writeErrorOutput(streams.err, wantsJSON(sub, injected), err)
@@ -150,6 +151,8 @@ func dispatchCommand(cmd string, args []string, streams ioStreams) error {
 		return cmdRuntime(args, streams)
 	case "mail":
 		return cmdMail(args, streams)
+	case "webhook":
+		return cmdWebhook(args, streams)
 	case "otlp":
 		return cmdOTLP(args, streams)
 	default:
@@ -180,7 +183,7 @@ func injectLeadingPID(sub, pidStr string, subArgs []string) []string {
 		out = append(out, subArgs[0], "--pid", pidStr)
 		out = append(out, subArgs[1:]...)
 		return out
-	case "mail", "otlp":
+	case "mail", "webhook", "otlp":
 		if len(subArgs) > 0 && (subArgs[0] == "-h" || subArgs[0] == "--help" || subArgs[0] == "help") {
 			return subArgs
 		}
@@ -237,6 +240,7 @@ Inspection & Agent Shortcuts:
   snapshot    Manage CoW data snapshots (list | create | apply | delete)
   runtime     Manage local native runtimes offline (list | status | install | import | remove)
   mail        Inspect caught SMTP emails & extract OTP (midbox mail otp)
+  webhook     Inspect HTTP webhooks, wait for callbacks, replay & manage rules
   otlp        Query OpenTelemetry traces, metrics, and logs
 
 Other:
@@ -272,7 +276,7 @@ func cmdServe(args []string, streams ioStreams) error {
 	projectFlag := fs.String("project", "", "Alias for --ns")
 	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:20480)")
 	dataDir := fs.String("data", "", "Override root data directory")
-	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,postgres,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp)")
+	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,rabbitmq,nats,otlp)")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
 	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
 	pidFileFlag := fs.String("pid-file", "", "Optional PID metadata file path (default: <data_dir>/midbox.pid)")
@@ -473,5 +477,6 @@ func buildRegistry() *core.Registry {
 	reg.MustRegister(nats.New)
 	reg.MustRegister(otlp.New)
 	reg.MustRegister(postgres.New)
+	reg.MustRegister(webhook.New)
 	return reg
 }

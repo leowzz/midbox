@@ -541,6 +541,29 @@ func (c *autoTLSConn) Close() error {
 	return c.raw.Close()
 }
 
+func (c *autoTLSConn) IsTLS() bool {
+	if ptr := c.active.Load(); ptr != nil {
+		_, ok := (*ptr).(*tls.Conn)
+		return ok
+	}
+	return false
+}
+
+// IsTLSConn reports whether conn is a TLS connection, including lazy AutoTLSListener connections
+// once their first Read has completed.
+func IsTLSConn(conn net.Conn) bool {
+	if conn == nil {
+		return false
+	}
+	if _, ok := conn.(*tls.Conn); ok {
+		return true
+	}
+	if detector, ok := conn.(interface{ IsTLS() bool }); ok {
+		return detector.IsTLS()
+	}
+	return false
+}
+
 func (c *autoTLSConn) LocalAddr() net.Addr                { return c.raw.LocalAddr() }
 func (c *autoTLSConn) RemoteAddr() net.Addr               { return c.raw.RemoteAddr() }
 func (c *autoTLSConn) SetDeadline(t time.Time) error      { return c.raw.SetDeadline(t) }

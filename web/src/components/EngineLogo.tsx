@@ -160,6 +160,23 @@ export function EngineLogo({ type, size = 20, className = "" }: EngineLogoProps)
         </svg>
       );
 
+    case "webhook":
+      // Clean geometric webhook trio-node mark on rose accent badge
+      return (
+        <svg {...baseProps}>
+          <rect x="3" y="3" width="18" height="18" rx="4.2" fill="#E11D48" />
+          <path
+            d="M12 7.5V11.2M12 11.2L8.4 15.2M12 11.2L15.6 15.2"
+            stroke="#FFE4E6"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+          <circle cx="12" cy="7.4" r="2.1" fill="#FFFFFF" />
+          <circle cx="8.2" cy="15.5" r="2.1" fill="#FFFFFF" />
+          <circle cx="15.8" cy="15.5" r="2.1" fill="#FFFFFF" />
+        </svg>
+      );
+
     case "rabbitmq":
     case "amqp":
       // Official-style RabbitMQ iconic twin-ear orange block mark

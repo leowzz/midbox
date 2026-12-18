@@ -138,6 +138,7 @@ func buildFullDescription() fullDescription {
 			{Name: "snapshot", Usage: "midbox snapshot <list|create|apply|delete> [service] [name] [--desc \"...\"] [--overwrite] [--ns ...] [--json]", Summary: "Manage instant CoW snapshots and fast rollback for snapshot-capable services"},
 			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove> [postgres] [--version 18] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes offline (no running daemon required)"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
+			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id>|send|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay, and manage rules"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
 			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
 			{Name: "describe", Usage: "midbox describe [service] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
@@ -163,6 +164,8 @@ func serviceEnvVarNames(svc string) []string {
 		return []string{"MQTT_URL", "MQTT_WS_URL"}
 	case "smtp":
 		return []string{"SMTP_HOST", "SMTP_PORT", "SMTP_URL"}
+	case "webhook":
+		return []string{"WEBHOOK_HOST", "WEBHOOK_PORT", "WEBHOOK_URL"}
 	case "rabbitmq":
 		return []string{"AMQP_URL", "RABBITMQ_URL"}
 	case "nats":
@@ -182,6 +185,8 @@ func serviceShortcuts(svc string) []string {
 		return []string{"midbox redis [--db N] <CMD> [ARGS...]"}
 	case "smtp":
 		return []string{"midbox mail [list|get <id>|otp|send|clear]"}
+	case "webhook":
+		return []string{"midbox webhook [list|get <id>|wait|replay <id>|send|rule|clear]"}
 	case "otlp":
 		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
 	case "postgres":
@@ -280,6 +285,23 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "clear", Summary: "Delete all caught emails"},
 			{Action: "stats", Summary: "Inbox counters and config"},
 			{Action: "seed_demo", Summary: "Seed demo emails including OTP samples"},
+		}
+	case "webhook":
+		return []inspectActionDesc{
+			{Action: "requests", Params: []string{"q", "method", "path", "status", "rule_id", "limit", "offset"}, Summary: "List captured webhook requests (newest first)"},
+			{Action: "get", Params: []string{"id"}, Summary: "Get full request headers, query, body, response, and replays"},
+			{Action: "wait", Params: []string{"path", "method", "q", "since_id", "timeout_ms"}, Summary: "Block until a matching webhook request arrives"},
+			{Action: "replay", Params: []string{"id", "target_url", "method", "headers", "body"}, Summary: "Replay a captured request to a target URL"},
+			{Action: "send_test", Params: []string{"method", "path", "content_type", "headers", "body"}, Summary: "Send a real test HTTP request to the local Webhook Catcher"},
+			{Action: "rules", Summary: "List configured response/fault-injection rules"},
+			{Action: "save_rule", Params: []string{"id", "name", "enabled", "method", "path_pattern", "match_type", "status_code", "body", "delay_ms", "fail_first_n", "fail_status", "echo_field", "forward_url", "secret", "sig_scheme"}, Summary: "Create or update a webhook response rule"},
+			{Action: "delete_rule", Params: []string{"id"}, Summary: "Delete a response rule"},
+			{Action: "reset_rule", Params: []string{"id"}, Summary: "Reset rule hit counter(s)"},
+			{Action: "verify_signature", Params: []string{"id", "secret", "scheme"}, Summary: "Verify a captured request signature against a secret"},
+			{Action: "delete", Params: []string{"id"}, Summary: "Delete one captured request"},
+			{Action: "clear", Summary: "Delete all captured requests"},
+			{Action: "stats", Summary: "Request/rule counters and active config"},
+			{Action: "seed_demo", Summary: "Seed demo webhook rules and sample callbacks"},
 		}
 	case "rabbitmq":
 		return []inspectActionDesc{

@@ -66,6 +66,7 @@ var (
 		"s3":       {},
 		"mqtt":     {},
 		"smtp":     {},
+		"webhook":  {},
 		"rabbitmq": {},
 		"nats":     {},
 		"otlp":     {},

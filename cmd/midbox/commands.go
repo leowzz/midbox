@@ -515,6 +515,12 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "SMTP_PORT", Value: portStr},
 			{Key: "SMTP_URL", Value: "smtp://" + hostPort},
 		}
+	case "webhook":
+		return []envEntry{
+			{Key: "WEBHOOK_HOST", Value: host},
+			{Key: "WEBHOOK_PORT", Value: portStr},
+			{Key: "WEBHOOK_URL", Value: "http://" + hostPort},
+		}
 	case "rabbitmq":
 		vhost := strings.TrimSpace(optStr(svc.Options, "vhost", "/"))
 		u := url.URL{
