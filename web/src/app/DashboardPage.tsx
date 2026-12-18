@@ -22,7 +22,6 @@ import {
   StatusDot,
   StatusPill,
 } from "@/components/ui";
-import { KeyValueTable } from "@/components/workbench";
 import { getEngineVisual } from "@/workbenches/theme";
 
 // --- Self-Monitoring Dashboard API Types ---
@@ -243,6 +242,45 @@ function serviceEntryKey(entry: DashboardServiceEntry): string {
   return entry.project ? `${entry.project}::${entry.service}` : entry.service;
 }
 
+function AttrKeyValueTable({
+  rows,
+  keyHeader = "Key",
+  valueHeader = "Value",
+}: {
+  rows: Array<{ key: string; value: string }>;
+  keyHeader?: string;
+  valueHeader?: string;
+}) {
+  return (
+    <div className="border border-line rounded-[8px] overflow-x-auto bg-surface">
+      <table className="w-full border-collapse font-mono text-[12px]">
+        <thead>
+          <tr>
+            <th className="text-left px-3 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em] whitespace-nowrap">
+              {keyHeader}
+            </th>
+            <th className="text-left px-3 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
+              {valueHeader}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key} className="hover:bg-hover/60 transition-colors">
+              <td className="px-3 py-2 border-b border-line/70 align-top text-muted whitespace-nowrap pr-4">
+                {row.key}
+              </td>
+              <td className="px-3 py-2 border-b border-line/70 align-top text-ink break-words">
+                {row.value}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // --- Inline KPI Sparkline ---
 
 function MiniSparkline({
@@ -332,6 +370,7 @@ function AreaTrendChart({
   formatAxis,
   stroke = "var(--accent)",
   warming = false,
+  integer = false,
 }: {
   title: string;
   points: DashboardPoint[];
@@ -339,6 +378,7 @@ function AreaTrendChart({
   formatAxis: (v: number) => string;
   stroke?: string;
   warming?: boolean;
+  integer?: boolean;
 }) {
   const gradId = useId().replace(/:/g, "");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -378,7 +418,29 @@ function AreaTrendChart({
   const vals = points.map((p) => p.value);
   let minV = Math.min(...vals);
   let maxV = Math.max(...vals);
-  if (minV === maxV) {
+  if (integer) {
+    if (minV === maxV) {
+      const base = Math.round(minV);
+      if (base <= 0) {
+        minV = 0;
+        maxV = 2;
+      } else {
+        const pad = Math.max(1, Math.ceil(base * 0.15));
+        minV = Math.max(0, base - pad);
+        maxV = base + pad;
+      }
+    } else {
+      const span = maxV - minV;
+      minV = Math.max(0, Math.floor(minV - span * 0.1));
+      maxV = Math.ceil(maxV + span * 0.1);
+    }
+    if (maxV - minV < 2) {
+      maxV = minV + 2;
+    }
+    if ((maxV - minV) % 2 !== 0) {
+      maxV += 1;
+    }
+  } else if (minV === maxV) {
     const pad = minV === 0 ? 1 : Math.abs(minV) * 0.15;
     minV = Math.max(0, minV - pad);
     maxV = maxV + pad;
@@ -666,9 +728,22 @@ function MultiEngineTrendChart({
   }
 
   // Anchor bottom at 0 for rate/count/storage charts when values are non-negative.
+  const isIntegerMetric =
+    metric === "items" || metric === "connections" || metric === "errors_total";
   if (minV >= 0) minV = 0;
-  if (minV === maxV) {
-    maxV = minV === 0 ? 1 : maxV * 1.25;
+  if (isIntegerMetric) {
+    if (maxV <= 2) {
+      maxV = 2;
+    } else {
+      maxV = Math.ceil(maxV * 1.1);
+      if (maxV % 2 !== 0) maxV += 1;
+    }
+  } else if (minV === maxV) {
+    if (metric === "storage_bytes") {
+      maxV = minV === 0 ? 1024 : maxV * 1.25;
+    } else {
+      maxV = minV === 0 ? 2 : maxV * 1.25;
+    }
   } else {
     maxV = maxV + (maxV - minV) * 0.1;
   }
@@ -1257,7 +1332,7 @@ export function DashboardPage({
                 </div>
               </div>
             </div>
-            <StatusPill state="neutral" label="self_monitor: off" />
+            <StatusPill state="neutral" label="Self-Monitoring: Off" />
           </div>
 
           <p className="m-0 text-[13px] text-muted leading-relaxed">
@@ -1487,6 +1562,7 @@ export function DashboardPage({
               formatAxis={(v) => formatAxisValue(v, "count")}
               stroke="var(--engine-otlp)"
               warming={isWarming}
+              integer
             />
           </section>
 
@@ -1880,7 +1956,7 @@ export function DashboardPage({
                       </div>
                     )}
                     {attrRows.length > 0 && (
-                      <KeyValueTable rows={attrRows} keyHeader="Attribute" valueHeader="Value" />
+                      <AttrKeyValueTable rows={attrRows} keyHeader="Attribute" valueHeader="Value" />
                     )}
                   </div>
                 );
@@ -1945,7 +2021,7 @@ export function DashboardPage({
                 <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-faint">
                   Attributes
                 </div>
-                <KeyValueTable
+                <AttrKeyValueTable
                   rows={mapToKeyValueRows(drawerLog.attributes)}
                   keyHeader="Key"
                   valueHeader="Value"
@@ -1958,7 +2034,7 @@ export function DashboardPage({
                 <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-faint">
                   Resource Attributes
                 </div>
-                <KeyValueTable
+                <AttrKeyValueTable
                   rows={mapToKeyValueRows(drawerLog.resource_attributes)}
                   keyHeader="Key"
                   valueHeader="Value"
