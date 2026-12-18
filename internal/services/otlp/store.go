@@ -176,19 +176,19 @@ func (s *Store) CompactSync() error {
 	if s.closed {
 		return nil
 	}
-	if !waitCompactionLocked(s, &s.tracesWAL) {
+	if !waitCompactionLocked(s, &s.tracesWAL, false) {
 		return nil
 	}
 	if err := compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot()); err != nil {
 		return err
 	}
-	if !waitCompactionLocked(s, &s.metricsWAL) {
+	if !waitCompactionLocked(s, &s.metricsWAL, false) {
 		return nil
 	}
 	if err := compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot()); err != nil {
 		return err
 	}
-	if !waitCompactionLocked(s, &s.logsWAL) {
+	if !waitCompactionLocked(s, &s.logsWAL, false) {
 		return nil
 	}
 	return compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot())
@@ -802,11 +802,10 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 	for round := 0; round < maxUnlockedRounds; round++ {
 		s.mu.Lock()
 		if s.closed || w.compactGen != gen {
-			w.compacting = false
-			w.delta = nil
 			s.mu.Unlock()
 			_ = f.Close()
 			_ = os.Remove(tmp)
+			clearCompacting()
 			return
 		}
 		if len(w.delta) <= smallDeltaThreshold {
@@ -829,11 +828,10 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 	// Final convergence pass under lock to guarantee termination and zero lost writes.
 	s.mu.Lock()
 	if s.closed || w.compactGen != gen {
-		w.compacting = false
-		w.delta = nil
 		s.mu.Unlock()
 		_ = f.Close()
 		_ = os.Remove(tmp)
+		clearCompacting()
 		return
 	}
 	finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
@@ -901,9 +899,14 @@ func finalizeCompactionLocked[T any](
 }
 
 // waitCompactionLocked releases s.mu while waiting for an in-flight compaction on w
-// to complete, then re-acquires s.mu. Returns false if the store was closed while waiting.
-func waitCompactionLocked[T any](s *Store, w *walStream[T]) bool {
+// to complete, then re-acquires s.mu. When abort is true, it bumps compactGen on every
+// iteration so any newly launched compaction aborts immediately. Returns false if the
+// store was closed while waiting.
+func waitCompactionLocked[T any](s *Store, w *walStream[T], abort bool) bool {
 	for w.compacting {
+		if abort {
+			w.compactGen++
+		}
 		done := w.compactDone
 		s.mu.Unlock()
 		if done != nil {
@@ -1013,7 +1016,7 @@ func (s *Store) Clear(signal string) error {
 
 	if sig == "all" || sig == "traces" {
 		s.tracesWAL.compactGen++
-		if !waitCompactionLocked(s, &s.tracesWAL) {
+		if !waitCompactionLocked(s, &s.tracesWAL, true) {
 			return nil
 		}
 		s.spans.Clear()
@@ -1027,7 +1030,7 @@ func (s *Store) Clear(signal string) error {
 	}
 	if sig == "all" || sig == "metrics" {
 		s.metricsWAL.compactGen++
-		if !waitCompactionLocked(s, &s.metricsWAL) {
+		if !waitCompactionLocked(s, &s.metricsWAL, true) {
 			return nil
 		}
 		s.metrics.Clear()
@@ -1040,7 +1043,7 @@ func (s *Store) Clear(signal string) error {
 	}
 	if sig == "all" || sig == "logs" {
 		s.logsWAL.compactGen++
-		if !waitCompactionLocked(s, &s.logsWAL) {
+		if !waitCompactionLocked(s, &s.logsWAL, true) {
 			return nil
 		}
 		s.logs.Clear()
@@ -1143,8 +1146,9 @@ func parseTimeWindow(raw string) (time.Duration, error) {
 		if numStr == "" {
 			return 0, fmt.Errorf("invalid time window %q (expected e.g. 15m, 1h, 6h, 24h, 7d, all)", raw)
 		}
+		const maxWindowDays = 36500 // 100 years, safely below time.Duration int64 max (~106,751d)
 		days, err := strconv.ParseFloat(numStr, 64)
-		if err != nil || math.IsNaN(days) || math.IsInf(days, 0) || days < 0 {
+		if err != nil || math.IsNaN(days) || math.IsInf(days, 0) || days < 0 || days > maxWindowDays {
 			return 0, fmt.Errorf("invalid time window %q (expected e.g. 15m, 1h, 6h, 24h, 7d, all)", raw)
 		}
 		return time.Duration(days * float64(24*time.Hour)), nil

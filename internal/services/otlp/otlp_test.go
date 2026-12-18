@@ -1156,6 +1156,139 @@ func TestConcurrentAppendDuringAsyncCompaction(t *testing.T) {
 	}
 }
 
+func TestConcurrentAppendClearCompactSync(t *testing.T) {
+	dir := t.TempDir()
+	const capSize = 100
+	st, err := OpenStoreWithRetention(dir, true, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+
+	now := time.Now().UnixNano()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Continuous writers repeatedly exceeding 2*capSize to keep async compaction active.
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(wid int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				seq := wid*100000 + i
+				ts := now + int64(seq)
+				st.AppendSpans([]SpanRecord{{
+					TraceID:           fmt.Sprintf("%032x", seq+1),
+					SpanID:            fmt.Sprintf("%016x", seq+1),
+					Name:              "stress-span",
+					Service:           "stress-svc",
+					StartTimeUnixNano: ts,
+					EndTimeUnixNano:   ts + 1000,
+					StatusCode:        "OK",
+				}})
+				st.AppendMetrics([]MetricRecord{{
+					Name:         "stress.metric",
+					Type:         "gauge",
+					Service:      "stress-svc",
+					TimeUnixNano: ts,
+					Value:        float64(i),
+				}})
+				st.AppendLogs([]LogRecord{{
+					TimeUnixNano:   ts,
+					SeverityNumber: 9,
+					SeverityText:   "INFO",
+					Body:           "stress-log",
+					Service:        "stress-svc",
+				}})
+			}
+		}(w)
+	}
+
+	// Interleave Clear() and CompactSync() calls while async compactions are actively firing.
+	var opErr error
+	var errMu sync.Mutex
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		if opErr == nil {
+			opErr = err
+		}
+		errMu.Unlock()
+	}
+
+	var ctrlWG sync.WaitGroup
+	ctrlWG.Add(2)
+	go func() {
+		defer ctrlWG.Done()
+		signals := []string{"traces", "metrics", "logs", "all"}
+		for i := 0; i < 12; i++ {
+			time.Sleep(5 * time.Millisecond)
+			recordErr(st.Clear(signals[i%len(signals)]))
+		}
+	}()
+	go func() {
+		defer ctrlWG.Done()
+		for i := 0; i < 12; i++ {
+			time.Sleep(5 * time.Millisecond)
+			recordErr(st.CompactSync())
+		}
+	}()
+
+	ctrlWG.Wait()
+	close(stop)
+	wg.Wait()
+
+	if opErr != nil {
+		t.Fatalf("concurrent Clear/CompactSync error: %v", opErr)
+	}
+
+	// Write final post-stress marker, CompactSync, and Close cleanly.
+	markerTs := now + 9_999_999_999
+	st.AppendSpans([]SpanRecord{{
+		TraceID:           "feedfacefeedfacefeedfacefeedface",
+		SpanID:            "feedfacefeedface",
+		Name:              "post-stress",
+		Service:           "stress-svc",
+		StartTimeUnixNano: markerTs,
+		EndTimeUnixNano:   markerTs + 1000,
+		StatusCode:        "OK",
+	}})
+	if err := st.CompactSync(); err != nil {
+		t.Fatalf("final CompactSync: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Verify no leaked .tmp files remain.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leaked temp compaction file: %s", e.Name())
+		}
+	}
+
+	// Reopen cleanly and confirm WAL integrity.
+	st2, err := OpenStoreWithRetention(dir, true, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		t.Fatalf("reopen after stress: %v", err)
+	}
+	defer st2.Close()
+
+	if _, ok := st2.GetTrace("feedfacefeedfacefeedfacefeedface"); !ok {
+		t.Fatalf("expected post-stress marker span to survive reopen")
+	}
+}
+
 func TestTimeWindowFiltering(t *testing.T) {
 	// Validate parseTimeWindow helper first.
 	for _, tc := range []struct {
@@ -1177,6 +1310,9 @@ func TestTimeWindowFiltering(t *testing.T) {
 		{"-5m", 0, true},
 		{"bogus", 0, true},
 		{"d", 0, true},
+		{"36501d", 0, true},
+		{"1000000d", 0, true},
+		{"1e20d", 0, true},
 	} {
 		got, err := parseTimeWindow(tc.raw)
 		if (err != nil) != tc.wantErr {

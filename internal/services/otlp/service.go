@@ -766,7 +766,11 @@ func resolveTimeWindow(params map[string]any) (int64, string, error) {
 	if dur <= 0 {
 		return 0, "all", nil
 	}
-	return time.Now().Add(-dur).UnixNano(), rawWindow, nil
+	sinceNs := time.Now().Add(-dur).UnixNano()
+	if sinceNs < 1 {
+		sinceNs = 1
+	}
+	return sinceNs, rawWindow, nil
 }
 
 func clampInt(v, minV, maxV int) int {
