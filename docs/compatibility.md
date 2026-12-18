@@ -26,8 +26,8 @@
 | **MQTT Broker**（`mqtt`） | Mosquitto / EMQX（v3.1.1 & v5.0） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS） | Topic Trie + 持久化会话/离线队列 + Retained 落盘 | `mosquitto_pub/sub`、`MQTTX`、`paho`、`mqtt.js` | 支持 QoS 0/1/2（含重传与 `ReceiveMaximum` 流控）、`+`/`#`/`$share/`、延迟遗嘱、`SessionExpiryInterval` 回收、`sessions.json` 持久化、同端口 WS `/mqtt` 及宽松账密/v5 `AUTH` 直通；无 TLS/WSS |
 | **SMTP Mail Catcher**（`smtp`） | Mailpit / MailHog（RFC 5321/5322） | `:1025` | SMTP / ESMTP（纯 TCP） | 原子 `.eml` 文件 + `index.jsonl` | `swaks`、`net/smtp`、`smtplib`、`nodemailer` | 支持 `EHLO`/`SIZE`/`8BITMIME`/`PIPELINING`、宽松 `AUTH PLAIN/LOGIN/CRAM-MD5/XOAUTH2` 直通、多收件人、点号反转义、递归 MIME/RFC 2047、中英文 OTP 提取、沙箱 HTML 预览与 `.eml` 落盘；无 STARTTLS、外发中继、IMAP/POP3 |
 | **RabbitMQ (AMQP)**（`rabbitmq`） | RabbitMQ 3.x（AMQP 0-9-1） | `:5672` | AMQP 0-9-1（二进制帧 + 多路复用 Channel） | `topology.json` + WAL/Snapshot | `amqp091-go`、`pika`、`amqplib`、Spring AMQP | 支持 `direct`/`fanout`/`topic`/`headers` 路由、持久化队列、QoS 预取、`Ack`/`Nack`/`Reject`/多跳 DLX、消息/队列 TTL、`Confirm.Select`、`mandatory` 退回及任意账密/vhost 宽松放行；无 AMQP 1.0、Management HTTP `:15672`、Streams/Quorum/事务 |
-| **NATS Core**（`nats`） | NATS Server 2.x（Core NATS） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` 环形日志 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups 轮询、`PUB`/`HPUB` + `NATS/1.0` Headers、`UNSUB max_msgs`、`echo:false`、Request-Reply、`503 No Responders` 及任意 token/账密/JWT 宽松放行；无 JetStream、集群/Leaf Nodes |
-| **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector（OTLP/HTTP v1） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL | OTel SDK（Go/Python/Node/Java）、`curl` | 支持 `/v1/traces`、`/v1/metrics`（Gauge/Sum/Histogram）、`/v1/logs`（JSON/手写 Protobuf/gzip/CORS）及 MidBox 零开销自监控（进程/服务指标、控制台 Trace 与 slog 镜像）；无 OTLP/gRPC `:4317`、PromQL/TraceQL |
+| **NATS Core**（`nats`） | NATS Server 2.x（Core NATS + JetStream 基础子集） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` + `jetstream/` 持久化流 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups、`PUB`/`HPUB` + `NATS/1.0` Headers、Request-Reply、`503 No Responders`、内置 JetStream（`$JS.API.*` Streams/Pull & Push Consumers/Acks/Direct Get/KV 兼容与重启持久化）及任意 token/账密/JWT 宽松放行；无 Object Store、Mirror/Source、集群/Leaf Nodes |
+| **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector（OTLP/HTTP & gRPC v1）+ Prom Remote Write / Loki Push | `:4318`（HTTP）<br>`:4317`（gRPC） | OTLP/HTTP（JSON/Protobuf）+ OTLP/gRPC（h2c/TLS）+ Prom/Loki HTTP | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL | OTel SDK（Go/Python/Node/Java）、Prometheus、Promtail/Alloy、`curl` | 支持 OTLP/HTTP `/v1/{traces,metrics,logs}`、OTLP/gRPC `:4317`（h2c + 同端口自动 TLS `h2` ALPN、gzip）、Prometheus Remote Write（`/api/v1/write`、`/prom/api/v1/write`）、Loki Push（`/loki/api/v1/push` JSON & Snappy Protobuf）及 MidBox 零开销自监控；无 PromQL/TraceQL/LogQL、外部导出管线 |
 | **PostgreSQL**（`postgres`） | PostgreSQL 16 / 17 / 18（托管原生进程） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 原生 PGDATA + CoW 目录快照（APFS/reflink） | `psql`、`pgx`、`lib/pq`、`psycopg`、`pg`、JDBC | 100% 原生 PostgreSQL SQL/JSONB/事务/外键/索引 + `trust` 零鉴权 + 同端口 SSL/TLS + 亚秒级 CoW 快照与回滚（自动 `clean` 基线与 `_last` 备份）；单节点开发态，需本地或自动缓存 PG 运行时 |
 | **Webhook Catcher**（`webhook`） | Webhook.site / RequestBin / Beeceptor（本地直替） | `:9789` | HTTP/1.1 & HTTPS（同端口自动 TLS） | `bodies/*.bin` + `index.jsonl` + `rules.json` | `curl`、`fetch`、`net/http`、`requests`、`midbox webhook` | 零配置全量捕获任意 HTTP/HTTPS 回调、路径规则（状态码/延迟/`fail_first_n` 故障注入/Challenge 回显/透明转发）、签名诊断（GitHub/Stripe/Svix/HMAC）、一键重放与 `midbox webhook wait` 阻塞等待；不做公网穿透隧道与重型脚本 Mock 编排 |
 
@@ -211,38 +211,42 @@
 
 ---
 
-## 9. NATS Core（`nats`）— 对标 NATS Server 2.x（Core NATS）
+## 9. NATS Core（`nats`）— 对标 NATS Server 2.x（Core NATS + JetStream 基础子集）
 
-- **默认地址**：`127.0.0.1:4222`（纯 TCP Core NATS 协议）
-- **配置参数（`Options`）**：`max_payload_kb`（int `64-65536`，默认 `1024`）、`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_history`（bool，默认 `true`）
+- **默认地址**：`127.0.0.1:4222`（TCP NATS Wire 协议，支持原地 TLS 升级）
+- **配置参数（`Options`）**：`jetstream`（bool，默认 `true`，启用内置 JetStream）、`max_payload_kb`（int `64-65536`，默认 `1024`）、`max_message_ring`（int `50-50000`，默认 `1000`）、`persist_history`（bool，默认 `true`）
 - **控制台工作台（`nats`）**：Live Stream（Subject 通配符过滤、Headers/Payload/Reply-To 抽屉、在线 Publish 与 Request-Reply 测试器）、Subscriptions、Clients（支持 Kick）、Quick Start（`seed_demo` 及 `nats` CLI / `nats.go` / `nats.py` / `nats.js` 示例）及底部 `⌘J` Quick Publish 面板。
 
 ### 与官方 NATS Server 2.x 横向对比
 
 | 能力模块 | 官方 NATS Server 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 宽松直通** | ✅ 完整 `INFO`/`CONNECT` 握手（宣告 `tls_available: true` 并支持客户端原地升级 TLS）、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项；零鉴权模式（`auth_required: false`），客户端传入任意 `auth_token`/`user`/`pass`/`jwt`/`sig`/`nkey` 均直接忽略并放行<br>❌ 不做真实校验、Account 多租户与 WebSocket |
+| **连接与认证** | `INFO`/`CONNECT`、`PING`/`PONG`、`auth_token`、`user`/`pass`、NKey/JWT/TLS | **🟡 宽松直通** | ✅ 完整 `INFO`/`CONNECT` 握手（宣告 `tls_available: true` 与 `jetstream: true` 并支持客户端原地升级 TLS）、`PING`/`PONG` 保活、`verbose`/`pedantic`/`echo`/`headers`/`no_responders` 选项；零鉴权模式（`auth_required: false`），客户端传入任意 `auth_token`/`user`/`pass`/`jwt`/`sig`/`nkey` 均直接忽略并放行<br>❌ 不做真实校验、Account 多租户与 WebSocket |
 | **Subject 路由与 Queue Group** | 零分配 `*`/`>` 通配符、Queue Group 负载均衡、`UNSUB <sid> <max_msgs>` | **✅ 已支持** | ✅ Subject Trie 支持 `*`（单段）与 `>`（尾段）通配符、Queue Group 轮询分发（含并发 `max_msgs` 耗尽自动回退其他在线成员不丢消息）、`echo:false` 自发屏蔽与 `UNSUB <sid> [max_msgs]` 自动退订 |
 | **Headers 与 Request-Reply** | `PUB`/`HPUB`、`MSG`/`HMSG`、`NATS/1.0` Headers、`503 No Responders` | **✅ 已支持** | ✅ 完整 `PUB`/`HPUB` 与 `MSG`/`HMSG` 编解码、严格校验 `NATS/1.0` 头块与 `max_payload_kb` 上限、向未声明 `headers:true` 的订阅者自动降级为 `MSG`、支持 Reply-To 请求-响应及无订阅者时即时返回 `503 No Responders` `HMSG` |
-| **JetStream 与拓扑扩展** | JetStream（Streams/Consumers/KV/Object Store）、Leaf Nodes、Gateways、集群 | **❌ 不支持** | 聚焦 Core NATS 内存发布订阅与请求响应；不实现 JetStream 持久化流与 KV/Object Store（轻量消息历史经 `history.jsonl` 持久化供控制台回溯） |
-| **未支持报错行为** | 标准 `-ERR` 响应 | **✅ 对齐** | 未知指令返回 `-ERR 'Unknown Protocol Operation'`，非法 Subject/Header 返回 `-ERR 'Invalid Subject'`/`-ERR 'Invalid Header'`，超载荷返回 `-ERR 'Maximum Payload Violation'` |
+| **JetStream 基础子集（Streams / Consumers / KV）** | `$JS.API.*` Streams、Pull/Push Consumers、Acks、Direct Get、KV、Object Store、Mirror/Source | **🟡 部分支持** | ✅ **发现与 Streams**：`INFO` 宣告 `jetstream: true`、`$JS.API.INFO`、`$JS.API.STREAM.{CREATE,UPDATE,INFO,DELETE,NAMES,LIST,PURGE,MSG.GET,MSG.DELETE}`；支持 Subject 重叠检测、幂等建流、`limits`/`workqueue`/`interest` 保留策略、`max_msgs`/`max_bytes`/`max_age`/`max_msgs_per_subject`/`max_msg_size`/`discard`、发布 CAS 校验（`Nats-Expected-Stream`/`Last-Msg-Id`/`Last-Sequence`/`Last-Subject-Sequence`）、`Nats-Msg-Id` 去重窗口、`Nats-Rollup`、`Nats-TTL` 与 **Direct Get**（`$JS.API.DIRECT.GET.*`）<br>✅ **Pull/Push Consumers 与 Acks**：`$JS.API.CONSUMER.{CREATE,DURABLE.CREATE,INFO,DELETE,NAMES,LIST,MSG.NEXT}`，支持全部 6 种 `deliver_policy`、`filter_subject`/`filter_subjects`、`deliver_subject` + `deliver_group` 队列组隔离、`headers_only`、`max_ack_pending`、`ack_wait` 重投、Pull `batch`/`expires`/`no_wait`/`max_bytes`/`idle_heartbeat` 及 `$JS.ACK.*`（`+ACK`/`-NAK` 延迟/`+WPI`/`+TERM`/`+NXT`/`AckSync`）<br>✅ **持久化与 KV 兼容**：文件型 Stream、消息、去重窗口、KV Bucket 与 Durable Consumer Ack Floor 原子持久化至 `<data_dir>/jetstream/{meta.json,streams/*.jsonl}` 并支持重启恢复；原生兼容 NATS Key-Value（`KV_<bucket>` / `$KV.<bucket>.>` 的 `Create`/`Update` CAS/`Get`/`Delete`/`Purge`/`History`/`Keys`/`Watch`）<br>❌ 不支持 Object Store、Stream Mirror/Source、Republish、Subject Mapping、Consumer Pause/Priority Groups 与多副本 Raft |
+| **拓扑扩展** | Leaf Nodes、Gateways、Supercluster | **❌ 不支持** | 单进程单节点开发态；不实现 Leaf Nodes、Gateways 与集群复制 |
+| **未支持报错行为** | 标准 `-ERR` 与 `$JS.API.*` 错误 JSON | **✅ 对齐** | 未知指令返回 `-ERR 'Unknown Protocol Operation'`，非法 Subject/Header 返回 `-ERR 'Invalid Subject'`/`-ERR 'Invalid Header'`，超载荷返回 `-ERR 'Maximum Payload Violation'`；JetStream API 冲突/缺失返回标准 `err_code`（如 `10058`/`10059`/`10060`/`10065`/`10070`/`10071`）与 `404`/`405`/`408` 状态 `HMSG` |
 
 ---
 
-## 10. OTLP Telemetry（`otlp`）— 对标 OpenTelemetry Collector（OTLP/HTTP v1）
+## 10. OTLP Telemetry（`otlp`）— 对标 OpenTelemetry Collector（OTLP/HTTP & gRPC v1）
 
-- **默认地址**：`127.0.0.1:4318`（OTLP/HTTP JSON & Protobuf，内置 `/v1/traces`、`/v1/metrics`、`/v1/logs`、`/health`）
-- **配置参数（`Options`）**：`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-500000`，默认 `50000`）、`max_metrics`（int `100-500000`，默认 `50000`）、`max_logs`（int `100-500000`，默认 `50000`）、`retention_hours`（int `0-8760`，默认 `168` 即 7 天，`0` 禁用按时间过期）、`persist`（bool，默认 `true`）
-- **控制台工作台（`observability`）**：Traces（过滤列表 + 父子 Trace Waterfall 瀑布图 + Span Attributes/Events 抽屉）、Metrics（高亮 `midbox.*` 序列 + 响应式 SVG Sparkline + 采样点表）、Logs（严重级/服务/Trace 过滤 + 点击 `trace_id` 跳转 Waterfall）与 Quick Start（自监控说明、`seed_demo` 及 `curl`/Go/Python/Node OTel SDK 示例）。
+- **默认地址**：`127.0.0.1:4318`（OTLP/HTTP、Prometheus Remote Write、Loki Push，支持同端口自动 TLS）与 `127.0.0.1:4317`（OTLP/gRPC HTTP/2 `h2c` + 同端口自动 TLS `h2` ALPN）
+- **配置参数（`Options`）**：`grpc_port`（int，默认 `4317`，`0` 禁用 OTLP/gRPC；默认端口冲突时自动递增扫描可用端口，自定义端口严格绑定）、`self_monitor`（bool，默认 `true`）、`scrape_interval_sec`（int `1-300`，默认 `5`）、`max_spans`（int `100-500000`，默认 `50000`）、`max_metrics`（int `100-500000`，默认 `50000`）、`max_logs`（int `100-500000`，默认 `50000`）、`retention_hours`（int `0-8760`，默认 `168` 即 7 天，`0` 禁用按时间过期）、`persist`（bool，默认 `true`）
+- **控制台工作台（`observability`）**：Traces（过滤列表 + 父子 Trace Waterfall 瀑布图 + Span Attributes/Events 抽屉）、Metrics（高亮 `midbox.*` 序列 + 响应式 SVG Sparkline + 采样点表）、Logs（严重级/服务/Trace 过滤 + 点击 `trace_id` 跳转 Waterfall）与 Quick Start（展示 HTTP/gRPC/Prom/Loki 端点、自监控说明、`seed_demo` 及 `curl`/Go/Python/Node OTel SDK 示例）。
 
 ### 与官方 OpenTelemetry Collector 横向对比
 
 | 能力模块 | 官方 OTel Collector 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
-| **OTLP/HTTP 摄入与编码** | `/v1/traces`、`/v1/metrics`、`/v1/logs`（JSON & Protobuf、gzip、CORS） | **✅ 已支持** | ✅ 完整支持 `POST /v1/traces`、`/v1/metrics`、`/v1/logs` 与 `GET /health`；同时支持 OTLP JSON（`application/json`）与零外部依赖手写 OTLP Protobuf v1 解码（`application/x-protobuf`）、`Content-Encoding: gzip` 解压及浏览器 CORS 预检；Metrics 支持 `Gauge`、`Sum` 与 `Histogram`（含 packed/unpacked 桶边界）<br>❌ 不支持 `Summary`、`ExponentialHistogram` 与 OTLP/gRPC（`:4317`） |
+| **OTLP/HTTP 摄入与编码** | `/v1/traces`、`/v1/metrics`、`/v1/logs`（JSON & Protobuf、gzip、CORS） | **✅ 已支持** | ✅ 完整支持 `POST /v1/traces`、`/v1/metrics`、`/v1/logs` 与 `GET /health`；同时支持 OTLP JSON（`application/json`）与零外部依赖手写 OTLP Protobuf v1 解码（`application/x-protobuf`）、`Content-Encoding: gzip` 解压及浏览器 CORS 预检；Metrics 支持 `Gauge`、`Sum` 与 `Histogram`（含 packed/unpacked 桶边界）<br>❌ 不支持 `Summary`、`ExponentialHistogram` |
+| **OTLP/gRPC 摄入（`:4317`）** | `TraceService`/`MetricsService`/`LogsService` `Export`（HTTP/2 `h2c` & TLS、gzip） | **✅ 已支持** | ✅ 独立 gRPC 监听端口（默认 `:4317`，`grpc_port: 0` 可关闭），基于 Go 标准库 `http.Protocols` 同端口同时支持明文 `h2c` 与自动 TLS（`h2` ALPN，复用 Dev Root CA）；支持标准 5 字节 gRPC 帧与 `grpc-encoding: gzip` 解压、完整 `Grpc-Status` / `Grpc-Message` Trailers 与 Trailers-Only 错误响应，覆盖 `opentelemetry.proto.collector.{trace,metrics,logs}.v1.*Service/Export` 三个 Unary 方法 |
+| **Prometheus Remote Write** | `POST /api/v1/write`（Snappy Protobuf `prompb.WriteRequest`） | **✅ 已支持** | ✅ 复用 `:4318` 提供 `POST /api/v1/write` 与 `/prom/api/v1/write`，支持 Snappy、gzip 及未压缩 `prompb.WriteRequest` Protobuf 解码；自动提取 `__name__`、`service_name`/`service`/`job`（缺省回退 `prometheus`）与其余 Labels 写入 Metrics 存储，平滑跳过 NaN/Inf staleness 样本与 exemplar/metadata，成功返回 `204 No Content` |
+| **Loki Push 摄入** | `POST /loki/api/v1/push`（JSON & Snappy Protobuf `logproto.PushRequest`） | **✅ 已支持** | ✅ 复用 `:4318` 提供 `POST /loki/api/v1/push`，同时支持 JSON（含可选 gzip 与 Loki v3 structured metadata）及 Snappy/未压缩 `logproto.PushRequest` Protobuf（兼容隐式 Snappy `application/x-protobuf` 与转义 PromQL stream 标签）；自动映射 `service_name`/`service`/`app`/`job`（缺省回退 `loki`）、严重级别推断与 `trace_id`/`span_id` 关联写入 Logs 存储，成功返回 `204 No Content` |
 | **MidBox 零开销自监控** | Collector 自监控指标、内部 Trace 与日志 | **✅ 已支持** | ✅ 通过 `core.TelemetryHub`（关闭时 `atomic.Bool` 零开销快路径）自动采集宿主进程指标（`midbox.process.*`）、各运行中间件指标（`midbox.service.*`）、控制台 `/api/*` HTTP Trace、Supervisor 生命周期 Span/Log 与 `slog` 日志镜像；显式排除 `/api/health` 与 `/services/otlp/inspect` 彻底避免自监控反馈死循环 |
 | **持久化与查询能力** | 后端存储（Jaeger/Tempo/Prometheus/Loki）、PromQL/TraceQL/LogQL、导出管线 | **🟡 部分支持** | ✅ O(1) 有界环形内存存储 + 异步无阻塞 Snapshot+Delta JSONL WAL 压缩（`traces.jsonl`/`metrics.jsonl`/`logs.jsonl`）+ 滚动时间保留（默认 7 天 `retention_hours: 168`），支持按服务/Trace/时间窗口（`15m`/`1h`/`6h`/`24h`/`7d`/`all`）/严重级/关键词过滤检索<br>❌ 不支持 PromQL/TraceQL/LogQL、尾部采样、告警规则与外部导出管线 |
-| **未支持报错行为** | 标准 HTTP / OTLP 状态码 | **✅ 对齐** | 非 `POST` 返回 `405`，畸形 JSON/Protobuf/gzip 返回 `400`，未知路径返回 `404`，超请求体上限返回 `413` |
+| **未支持报错行为** | 标准 HTTP / gRPC / OTLP 状态码 | **✅ 对齐** | HTTP 端：非 `POST` 返回 `405`，畸形 JSON/Protobuf/gzip/Snappy 返回 `400`，未知路径返回 `404`，超请求体上限返回 `413`；gRPC 端返回标准 `Grpc-Status`（`UNIMPLEMENTED`、`INVALID_ARGUMENT`、`RESOURCE_EXHAUSTED` 等） |
 
 ---
 
@@ -286,4 +290,4 @@
 ## 快速选型建议
 
 - **放心直接使用 MidBox**：本机与内网开发环境联调（改 IP/端口即可替代现有开发组件，无需改动客户端认证配置）、CI/CD 集成测试（免 Docker、百毫秒冷启动）、原型演示。
-- **严禁使用 MidBox（请切回官方组件）**：任何公网暴露或生产环境、需要身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS）、跨节点高可用/主从复制/自动故障转移，或强依赖某引擎特定高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继/STARTTLS、RabbitMQ AMQP 1.0/Quorum/Streams、NATS JetStream、OTLP/gRPC/PromQL）。
+- **严禁使用 MidBox（请切回官方组件）**：任何公网暴露或生产环境、需要身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS）、跨节点高可用/主从复制/自动故障转移，或强依赖某引擎特定高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继、RabbitMQ AMQP 1.0/Quorum/Streams、NATS JetStream Object Store/多副本 Raft、OTLP PromQL/TraceQL/LogQL）。
