@@ -1,59 +1,71 @@
 # <img src="./docs/assets/logo.svg" alt="MidBox" width="32" height="32" valign="middle" /> MidBox
 
-**一个单文件 Go 二进制，内置全套真协议中间件与统一控制台——告别本地和 CI 的 Docker 中间件全家桶。**
+**一个单文件 Go 二进制，内置 12 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
 
-## 使命与定位
+**15.8 MiB 单文件（零 CGO）** · **11 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
 
-**使命**：把“写代码之前先运维一排基础设施”的成本压缩到零，同时在单进程里提供真正可用的并发与查询性能。
+---
 
-- **适用场景**：
-  - **本机与内网开发/联调（唯一目标定位）**：一条命令替代整套 `docker-compose.yml`，多项目（Workspace）独立端口与数据目录隔离；**零鉴权 + 同端口自动识别 SSL/TLS**，替代现有开发环境组件时只需把 IP/端口指向 MidBox，客户端原有密码、密钥、Token、签名与 SSL/TLS 配置均可直接复用；
-  - **CI / 集成测试**：免 service container，百毫秒冷启动，官方 SDK 零改造直连。
-- **刻意不做（边界）**：
-  - **仅面向本机与内网 dev/测试环境，完全不做鉴权与安全隔离**（严禁直接暴露公网或用于生产）：所有中间件及控制面不校验任何用户名、密码、Token、签名、客户端证书或 ACL，客户端传入任意认证握手与凭据均直接忽略并放行；
-  - 不做分布式集群、主从复制与高可用（生产环境请换回真实组件，协议兼容无痛切换）；
-  - 不堆砌冷门边缘特性，聚焦日常 80% 高频能力，未支持命令明确返回标准错误码；
-  - 不做外部集群运维平台，控制台只专注管理本进程内嵌的中间件。
+## 定位与边界
 
-## 核心原则
+MidBox 的目标是将「写代码之前先运维一排基础设施」的成本压缩到零，同时在单进程内提供贴近真实组件的协议兼容性与吞吐表现。
 
-1. **真协议，零侵入，零鉴权 + 自动 TLS 直替**：监听真实端口、对齐官方协议与错误码；全中间件故意不做鉴权并宽松放行任意认证/密钥，同时支持同端口自动识别明文与 SSL/TLS（自动生成本地 Dev Root CA 并按 SNI 动态签发叶子证书，亦可配置自定义 `tls_cert`/`tls_key`），替代开发环境组件只需改 `host:port`。
-2. **单文件，零依赖**：纯 Go 零 CGO 编译，前端控制台通过 `embed.FS` 内嵌，无 Docker / JVM / Python 依赖。
-3. **对路引擎，不硬凑（Polyglot Embedded）**：不把所有模型强塞进 SQLite，按访问特征匹配最轻最快的嵌入式引擎（内存 + AOF、Pebble LSM、SQLite WAL、Bleve 倒排、分段顺序日志、本地文件实体）。
-4. **统一控制面**：一套插件化 `core.Registry` + `core.Supervisor` 管理全部中间件的启停、热改配置、端口校验与数据浏览。
+- **适用场景**
+  - **本机与内网开发/联调**：一条命令替代整套 `docker-compose.yml`；多命名空间（Namespace）独立端口与数据目录隔离；拷贝目录即可完整备份或迁移状态。
+  - **零侵入直替开发依赖**：全中间件**零鉴权 + 同端口自动识别 SSL/TLS**，切换目标时只需修改 `host:port`，业务侧原有密码、Token、SigV4 签名与 TLS 配置无需改动。
+  - **CI / 集成测试**：免 service container，10-15 ms 级冷启动，官方 SDK / CLI 零改造直连。
+- **刻意不做（边界）**
+  - **不做鉴权与安全隔离**（严禁暴露公网或用于生产）：所有中间件与控制面均忽略客户端传入的密码、Token、签名、ACL 与客户端证书并按协议放行。
+  - **不做分布式集群与高可用**：单机单节点开发态定位，线上请切回对应官方组件（协议兼容、无痛切换）。
+  - **不堆砌冷门边缘特性**：聚焦日常 80% 高频能力，未支持命令明确返回标准协议错误码；控制台仅管理本进程内中间件。
 
-## 当前内置与规划
+---
 
-| 中间件 | 默认端口 | 协议 | 存储与持久化 | 控制台工作台 |
+## 内置中间件（12 款）
+
+MidBox 采用双引擎范式：**11 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **1 款托管原生内核引擎**（`postgres`，独立缓存官方二进制并集成 CoW 秒级快照）。全部 12 款均支持**同端口明文与 SSL/TLS 自动识别**。
+
+| 中间件 | 默认端口 | 协议与核心能力 | 存储与持久化 | 控制台工作台 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Redis**（`redis`） | `:6379` | RESP2 / Inline / Pipeline | 内存 + SkipList ZSet + `appendonly.aof`（原子重写） | Keys / Runtime / CLI |
-| **Kafka**（`kafka`） | `:9092` | Kafka Wire（26 个 API Key，含宽松 SASL） | 分段顺序日志 + 4 KB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
-| **Elasticsearch**（`es`） | `:9200` | ES 8.14 兼容 HTTP JSON | 内存倒排索引 + BM25 + 中英文分词 + WAL/Snapshot | Dev Console / Indices |
-| **MongoDB**（`mongo`） | `:27017` | `OP_MSG` / `OP_QUERY` + BSON | 内存文档 + 二级哈希索引 + 二进制 BSON WAL/Snapshot | Collections / Query & Pipeline |
-| **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML + SigV4 / 预签名 | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
-| **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP + WS `/mqtt`） | Topic Trie 路由 + `retained.json` & `sessions.json` 持久化 | Live Stream / Retained / Clients |
-| **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（宽松 `AUTH`） | 原子 `.eml` 文件 + `index.jsonl` 索引与淘汰 | Inbox（HTML/文本/附件/OTP）/ Send Test |
-| **Webhook Catcher**（`webhook`） | `:9789` | HTTP / HTTPS（同端口自动 TLS） | `bodies/*.bin` + `index.jsonl` + `rules.json` | Requests / Rules（故障注入与转发）/ Replay |
-| **RabbitMQ (AMQP)**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish & Activity |
-| **NATS Core**（`nats`） | `:4222` | Core NATS Wire（`*`/`>`、Queue Group、`HPUB`/`HMSG`） | Subject Trie 路由 + 历史环形日志 `history.jsonl` | Live Stream / Subscriptions / Clients |
-| **OTLP Telemetry**（`otlp`） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL + 自监控 | Traces Waterfall / Metrics / Logs |
-| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 托管原生 PG 16/17/18 + CoW 快照与秒级回滚 | Browser / Query / Snapshots / Quick Start |
+| **Redis**（`redis`） | `:6379` | RESP2 / Inline / Pipeline / Lua 5.1 / Streams / PubSub | 内存 + SkipList ZSet + `appendonly.aof`（非阻塞重写） | Keys / Runtime / CLI |
+| **Kafka**（`kafka`） | `:9092` | Kafka Wire（26 API Key / 5 种压缩 / 宽松 SASL） | 分段顺序日志 + 4 KiB 稀疏索引 + `offsets.json` | Topics & Stream / Consumer Groups |
+| **Elasticsearch**（`es`） | `:9200` | ES 8.14 HTTP JSON（19 Query / 16 Aggs / 中英文分词） | 内存倒排 + BM25 + `wal.jsonl` / `snapshot.json` | Dev Console / Indices |
+| **MongoDB**（`mongo`） | `:27017` | `OP_MSG` / `OP_QUERY` / `OP_COMPRESSED` + BSON（37 命令） | 内存 BSON + 二级哈希/TTL 索引 + 二进制 WAL/Snapshot | Collections / Query & Pipeline |
+| **S3 Storage**（`s3`） | `:9000` | S3 HTTP XML（SigV4 宽松直通 / Multipart / Versioning） | 本地流式文件实体 + 每桶元数据日志 | Objects / Buckets |
+| **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP / `mqtts` / WS `/mqtt` / `wss`） | Topic Trie + `retained.json` & `sessions.json` | Live Stream / Retained / Clients |
+| **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（宽松 `AUTH` / 隐式 SMTPS / `STARTTLS`） | 原子 `.eml` 文件 + `index.jsonl` | Inbox（HTML/文本/附件/OTP）/ Send Test |
+| **Webhook Catcher**（`webhook`） | `:9789` | HTTP / HTTPS（路径规则 / 故障注入 / Targets 自动转发） | `bodies/*.bin` + `index.jsonl` + `rules.json` + `targets.json` | Requests / Targets / Rules / Replay |
+| **RabbitMQ**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms/`amqps`） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish |
+| **NATS**（`nats`） | `:4222` | Core NATS + JetStream（Streams / Consumers / KV / 原地 TLS） | Subject Trie + `history.jsonl` + `jetstream/` 持久化流 | Live Stream / Subscriptions / Clients |
+| **OTLP Telemetry**（`otlp`） | `:4318`<br>`:4317` | OTLP HTTP & gRPC + Prom Remote Write + Loki Push | 紧凑有界环形存储 + `traces`/`metrics`/`logs.jsonl` + 自监控 | Traces Waterfall / Metrics / Logs |
+| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（托管原生 PG 16/17/18 + `SSLRequest` TLS） | 原生 PGDATA + APFS/reflink CoW 秒级快照与回滚 | Browser / Query / Snapshots / Quick Start |
 
-- **详细能力与边界**：各引擎支持的命令/API/查询聚合操作符、配置参数以及明确不支持的特性，详见 [**中间件功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)；托管原生 PostgreSQL 运行时管理与 CoW 快照工作流详见 [**PostgreSQL 指南（`docs/postgres.md`）**](./docs/postgres.md)。
+- **能力与边界**：各引擎完整命令、操作符、配置参数与不支持项，见 [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)；托管原生 PG 详细用法见 [**PostgreSQL 指南（`docs/postgres.md`）**](./docs/postgres.md)。
 - **规划扩展**：MySQL（托管原生二进制 + CoW 快照）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
+
+---
+
+## 核心设计原则
+
+1. **真协议直替，零鉴权 + 自动 TLS**：监听官方默认端口、对齐标准错误码；自动在 `<data_dir>/_tls/ca.crt` 持久化本地 Dev Root CA 并按 SNI 动态签发证书（亦可指定 `tls_cert`/`tls_key`），客户端原有凭据与 TLS 配置零改动直连。
+2. **单文件，零 CGO**：`CGO_ENABLED=0` 纯 Go 编译，仅 4 个纯 Go 依赖（`gopher-lua`、`klauspost/compress`、`lz4`、`xz`），前端控制台经 `embed.FS` 内嵌，无 Docker / JVM / Python 依赖。
+3. **对路引擎，不硬凑（Polyglot Embedded）**：按数据访问特征匹配轻量存储模型——KV/文档/搜索用内存数据结构 + WAL/AOF 压缩，消息流用分段顺序日志 + 稀疏索引，对象存储用本地流式文件实体，遥测用紧凑有界环形存储，关系型数据库用托管原生内核 + CoW 快照。
+4. **统一控制面**：通过插件化 `core.Registry` + `core.Supervisor` 统一管理全部中间件的生命周期、配置热更新、端口校验、多命名空间隔离与自监控。
+
+---
 
 ## 快速开始
 
 ```bash
-# 编译单文件（零 CGO）
+# 编译单文件（零 CGO，含内嵌 React 19 控制台）
 make build
 
-# 启动统一控制面（默认控制台 http://127.0.0.1:20480，默认自动拉起已启用中间件）
+# 启动统一控制面（控制台默认 http://127.0.0.1:20480，自动拉起已启用中间件）
 ./dist/midbox serve
 
-# 指定启动多个中间件
+# 指定启用多个中间件
 ./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,rabbitmq,nats,otlp
 
 # 仅启动控制面，按需在控制台手动开启中间件
@@ -63,105 +75,102 @@ make build
 ./dist/midbox list
 ```
 
-任何官方 SDK / CLI（`redis-cli`、`psql` / `pgx` / `psycopg`、`aws s3` / `minio-go`、`kcat` / `franz-go`、`mosquitto` / `paho`、`curl` / ES SDK、`mongosh` / Mongo Driver、`swaks` / `net/smtp`、`amqp091-go` / `pika`、`nats` CLI / `nats.go`、OpenTelemetry OTLP/HTTP SDK）直接连对应端口即可使用。
+官方 SDK 与 CLI（`redis-cli`、`psql`/`pgx`/`psycopg`、`aws s3`/`minio-go`、`kcat`/`franz-go`、`mosquitto`/`paho`、`curl`/ES SDK、`mongosh`/Mongo Driver、`swaks`/`net/smtp`、`amqp091-go`/`pika`、`nats` CLI/`nats.go`、OpenTelemetry OTLP HTTP/gRPC SDK、Prometheus、Promtail/Alloy）直接连接对应端口即可使用。
 
-## CLI 命令与 Agent 自动化集成
+---
 
-`midbox` 提供面向脚本、CI 与 AI Agent 的完整控制面 CLI：所有控制面命令支持 `--json`（成功输出干净 JSON 到 stdout，失败输出 `{"error":"..."}` 到 stderr 并返回明确退出码：`0` 成功、`1` 运行时/健康检查失败、`2` 参数错误）、`--addr`（环境变量 `MIDBOX_ADDR`）、`--instance` / `-i` / `--pid`（跨实例管理，环境变量 `MIDBOX_INSTANCE`）和 `--ns` / `--project`（环境变量 `MIDBOX_NS`）。
+## CLI 与 Agent 自动化
+
+`midbox` 为脚本、CI 与 AI Agent 提供完整控制面 CLI：
+
+- **机器可读**：全部控制面命令支持 `--json`（stdout 输出干净 JSON，stderr 输出 `{"error":"..."}`），约定退出码 `0` 成功、`1` 运行时/健康检查失败、`2` 参数错误。
+- **跨实例与多环境**：支持 `--addr`（`MIDBOX_ADDR`）、`--instance`/`-i`/`--pid`（`MIDBOX_INSTANCE`）、`--ns`/`--project`（`MIDBOX_NS`），且支持前置 PID 直接远程执行（如 `midbox 28390 mail otp`）。
 
 ```bash
-# 1. 后台拉起（幂等：若已健康运行则直接复用并确保 --ns / --enable 就绪）并等待中间件就绪
-./dist/midbox up --enable redis,smtp,otlp --json
-./dist/midbox health --wait 10s --services redis,smtp,otlp
+# 1. 后台拉起（幂等）并等待健康就绪
+./dist/midbox up --enable redis,smtp,webhook,otlp --json
+./dist/midbox health --wait 10s --services redis,smtp,webhook,otlp
 
-# 2. 全局进程发现与跨实例管理（在任意目录查看并操作本机所有 MidBox 实例，常用操作免 -i）
-./dist/midbox ps -a                                # 列出本机全部运行中的实例（含 PID、端口、服务数与工作目录）
-./dist/midbox ps -a --json                         # 机器可读全局实例列表
-./dist/midbox ps 28390                             # 直接传 PID/目录名/路径/地址查看指定实例（免 -i）
-./dist/midbox env 28390 --format export            # 直接导出指定实例的连接串环境变量
-./dist/midbox health 28390 --services redis        # 直接检查指定实例与中间件健康状态
-./dist/midbox 28390 start redis                    # 任意控制面命令前直接加 PID 远程执行（如 28390 mail otp）
-./dist/midbox redis -i my-api SET session:k "ok"   # 多参数命令也支持 -i 按目录名/名称跨实例操作
-./dist/midbox down 28390                           # 直接停止单个或多个指定实例（如 midbox down 28390 29104）
-./dist/midbox down --all                           # 一键优雅停止本机全部 MidBox 实例
+# 2. 全局实例发现与跨实例管理（免 -i 直传 PID / 目录名 / 地址）
+./dist/midbox ps -a                                 # 列出本机全部运行中的实例
+./dist/midbox env 28390 --format export             # 导出指定实例的连接串环境变量
+./dist/midbox 28390 start redis                     # 前置 PID 直接操作指定实例
+./dist/midbox down 28390                            # 优雅停止指定实例（--all 停止全部）
 
-# 3. 一键注入全部运行中中间件的连接串环境变量
+# 3. 环境变量注入、命名空间与配置管理
 eval "$(./dist/midbox env --format export)"
-
-# 4. 生命周期、配置、命名空间与内置示例数据
-./dist/midbox status --json                       # 或 ./dist/midbox ps
-./dist/midbox start s3 kafka && ./dist/midbox restart all
-./dist/midbox config get redis --json
 ./dist/midbox config set redis --port 6380 --set databases=8
 ./dist/midbox ns create ci-e2e --enable redis,smtp --activate
 ./dist/midbox seed all --json
 
-# 5. 通用 Inspector、PostgreSQL 快照/运行时与高频 Agent 快捷命令
-./dist/midbox inspect kafka topics --ns default
+# 4. 高频快捷命令与通用 Inspector
 ./dist/midbox redis SET session:agent "ready"
 ./dist/midbox pg "SELECT id, email FROM users LIMIT 5"
 ./dist/midbox snapshot create postgres before-mig --desc "Seeded baseline"
-./dist/midbox snapshot apply postgres before-mig  # 亚秒级 CoW 回滚（自动备份 _last）
+./dist/midbox snapshot apply postgres before-mig    # 亚秒级 CoW 回滚（自动留存 _last）
 ./dist/midbox runtime status postgres --version 18
-./dist/midbox mail otp                            # 直接提取最近邮件里的登录验证码
-./dist/midbox webhook wait --path /hooks/orders   # 阻塞等待匹配的 HTTP/HTTPS Webhook 回调
-./dist/midbox otlp traces --status error --json   # 排查报错链路与日志
+./dist/midbox mail otp                              # 提取最近邮件里的验证码
+./dist/midbox webhook target add local http://127.0.0.1:8080 --prefix /hooks --auto-forward
+./dist/midbox webhook wait --path /hooks/orders     # 阻塞等待匹配的 HTTP/HTTPS 回调
+./dist/midbox webhook replay last                   # 一键重放到映射/默认目标
+./dist/midbox otlp traces --status error --json     # 排查错误链路与日志
+./dist/midbox inspect kafka topics --ns default
 
-# 6. Agent 单次自发现（离线返回全部命令、服务默认端口、配置项与 Inspector 动作）
+# 5. Agent 单次离线自发现与优雅停机
 ./dist/midbox describe --json
-./dist/midbox describe smtp --json
-
-# 7. 优雅停机（幂等）
+./dist/midbox describe webhook --json
 ./dist/midbox down --json
 ```
 
-## 架构目录
+---
+
+## 目录结构
 
 ```text
-cmd/midbox/                 CLI 入口与插件注册
-internal/config/            多项目配置模型与原子持久化 (midbox.json)
-internal/core/              控制面接口 (Service / Inspector / Registry / Supervisor / TelemetryHub)
-internal/console/           控制面 REST API + embed.FS 统一 Web 控制台
-internal/runtime/           托管原生运行时管理 (PG 16/17/18 本地探测、离线导入与自动缓存)
+cmd/midbox/                 CLI 入口、多实例发现、高频快捷命令与离线自发现
+internal/config/            多命名空间配置模型与原子持久化 (midbox.json + namespaces/*.json)
+internal/core/              控制面抽象 (Service / Inspector / Registry / Supervisor / AutoTLS / TelemetryHub)
+internal/console/           控制面 REST API + embed.FS 内嵌统一控制台
+internal/runtime/           托管原生运行时管理 (PG 16/17/18 四级解析、离线导入与自动缓存)
 internal/snapshot/          跨平台 CoW 目录快照与原子回滚引擎 (APFS / Linux reflink / 兜底拷贝)
-internal/services/redis/    嵌入式 Redis (RESP2 / SkipList ZSet / Store / AOF / Lua 5.1)
-internal/services/postgres/ 托管原生 PostgreSQL (PG 16/17/18 / 纯 Go Wire v3 客户端 / CoW 快照)
-internal/services/s3/       嵌入式 S3 对象存储 (HTTP XML / SigV4 / Local FS Blobs / Versioning)
-internal/services/kafka/    嵌入式 Kafka (Kafka Wire / Segmented Log / Consumer Groups)
-internal/services/mqtt/     嵌入式 MQTT Broker (MQTT v3.1.1 & v5 / Topic Trie / Sessions / WS)
-internal/services/es/       嵌入式 Elasticsearch (ES HTTP JSON / Inverted Index / BM25)
-internal/services/mongo/    嵌入式 MongoDB (OP_MSG / OP_COMPRESSED / BSON / Secondary & TTL Index)
-internal/services/smtp/     嵌入式 SMTP 邮件捕获 (SMTP/ESMTP / MIME / OTP 提取 / .eml 存储)
-internal/services/webhook/  嵌入式 HTTP/HTTPS Webhook 捕获器 (路径规则 / 延迟与顺序故障注入 / Challenge 回显 / 签名诊断 / Replay / Wait)
-internal/services/rabbitmq/ 嵌入式 RabbitMQ (AMQP 0-9-1 / Exchange & Queue / QoS / DLX / WAL)
-internal/services/nats/     嵌入式 Core NATS (Subject Trie / Queue Group / Headers / Request-Reply)
-internal/services/otlp/     嵌入式 OTLP/HTTP 遥测接收器 (JSON & Protobuf / MidBox 自监控)
-web/src/workbenches/        按引擎懒加载的统一 Web 控制台工作台 (React 19 + Vite)
-test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 12 款中间件)
-docs/                       功能与兼容边界清单、冒烟测试规范、性能与资源占用基准
+internal/services/
+  ├── redis/                RESP2 / SkipList ZSet / Bitmaps / Streams / Lua 5.1 / AOF
+  ├── kafka/                Kafka Wire (26 APIs) / 5 压缩算法 / 分段日志 / 消费组
+  ├── es/                   ES 8.14 HTTP JSON / 倒排索引 / BM25 / CJK 分词 / WAL
+  ├── mongo/                OP_MSG & OP_COMPRESSED / BSON / 21 聚合阶段 / TTL 索引
+  ├── s3/                   S3 HTTP XML / SigV4 宽松直通 / Multipart / Versioning / Tagging
+  ├── mqtt/                 MQTT v3.1.1 & v5.0 / TCP & WS / Topic Trie / 持久会话
+  ├── smtp/                 SMTP & ESMTP / 隐式 SMTPS & STARTTLS / MIME / OTP 提取
+  ├── webhook/              HTTP & HTTPS 捕获 / 路径规则与故障注入 / Targets 自动转发 / Replay
+  ├── rabbitmq/             AMQP 0-9-1 / Exchange & Queue / QoS / DLX / Confirms / WAL
+  ├── nats/                 Core NATS + JetStream (Streams / Consumers / KV) / 原地 TLS
+  ├── otlp/                 OTLP HTTP & gRPC / Prom Remote Write / Loki Push / 紧凑环形存储 / 自监控
+  └── postgres/             托管原生 PG 16/17/18 / 纯 Go Wire v3 客户端 / CoW 快照
+web/src/workbenches/        按引擎懒加载的统一控制台工作台 (React 19 + TypeScript + Vite)
+test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 12 款中间件)
+docs/                       能力矩阵、基准报告、PostgreSQL 指南与冒烟测试规范
 ```
 
-## 文档
+---
 
-- [**PostgreSQL 托管运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md)：PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照与回滚、多命名空间自动递增端口、SQL 工作台与 CLI 速查。
-- [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：12 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
-- [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：15.6 MiB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测、12 款引擎微基准与真实协议压测数据（含托管原生 PG 热启动约 75 ms、APFS CoW 快照/回滚约 250 ms、Webhook 规则匹配约 28 ns/op 零分配）。
-- [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
+## 文档导航
 
-## 测试与压测
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 12 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
+| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 15.8 MiB 单文件冷/热启动与 OS RSS 实测、12 款引擎微基准与线协议压测、容量规划建议 |
+| [**PostgreSQL 运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md) | PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照回滚、多命名空间自动递增端口 |
+| [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md) | 四层验证与门禁命令、各中间件端到端覆盖矩阵与新增引擎准入清单 |
+
+---
+
+## 验证与压测
 
 ```bash
-# 运行全部单元测试与冒烟测试
-make test
-
-# 仅运行端到端冒烟测试（真实协议端口 + Inspector + 重启持久化）
-make smoke
-
-# 运行指定中间件冒烟测试（如 Kafka）
-make smoke-svc SVC=Kafka
-# 或直接指定测试函数
-go test -race -v ./test/smoke -run TestSmokeKafka
-
-# 运行基准压测
-make bench
+make harness          # 完整工程门禁：文件行数 / 架构边界 / go vet / 跨平台编译 / 前端类型检查
+make test-unit        # 纯离线 Go 单元测试（-race）
+make smoke-embedded   # 11 款纯 Go 内置引擎端到端冒烟测试（离线、< 10s）
+make smoke-native     # 托管原生 PostgreSQL 端到端冒烟测试（强制 MIDBOX_REQUIRE_NATIVE_PG=1）
+make smoke-svc SVC=Kafka  # 运行单个中间件冒烟测试
+make bench            # 运行全部 12 款中间件 Go 基准压测
 ```
