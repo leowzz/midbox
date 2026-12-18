@@ -177,7 +177,11 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		return fmt.Errorf("resolve postgres %s runtime: %w", version, err)
 	}
 
-	snapMgr := snapshot.NewManager(opts.DataDir)
+	effectiveMajor := majorVersionToken(resolved.Version)
+	if effectiveMajor == "" {
+		effectiveMajor = majorVersionToken(version)
+	}
+	snapMgr := snapshot.NewManager(resolveVersionDataDir(opts.DataDir, effectiveMajor))
 	if err := snapMgr.EnsureActiveDir(); err != nil {
 		return fmt.Errorf("prepare postgres active directory: %w", err)
 	}

@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/leo/midbox/internal/config"
 	"github.com/leo/midbox/internal/core"
@@ -425,5 +428,74 @@ func TestPostgresAutoIncrementsPortsAcrossNamespacesAndConflicts(t *testing.T) {
 	qaSvcs, _ = sup.ListServices("qa")
 	if qaSvcs[0].State != core.StateRunning || qaSvcs[0].Port == blockedPort {
 		t.Fatalf("expected qa/postgres running on port != %d, got %+v", blockedPort, qaSvcs[0])
+	}
+}
+
+type slowStartService struct {
+	defaultPort int
+	startCalls  *atomic.Int32
+	gate        chan struct{}
+}
+
+func (s *slowStartService) Meta() core.ServiceMeta {
+	return core.ServiceMeta{
+		Type:        "slowsvc",
+		DisplayName: "SlowSvc",
+		Category:    "database",
+		DefaultHost: "127.0.0.1",
+		DefaultPort: s.defaultPort,
+	}
+}
+
+func (s *slowStartService) Start(_ context.Context, _ core.StartOptions) error {
+	s.startCalls.Add(1)
+	<-s.gate
+	return nil
+}
+
+func (s *slowStartService) Stop(_ context.Context) error { return nil }
+func (s *slowStartService) Metrics() core.ServiceMetrics { return core.ServiceMetrics{} }
+
+func TestStartServiceDeduplicatesConcurrentStarting(t *testing.T) {
+	tmp := t.TempDir()
+	cfgMgr, err := config.Load(filepath.Join(tmp, "midbox.json"))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	reg := core.NewRegistry()
+	port := getFreePort(t)
+	reg.MustRegister(func() core.Service {
+		return &slowStartService{defaultPort: port, startCalls: &calls, gate: gate}
+	})
+
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- sup.StartService(context.Background(), "default", "slowsvc")
+		}()
+	}
+
+	// Wait briefly so concurrent callers join the single in-flight start.
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("unexpected concurrent StartService error: %v", err)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected Start to be invoked exactly once across concurrent callers, got %d", got)
 	}
 }

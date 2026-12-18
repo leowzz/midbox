@@ -29,6 +29,8 @@ type managedInstance struct {
 	port      int
 	dataDir   string
 	options   map[string]any
+	startDone chan struct{}
+	startErr  error
 }
 
 // Supervisor orchestrates middleware lifecycles across isolated projects.
@@ -232,9 +234,24 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 	resolvedAddr = fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port)
 
 	s.mu.Lock()
-	if cur, exists := s.instances[key]; exists && cur.state == StateRunning {
-		s.mu.Unlock()
-		return nil
+	if cur, exists := s.instances[key]; exists {
+		if cur.state == StateRunning {
+			s.mu.Unlock()
+			return nil
+		}
+		if cur.state == StateStarting && cur.startDone != nil {
+			done := cur.startDone
+			s.mu.Unlock()
+			select {
+			case <-done:
+				s.mu.RLock()
+				startErr := cur.startErr
+				s.mu.RUnlock()
+				return startErr
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 	}
 	// Guard against port collisions among managed running services.
 	if err := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port); err != nil {
@@ -261,16 +278,26 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		return err
 	}
 	dataDir := filepath.Join(cfg.DataDir, project, serviceType)
+	startDone := make(chan struct{})
 	inst := &managedInstance{
-		service: svc,
-		state:   StateStarting,
-		host:    svcCfg.Host,
-		port:    svcCfg.Port,
-		dataDir: dataDir,
-		options: mergedOpts,
+		service:   svc,
+		state:     StateStarting,
+		host:      svcCfg.Host,
+		port:      svcCfg.Port,
+		dataDir:   dataDir,
+		options:   mergedOpts,
+		startDone: startDone,
 	}
 	s.instances[key] = inst
 	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		inst.startErr = retErr
+		inst.startDone = nil
+		s.mu.Unlock()
+		close(startDone)
+	}()
 
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		s.setError(key, err)

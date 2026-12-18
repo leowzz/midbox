@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+var (
+	globalTargetLocksMu sync.Mutex
+	globalTargetLocks   = make(map[string]*sync.Mutex)
+)
+
 // Manager resolves, caches, downloads, imports, and removes native runtimes.
 type Manager struct {
 	cacheDir     string
@@ -26,8 +31,7 @@ type Manager struct {
 	lookPath     func(file string) (string, error)
 	probeVersion func(ctx context.Context, binPath string) (string, error)
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu sync.Mutex
 }
 
 // NewManager creates a runtime Manager backed by cacheDir.
@@ -49,7 +53,6 @@ func NewManager(cacheDir string) *Manager {
 		goarch:       goruntime.GOARCH,
 		lookPath:     exec.LookPath,
 		probeVersion: defaultProbeVersion,
-		locks:        make(map[string]*sync.Mutex),
 	}
 }
 
@@ -77,12 +80,12 @@ func (m *Manager) getBaseURL() string {
 }
 
 func (m *Manager) targetLock(key string) *sync.Mutex {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	lk, ok := m.locks[key]
+	globalTargetLocksMu.Lock()
+	defer globalTargetLocksMu.Unlock()
+	lk, ok := globalTargetLocks[key]
 	if !ok {
 		lk = &sync.Mutex{}
-		m.locks[key] = lk
+		globalTargetLocks[key] = lk
 	}
 	return lk
 }

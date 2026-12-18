@@ -3,6 +3,7 @@ package postgres
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -122,4 +123,33 @@ func asBool(v any) bool {
 	default:
 		return false
 	}
+}
+
+func majorVersionToken(version string) string {
+	v := strings.TrimSpace(version)
+	if idx := strings.IndexByte(v, '.'); idx > 0 {
+		return v[:idx]
+	}
+	return v
+}
+
+// resolveVersionDataDir keeps backward compatibility with an existing baseDataDir/active
+// when its PG_VERSION matches targetVersion, and isolates incompatible major versions into
+// baseDataDir/v<major> so switching PostgreSQL 18 <-> 17 <-> 16 works seamlessly without
+// colliding PGDATA formats or losing earlier snapshots.
+func resolveVersionDataDir(baseDataDir, targetVersion string) string {
+	targetMajor := majorVersionToken(targetVersion)
+	if targetMajor == "" {
+		return baseDataDir
+	}
+	raw, err := os.ReadFile(filepath.Join(baseDataDir, "active", "PG_VERSION"))
+	if err != nil {
+		// Base directory has not been initialized yet; let the first chosen version use it directly.
+		return baseDataDir
+	}
+	existingMajor := majorVersionToken(string(raw))
+	if existingMajor == "" || existingMajor == targetMajor {
+		return baseDataDir
+	}
+	return filepath.Join(baseDataDir, "v"+targetMajor)
 }

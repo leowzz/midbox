@@ -119,6 +119,7 @@ const zh = {
   "nav.expandSidebarAria": "展开侧边栏",
   "nav.collapseSidebar": "折叠为图标栏 (⌘B)",
   "nav.collapseSidebarAria": "折叠侧边栏",
+  "nav.resizeSidebar": "拖拽调整侧边栏宽度，双击重置",
   "nav.brandTitle": "midbox v{version} · 总览",
 
   // Command Palette
@@ -320,6 +321,10 @@ const zh = {
   "wb.failedToStart": "{name} 启动失败",
   "wb.isStarting": "{name} 正在启动",
   "wb.isStopped": "{name} 已停止",
+  "wb.startingHint": "正在 {addr} 上启动 {protocol} 服务，请稍候...",
+  "wb.startingProgress": "正在初始化引擎；首次切换原生运行时版本时会自动下载并解压二进制缓存，可能需要数秒至数十秒。",
+  "wb.startingBtn": "启动中...",
+  "wb.stoppingBtn": "停止中...",
   "wb.errorHint": "请调整下方端口或配置选项后，重试在 {addr} 启动 {protocol} 服务。",
   "wb.stoppedHint": "启动此内置 {protocol} 服务（{addr}）后即可浏览数据并执行命令。",
   "wb.retryStart": "重试启动",
@@ -464,6 +469,7 @@ const en: Record<CoreMessageKey, string> = {
   "nav.expandSidebarAria": "Expand sidebar",
   "nav.collapseSidebar": "Collapse to rail (⌘B)",
   "nav.collapseSidebarAria": "Collapse sidebar",
+  "nav.resizeSidebar": "Drag to resize sidebar, double-click to reset",
   "nav.brandTitle": "midbox v{version} · Overview",
 
   // Command Palette
@@ -672,6 +678,10 @@ const en: Record<CoreMessageKey, string> = {
   "wb.failedToStart": "{name} failed to start",
   "wb.isStarting": "{name} is starting",
   "wb.isStopped": "{name} is stopped",
+  "wb.startingHint": "Starting {protocol} service on {addr}, please wait...",
+  "wb.startingProgress": "Initializing engine; switching to a new native runtime version automatically downloads and extracts its cache and may take several seconds.",
+  "wb.startingBtn": "Starting...",
+  "wb.stoppingBtn": "Stopping...",
   "wb.errorHint": "Update the port or options below, then retry starting {protocol} on {addr}.",
   "wb.stoppedHint": "Start this embedded {protocol} service ({addr}) to browse data and run commands.",
   "wb.retryStart": "Retry Start",

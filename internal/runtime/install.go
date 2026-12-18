@@ -43,6 +43,9 @@ func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version 
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create runtime cache dir %s: %w", parentDir, err)
 	}
+	// Clean any orphaned temp downloads/staging dirs left behind by interrupted runs
+	// (safe because we hold the process-wide targetLock for this version).
+	cleanStaleTempEntries(parentDir)
 
 	tmpArchive, err := os.CreateTemp(parentDir, ".download-*.jar.tmp")
 	if err != nil {
@@ -257,4 +260,17 @@ func atomicReplaceDir(stagingDir, targetDir, parentDir string) error {
 	}
 	_ = os.RemoveAll(backupDir)
 	return nil
+}
+
+func cleanStaleTempEntries(parentDir string) {
+	entries, err := os.ReadDir(parentDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".download-") || strings.HasPrefix(name, ".staging-") || strings.HasPrefix(name, ".backup-") {
+			_ = os.RemoveAll(filepath.Join(parentDir, name))
+		}
+	}
 }

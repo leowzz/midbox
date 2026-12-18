@@ -92,9 +92,11 @@ export function StatusDot({ state }: { state: string }) {
   const cls =
     state === "running"
       ? "bg-ok-dot shadow-[0_0_0_3px_var(--green-soft)]"
-      : state === "error"
-        ? "bg-err shadow-[0_0_0_3px_var(--red-soft)]"
-        : "bg-line-strong";
+      : state === "starting"
+        ? "bg-warn shadow-[0_0_0_3px_var(--amber-soft)] animate-pulse"
+        : state === "error"
+          ? "bg-err shadow-[0_0_0_3px_var(--red-soft)]"
+          : "bg-line-strong";
   return <span className={`inline-block w-[7px] h-[7px] rounded-full shrink-0 ${cls}`} />;
 }
 
@@ -109,11 +111,19 @@ export function StatusPill({
   const pillStyle =
     state === "running"
       ? "bg-ok-soft text-ok border-transparent"
-      : state === "error"
-        ? "bg-err-soft text-err border-transparent"
-        : "bg-subtle text-muted border-line";
+      : state === "starting"
+        ? "bg-warn-soft text-warn border-transparent"
+        : state === "error"
+          ? "bg-err-soft text-err border-transparent"
+          : "bg-subtle text-muted border-line";
   const dotStyle =
-    state === "running" ? "bg-ok-dot" : state === "error" ? "bg-err" : "bg-faint";
+    state === "running"
+      ? "bg-ok-dot"
+      : state === "starting"
+        ? "bg-warn animate-pulse"
+        : state === "error"
+          ? "bg-err"
+          : "bg-faint";
 
   return (
     <span

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  Loader2,
   Play,
   RotateCw,
   SlidersHorizontal,
@@ -64,12 +65,32 @@ export function WorkbenchShell({
   const running = service.state === "running";
   const addr = `${service.host}:${service.port}`;
 
+  const [busyAction, setBusyAction] = useState<"start" | "stop" | "restart" | null>(null);
   const [dockHeight, setDockHeight] = useState(dock?.defaultHeight ?? 230);
   const draggingDockRef = useRef(false);
   const dockSectionRef = useRef<HTMLElement | null>(null);
   const prevDockOpenRef = useRef(Boolean(dock?.open));
   const dockToggleRef = useRef(dock?.onToggle);
   dockToggleRef.current = dock?.onToggle;
+
+  useEffect(() => {
+    setBusyAction(null);
+  }, [service.project, service.meta.type]);
+
+  const starting =
+    service.state === "starting" || busyAction === "start" || busyAction === "restart";
+  const stopping = busyAction === "stop";
+
+  const triggerServiceAction = async (action: "start" | "stop" | "restart") => {
+    if (busyAction !== null) return;
+    if (action === "start" && service.state === "starting") return;
+    setBusyAction(action);
+    try {
+      await onServiceAction(service.meta.type, action);
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const hasDock = Boolean(dock);
   const isDockOpen = Boolean(dock?.open);
@@ -136,7 +157,7 @@ export function WorkbenchShell({
               {service.meta.display_name}
             </h1>
           </div>
-          <StatusPill state={service.state} />
+          <StatusPill state={starting && !running ? "starting" : service.state} />
           <AddrChip addr={addr} onCopy={onCopy} />
           {tabs && tabs.length > 0 && activeTab && onTabChange && (
             <SegmentedTabs items={tabs} value={activeTab} onChange={onTabChange} />
@@ -151,6 +172,7 @@ export function WorkbenchShell({
           )}
           <IconButton
             subtle
+            disabled={starting || stopping}
             onClick={() => onConfigure(service)}
             title={t("wb.configureService", { name: service.meta.display_name })}
             aria-label={t("wb.configureService", { name: service.meta.display_name })}
@@ -161,29 +183,40 @@ export function WorkbenchShell({
             <>
               <IconButton
                 subtle
-                onClick={() => void onServiceAction(service.meta.type, "restart")}
+                disabled={starting || stopping}
+                onClick={() => void triggerServiceAction("restart")}
                 title={t("wb.restartService", { name: service.meta.display_name })}
                 aria-label={t("wb.restartService", { name: service.meta.display_name })}
               >
-                <RotateCw className="w-3.5 h-3.5" />
+                <RotateCw className={`w-3.5 h-3.5 ${busyAction === "restart" ? "animate-spin" : ""}`} />
               </IconButton>
               <Button
                 size="sm"
                 variant="danger"
-                onClick={() => void onServiceAction(service.meta.type, "stop")}
+                disabled={starting || stopping}
+                onClick={() => void triggerServiceAction("stop")}
               >
-                <Square className="w-3 h-3 fill-current" />
-                <span>{t("common.stop")}</span>
+                {stopping ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Square className="w-3 h-3 fill-current" />
+                )}
+                <span>{stopping ? t("wb.stoppingBtn") : t("common.stop")}</span>
               </Button>
             </>
           ) : (
             <Button
               size="sm"
               variant="primary"
-              onClick={() => void onServiceAction(service.meta.type, "start")}
+              disabled={starting}
+              onClick={() => void triggerServiceAction("start")}
             >
-              <Play className="w-3 h-3 fill-current" />
-              <span>{t("common.start")}</span>
+              {starting ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Play className="w-3 h-3 fill-current" />
+              )}
+              <span>{starting ? t("wb.startingBtn") : t("common.start")}</span>
             </Button>
           )}
         </div>
@@ -198,32 +231,51 @@ export function WorkbenchShell({
                 <div className="flex items-center gap-2">
                   <EngineLogo type={service.meta.type} size={20} />
                   <strong className="text-[15px] font-semibold text-ink">
-                    {service.state === "error"
-                      ? t("wb.failedToStart", { name: service.meta.display_name })
-                      : service.state === "starting"
-                        ? t("wb.isStarting", { name: service.meta.display_name })
+                    {starting
+                      ? t("wb.isStarting", { name: service.meta.display_name })
+                      : service.state === "error"
+                        ? t("wb.failedToStart", { name: service.meta.display_name })
                         : t("wb.isStopped", { name: service.meta.display_name })}
                   </strong>
+                  {starting && (
+                    <Loader2 className="w-4 h-4 animate-spin text-warn shrink-0" />
+                  )}
                 </div>
                 <p className="m-0 mt-1 text-muted text-[13px]">
-                  {service.state === "error"
-                    ? t("wb.errorHint", { protocol: service.meta.protocol, addr })
-                    : t("wb.stoppedHint", { protocol: service.meta.protocol, addr })}
+                  {starting
+                    ? t("wb.startingHint", { protocol: service.meta.protocol, addr })
+                    : service.state === "error"
+                      ? t("wb.errorHint", { protocol: service.meta.protocol, addr })
+                      : t("wb.stoppedHint", { protocol: service.meta.protocol, addr })}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <Button onClick={() => onConfigure(service)}>{t("common.configure")}</Button>
+                <Button disabled={starting} onClick={() => onConfigure(service)}>
+                  {t("common.configure")}
+                </Button>
                 <Button
                   variant="primary"
-                  onClick={() => void onServiceAction(service.meta.type, "start")}
+                  disabled={starting}
+                  onClick={() => void triggerServiceAction("start")}
                 >
-                  {service.state === "error"
-                    ? t("wb.retryStart")
-                    : t("wb.startService", { name: service.meta.display_name })}
+                  {starting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {starting
+                      ? t("wb.startingBtn")
+                      : service.state === "error"
+                        ? t("wb.retryStart")
+                        : t("wb.startService", { name: service.meta.display_name })}
+                  </span>
                 </Button>
               </div>
             </div>
-            {service.last_error && (
+            {starting && (
+              <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-[8px] bg-warn-soft/60 border border-line text-[12px] text-muted">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-warn shrink-0" />
+                <span>{t("wb.startingProgress")}</span>
+              </div>
+            )}
+            {!starting && service.last_error && (
               <div className="text-[12px] text-err bg-err-soft px-3 py-2.5 rounded-[8px] font-mono break-words flex items-center justify-between gap-2.5">
                 <span className="min-w-0">{service.last_error}</span>
                 {/already in use|port/i.test(service.last_error) && (

@@ -225,3 +225,31 @@ func TestCleanStalePostmasterPIDReusedPID(t *testing.T) {
 		t.Fatalf("expected postmaster.pid to be removed, stat err=%v", err)
 	}
 }
+
+func TestResolveVersionDataDir(t *testing.T) {
+	base := t.TempDir()
+
+	// Uninitialized base dir -> uses base dir directly.
+	if got := resolveVersionDataDir(base, "18"); got != base {
+		t.Fatalf("expected %q for uninitialized dir, got %q", base, got)
+	}
+
+	// Simulate PG 18 already initialized in base/active.
+	activeDir := filepath.Join(base, "active")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(activeDir, "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same major version -> reuses base dir.
+	if got := resolveVersionDataDir(base, "18.7.0"); got != base {
+		t.Fatalf("expected %q for matching major 18, got %q", base, got)
+	}
+	// Different major version -> isolates into base/v16.
+	want16 := filepath.Join(base, "v16")
+	if got := resolveVersionDataDir(base, "16.16.0"); got != want16 {
+		t.Fatalf("expected %q for switched major 16, got %q", want16, got)
+	}
+}

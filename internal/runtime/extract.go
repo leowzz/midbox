@@ -3,6 +3,7 @@ package runtime
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -62,11 +63,11 @@ func extractZipOrEmbeddedTarXZ(ctx context.Context, archivePath, destDir string)
 				return fmt.Errorf("open embedded archive %q: %w", f.Name, err)
 			}
 			defer rc.Close()
-			xr, err := xz.NewReader(rc)
+			xr, err := xz.NewReader(bufio.NewReaderSize(rc, 256*1024))
 			if err != nil {
 				return fmt.Errorf("init xz reader for %q: %w", f.Name, err)
 			}
-			return extractTar(ctx, xr, destDir)
+			return extractTar(ctx, bufio.NewReaderSize(xr, 256*1024), destDir)
 		}
 	}
 
@@ -80,11 +81,11 @@ func extractTarXZFile(ctx context.Context, archivePath, destDir string) error {
 	}
 	defer f.Close()
 
-	xr, err := xz.NewReader(f)
+	xr, err := xz.NewReader(bufio.NewReaderSize(f, 256*1024))
 	if err != nil {
 		return fmt.Errorf("init xz reader: %w", err)
 	}
-	return extractTar(ctx, xr, destDir)
+	return extractTar(ctx, bufio.NewReaderSize(xr, 256*1024), destDir)
 }
 
 func extractTarGZFile(ctx context.Context, archivePath, destDir string) error {
