@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/snapshot"
 )
 
 func TestRenderPostgresConfAndPGHBA(t *testing.T) {
@@ -251,5 +252,52 @@ func TestResolveVersionDataDir(t *testing.T) {
 	want16 := filepath.Join(base, "v16")
 	if got := resolveVersionDataDir(base, "16.16.0"); got != want16 {
 		t.Fatalf("expected %q for switched major 16, got %q", want16, got)
+	}
+}
+
+func TestPrepareConfigUpdateAutoSnapshotOnVersionSwitch(t *testing.T) {
+	base := t.TempDir()
+	activeDir := filepath.Join(base, "active")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(activeDir, "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(activeDir, "marker.txt"), []byte("pg18-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New().(*Service)
+
+	// Same major version -> should not create any snapshot.
+	if err := svc.PrepareConfigUpdate(context.Background(), base, map[string]any{"version": "18"}, map[string]any{"version": "18"}); err != nil {
+		t.Fatalf("same version PrepareConfigUpdate failed: %v", err)
+	}
+	snapMgr := snapshot.NewManager(base)
+	list, _, err := snapMgr.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("expected 0 snapshots when version unchanged, got %d", len(list))
+	}
+
+	// Switching 18 -> 17 -> should automatically create a pre-v17-* safety snapshot.
+	if err := svc.PrepareConfigUpdate(context.Background(), base, map[string]any{"version": "18"}, map[string]any{"version": "17"}); err != nil {
+		t.Fatalf("version switch PrepareConfigUpdate failed: %v", err)
+	}
+	list, _, err = snapMgr.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 auto snapshot after version switch, got %d", len(list))
+	}
+	if !strings.HasPrefix(list[0].Name, "pre-v17-") {
+		t.Fatalf("expected snapshot name prefix pre-v17-, got %q", list[0].Name)
+	}
+	if !strings.Contains(list[0].Description, "PG 18 -> PG 17") {
+		t.Fatalf("unexpected snapshot description: %q", list[0].Description)
 	}
 }

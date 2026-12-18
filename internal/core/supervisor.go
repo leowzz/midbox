@@ -521,6 +521,10 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	s.mu.RLock()
 	inst, exists := s.instances[key]
 	wasRunning := exists && inst.state == StateRunning
+	var activeSvc Service
+	if exists {
+		activeSvc = inst.service
+	}
 	var collisionErr error
 	if wasRunning {
 		collisionErr = s.portCollisionLocked(key, host, port)
@@ -528,6 +532,33 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	s.mu.RUnlock()
 	if collisionErr != nil {
 		return collisionErr
+	}
+
+	// Capture current persisted options so services implementing ConfigChangePreparer
+	// can automatically protect state (e.g. snapshot before switching PG major versions).
+	snapCfg := s.cfgMgr.Snapshot()
+	projSnap, ok := snapCfg.Projects[project]
+	if !ok {
+		return fmt.Errorf("project %q does not exist", project)
+	}
+	prevSnapCfg := projSnap.Services[serviceType]
+	prevMergedOpts := mergeDefaults(meta, prevSnapCfg.Options)
+	nextMergedOpts := mergeDefaults(meta, options)
+	dataDir := filepath.Join(snapCfg.DataDir, project, serviceType)
+
+	var preparer ConfigChangePreparer
+	if wasRunning && activeSvc != nil {
+		preparer, _ = activeSvc.(ConfigChangePreparer)
+	} else if probeSvc, err := s.registry.New(serviceType); err == nil {
+		preparer, _ = probeSvc.(ConfigChangePreparer)
+	}
+	if preparer != nil {
+		prepCtx, prepCancel := context.WithTimeout(context.WithoutCancel(ctx), 1*time.Minute)
+		prepErr := preparer.PrepareConfigUpdate(prepCtx, dataDir, prevMergedOpts, nextMergedOpts)
+		prepCancel()
+		if prepErr != nil {
+			return fmt.Errorf("prepare %s config update: %w", serviceType, prepErr)
+		}
 	}
 
 	var prevCfg config.ServiceConfig
@@ -544,7 +575,7 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 		sc := prevCfg
 		sc.Host = host
 		sc.Port = port
-		sc.Options = mergeDefaults(meta, options)
+		sc.Options = nextMergedOpts
 		p.Services[serviceType] = sc
 		c.Projects[project] = p
 		return nil

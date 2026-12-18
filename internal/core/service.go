@@ -93,5 +93,11 @@ type Inspector interface {
 	Inspect(ctx context.Context, action string, params map[string]any) (any, error)
 }
 
+// ConfigChangePreparer is an optional hook implemented by services that need to
+// snapshot or prepare state before a configuration update is applied.
+type ConfigChangePreparer interface {
+	PrepareConfigUpdate(ctx context.Context, dataDir string, prevOpts, nextOpts map[string]any) error
+}
+
 // Factory constructs a fresh instance of a middleware service.
 type Factory func() Service

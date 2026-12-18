@@ -62,6 +62,7 @@ export function BrowserTab({
   const [schemas, setSchemas] = useState<string[]>([]);
   const [selectedSchema, setSelectedSchema] = useState<string>("");
   const [tables, setTables] = useState<SqlTableEntry[]>([]);
+  const [tablesVersion, setTablesVersion] = useState(0);
   const [tableFilter, setTableFilter] = useState("");
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [detailMode, setDetailMode] = useState<BrowserDetailMode>("data");
@@ -114,6 +115,7 @@ export function BrowserTab({
           }
           return list.length > 0 ? `${list[0].schema}.${list[0].name}` : null;
         });
+        setTablesVersion((v) => v + 1);
       } catch (err) {
         if (reqId !== tablesReqRef.current) return;
         onToast(err instanceof Error ? err.message : String(err), true);
@@ -237,7 +239,7 @@ export function BrowserTab({
       setTotalRows(0);
       setTableSchema(null);
     }
-  }, [selectedTableId, activeDb, running, refreshSeq]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedTableId, activeDb, running, tablesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredTables = useMemo(() => {
     const q = tableFilter.trim().toLowerCase();
