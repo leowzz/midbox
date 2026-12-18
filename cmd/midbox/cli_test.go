@@ -900,6 +900,63 @@ func TestInstanceSelectorMatching(t *testing.T) {
 	if !strings.Contains(err.Error(), "1001") || !strings.Contains(err.Error(), "1002") || !strings.Contains(err.Error(), "127.0.0.1:8080") {
 		t.Fatalf("ambiguous error should list candidates, got: %v", err)
 	}
+
+	// Pure-digit non-positive selectors ("0", "00") must fail as invalid PID, never substring-match a WorkDir containing '0'.
+	instancesWithZeroDir := append([]discoveredInstance(nil), instances...)
+	instancesWithZeroDir[0].WorkDir = filepath.Join(base, "app-2020")
+	for _, badPID := range []string{"0", "00"} {
+		if _, _, err := matchInstanceSelector(instancesWithZeroDir, badPID, 0, true); err == nil || !strings.Contains(err.Error(), "invalid PID") {
+			t.Fatalf("expected invalid PID error for %q, got %v", badPID, err)
+		}
+	}
+}
+
+func TestInvalidInstanceAndPIDFlagsRejectWithoutFallback(t *testing.T) {
+	t.Setenv("MIDBOX_REGISTRY_DIR", t.TempDir())
+	t.Setenv("MIDBOX_DISCOVERY_SCOPE", "registry")
+	t.Setenv("MIDBOX_ADDR", "")
+	t.Setenv("MIDBOX_INSTANCE", "")
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runCLI(args, ioStreams{in: strings.NewReader(""), out: &out, err: &errBuf})
+		return code, out.String(), errBuf.String()
+	}
+
+	// Explicit --pid 0, --pid -1, -i "" must exit 2 (usage error) on client commands, ps -a, and down.
+	usageCases := [][]string{
+		{"status", "--pid", "0"},
+		{"status", "--pid", "-1"},
+		{"status", "-i", ""},
+		{"ps", "-a", "--pid", "-1"},
+		{"ps", "-a", "--pid", "0"},
+		{"ps", "-a", "-i", ""},
+		{"ps", "-a", "--addr", "127.0.0.1:8080"},
+		{"down", "--pid", "0"},
+		{"down", "--pid", "-1"},
+		{"down", "-i", ""},
+		{"down", "--all", "--pid", "0"},
+		{"down", "--all", "-i", ""},
+		{"env", "--pid", "0"},
+		{"redis", "-i", "", "PING"},
+	}
+	for _, tc := range usageCases {
+		code, out, errOut := run(tc...)
+		if code != exitUsage {
+			t.Fatalf("cmd %v: expected exitUsage (%d), got %d (out=%q err=%q)", tc, exitUsage, code, out, errOut)
+		}
+	}
+
+	// `-i 0` must fail (never fall through to substring matching or local daemon).
+	for _, tc := range [][]string{
+		{"status", "-i", "0"},
+		{"down", "-i", "0"},
+	} {
+		code, _, errOut := run(tc...)
+		if code == exitOK || !strings.Contains(errOut, "invalid PID") {
+			t.Fatalf("cmd %v: expected non-zero invalid PID error, got code=%d err=%q", tc, code, errOut)
+		}
+	}
 }
 
 func TestProcessScanHelpersAndWantsJSON(t *testing.T) {
@@ -951,10 +1008,20 @@ func TestProcessScanHelpersAndWantsJSON(t *testing.T) {
 		}
 	}
 
-	// parseServeFlagsFromArgs
+	// parseServeFlagsFromArgs (exact argv)
 	addr, cfg, data, pidF := parseServeFlagsFromArgs([]string{"serve", "--addr=127.0.0.1:9090", "--config", "/a/midbox.json", "--data", "/a/data", "--pid-file=/a/midbox.pid"})
 	if addr != "127.0.0.1:9090" || cfg != "/a/midbox.json" || data != "/a/data" || pidF != "/a/midbox.pid" {
 		t.Fatalf("parseServeFlagsFromArgs mismatch: addr=%q cfg=%q data=%q pid=%q", addr, cfg, data, pidF)
+	}
+
+	// parseServeFlagsFromPSArgs (flattened `ps` output with space-containing paths)
+	psArgs := strings.Fields("serve --config /Users/leo/My Projects/app/midbox.json --data=/Users/leo/My Projects/app/data --pid-file /Users/leo/My Projects/app/data/midbox.pid --addr 127.0.0.1:18080 --no-autostart")
+	addr, cfg, data, pidF = parseServeFlagsFromPSArgs(psArgs)
+	if addr != "127.0.0.1:18080" ||
+		cfg != "/Users/leo/My Projects/app/midbox.json" ||
+		data != "/Users/leo/My Projects/app/data" ||
+		pidF != "/Users/leo/My Projects/app/data/midbox.pid" {
+		t.Fatalf("parseServeFlagsFromPSArgs mismatch: addr=%q cfg=%q data=%q pid=%q", addr, cfg, data, pidF)
 	}
 
 	// wantsJSON for redis with -i / --instance / --pid

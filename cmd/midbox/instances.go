@@ -219,7 +219,7 @@ func discoverGlobalInstances(ctx context.Context) []discoveredInstance {
 			if err != nil || rec.PID <= 0 {
 				continue
 			}
-			meta := pidMetadata{PID: rec.PID, Exe: rec.Exe}
+			meta := pidMetadata{PID: rec.PID, WorkDir: rec.WorkDir, Exe: rec.Exe}
 			if !processAlive(rec.PID) || !processIsMidbox(rec.PID, meta) {
 				_ = os.Remove(fullPath)
 				continue
@@ -353,6 +353,17 @@ func discoverGlobalInstances(ctx context.Context) []discoveredInstance {
 	// 3. Concurrent live HTTP enrichment (bounded concurrency, short timeout).
 	enrichInstances(ctx, instances)
 
+	// Backfill default <data_dir>/midbox.pid when missing and owned by this PID
+	// (e.g. foreground `midbox serve` discovered via OS scan without --pid-file).
+	for i := range instances {
+		if instances[i].PIDFile == "" && instances[i].DataDir != "" {
+			candidate := filepath.Join(instances[i].DataDir, "midbox.pid")
+			if meta, err := readPIDFile(candidate); err == nil && meta.PID == instances[i].PID {
+				instances[i].PIDFile = candidate
+			}
+		}
+	}
+
 	// Sort deterministically by PID ascending and mark current instance.
 	sort.Slice(instances, func(i, j int) bool {
 		return instances[i].PID < instances[j].PID
@@ -473,8 +484,18 @@ func isMidboxServerArgs(args []string) bool {
 	return false
 }
 
-// parseServeFlagsFromArgs extracts --addr, --config, --data, --pid-file from server argv[1:].
+// parseServeFlagsFromArgs extracts --addr, --config, --data, --pid-file from exact server argv[1:].
 func parseServeFlagsFromArgs(args []string) (addr, configPath, dataDir, pidFile string) {
+	return parseServeFlagsInternal(args, false)
+}
+
+// parseServeFlagsFromPSArgs extracts --addr, --config, --data, --pid-file from flattened `ps` tokens,
+// rejoining space-containing path values for --config, --data, and --pid-file until the next flag token.
+func parseServeFlagsFromPSArgs(args []string) (addr, configPath, dataDir, pidFile string) {
+	return parseServeFlagsInternal(args, true)
+}
+
+func parseServeFlagsInternal(args []string, rejoinPathSpaces bool) (addr, configPath, dataDir, pidFile string) {
 	if len(args) > 0 && args[0] == "serve" {
 		args = args[1:]
 	}
@@ -504,6 +525,12 @@ func parseServeFlagsFromArgs(args []string) (addr, configPath, dataDir, pidFile 
 				i++
 				val = args[i]
 			}
+			if rejoinPathSpaces && name != "addr" {
+				for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+					val += " " + args[i]
+				}
+			}
 			switch name {
 			case "addr":
 				addr = strings.TrimSpace(val)
@@ -522,6 +549,10 @@ func parseServeFlagsFromArgs(args []string) (addr, configPath, dataDir, pidFile 
 // parsePSCommandLine splits a `ps -o command=` line into executable path and arguments,
 // returning ok=true only if the executable is a MidBox binary.
 func parsePSCommandLine(cmdLine string) (exe string, args []string, ok bool) {
+	return parsePSCommandLineWithHint(cmdLine, "")
+}
+
+func parsePSCommandLineWithHint(cmdLine, workDirHint string) (exe string, args []string, ok bool) {
 	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" {
 		return "", nil, false
@@ -535,6 +566,11 @@ func parsePSCommandLine(cmdLine string) (exe string, args []string, ok bool) {
 	}
 	// Handle executable paths containing spaces (e.g. "/Users/foo/my dir/midbox serve ...").
 	if strings.HasPrefix(cmdLine, "/") || strings.HasPrefix(cmdLine, "./") || strings.HasPrefix(cmdLine, "../") {
+		// If the first whitespace-delimited token already points to an existing non-MidBox file
+		// (e.g. `/usr/bin/vim /tmp/my dir/midbox`), it cannot be a space-containing MidBox binary path.
+		if info, err := os.Stat(fields[0]); err == nil && !info.IsDir() {
+			return "", nil, false
+		}
 		lower := strings.ToLower(cmdLine)
 		searchFrom := 0
 		for {
@@ -549,7 +585,15 @@ func parsePSCommandLine(cmdLine string) (exe string, args []string, ok bool) {
 			}
 			candidate := cmdLine[:end]
 			if isMidboxServerBinary(candidate) {
+				exists := false
 				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+					exists = true
+				} else if workDirHint != "" && !filepath.IsAbs(candidate) {
+					if info, err := os.Stat(filepath.Join(workDirHint, candidate)); err == nil && !info.IsDir() {
+						exists = true
+					}
+				}
+				if exists {
 					rest := strings.TrimSpace(cmdLine[end:])
 					if rest == "" {
 						return candidate, nil, true
@@ -593,14 +637,21 @@ func parseLsofCWDOutput(raw []byte) map[int]string {
 	return result
 }
 
-func isPositiveIntString(s string) (int, bool) {
+func isAllDigits(s string) bool {
 	if s == "" {
-		return 0, false
+		return false
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
-			return 0, false
+			return false
 		}
+	}
+	return true
+}
+
+func isPositiveIntString(s string) (int, bool) {
+	if !isAllDigits(s) {
+		return 0, false
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n <= 0 {
@@ -673,7 +724,11 @@ func matchInstanceSelector(instances []discoveredInstance, selector string, pid 
 	if selector == "" {
 		return discoveredInstance{}, false, fmt.Errorf("empty instance selector")
 	}
-	if parsedPID, ok := isPositiveIntString(selector); ok {
+	if isAllDigits(selector) {
+		parsedPID, ok := isPositiveIntString(selector)
+		if !ok {
+			return discoveredInstance{}, false, fmt.Errorf("invalid PID selector %q (must be a positive integer)", selector)
+		}
 		for _, inst := range instances {
 			if inst.PID == parsedPID {
 				return inst, true, nil

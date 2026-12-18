@@ -46,17 +46,16 @@ func scanProcFSMidboxProcesses() []osProcessInfo {
 		if err != nil || len(rawCmd) == 0 {
 			continue
 		}
-		rawParts := bytes.Split(rawCmd, []byte{0})
-		argv := make([]string, 0, len(rawParts))
-		for _, p := range rawParts {
-			if len(p) == 0 && len(argv) > 0 {
-				continue
-			}
-			if len(p) > 0 {
-				argv = append(argv, string(p))
-			}
+		trimmedCmd := bytes.TrimRight(rawCmd, "\x00")
+		if len(trimmedCmd) == 0 {
+			continue
 		}
-		if len(argv) == 0 {
+		rawParts := bytes.Split(trimmedCmd, []byte{0})
+		argv := make([]string, len(rawParts))
+		for i, p := range rawParts {
+			argv[i] = string(p)
+		}
+		if len(argv) == 0 || argv[0] == "" {
 			continue
 		}
 
@@ -73,7 +72,7 @@ func scanProcFSMidboxProcesses() []osProcessInfo {
 		}
 
 		wd, _ := os.Readlink(procDir + "/cwd")
-		addr, cfgPath, dataDir, pidFile := parseServeFlagsFromArgs(args)
+		addr, cfgPath, dataDir, pidFile := parseServeFlagsFromPSArgs(args)
 		if exePath == "" {
 			exePath = argv[0]
 		}
@@ -120,7 +119,7 @@ func scanPSMidboxProcesses(ctx context.Context) []osProcessInfo {
 		if !ok || !isMidboxServerArgs(args) {
 			continue
 		}
-		addr, cfgPath, dataDir, pidFile := parseServeFlagsFromArgs(args)
+		addr, cfgPath, dataDir, pidFile := parseServeFlagsFromPSArgs(args)
 		results = append(results, osProcessInfo{
 			PID:        pid,
 			Exe:        exe,

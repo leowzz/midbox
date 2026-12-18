@@ -87,8 +87,15 @@ Flags:
 	}
 
 	if allFlag {
-		if cf.pid > 0 || strings.TrimSpace(cf.instance) != "" {
-			return usageError("cannot combine --all with --instance/--pid")
+		addrSet, instanceSet, pidSet := cf.visitedTargetFlags()
+		if pidSet && cf.pid <= 0 {
+			return usageError("invalid --pid %d (must be positive)", cf.pid)
+		}
+		if instanceSet && strings.TrimSpace(cf.instance) == "" {
+			return usageError("invalid empty --instance selector")
+		}
+		if pidSet || instanceSet || addrSet {
+			return usageError("cannot combine --all with --instance/--pid/--addr")
 		}
 		return cmdStatusAll(streams, cf.jsonOut)
 	}

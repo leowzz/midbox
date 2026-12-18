@@ -194,6 +194,7 @@ func defaultConfigPath() string {
 
 // commonClientFlags holds flags shared by all control-plane client commands.
 type commonClientFlags struct {
+	fs       *flag.FlagSet
 	addr     string
 	instance string
 	pid      int
@@ -205,6 +206,7 @@ type commonClientFlags struct {
 }
 
 func (c *commonClientFlags) register(fs *flag.FlagSet) {
+	c.fs = fs
 	fs.StringVar(&c.addr, "addr", "", "Control plane address or URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)")
 	fs.StringVar(&c.instance, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)")
 	fs.StringVar(&c.instance, "i", "", "Alias for --instance")
@@ -214,6 +216,31 @@ func (c *commonClientFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.config, "config", "", "Path to midbox.json for console_addr lookup (env: MIDBOX_CONFIG)")
 	fs.BoolVar(&c.jsonOut, "json", false, "Emit clean machine-readable JSON to stdout")
 	fs.DurationVar(&c.timeout, "timeout", 15*time.Second, "HTTP request timeout")
+}
+
+func (c *commonClientFlags) visitedTargetFlags() (addrSet, instanceSet, pidSet bool) {
+	if c.fs != nil {
+		c.fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "addr":
+				addrSet = true
+			case "instance", "i":
+				instanceSet = true
+			case "pid":
+				pidSet = true
+			}
+		})
+	}
+	if strings.TrimSpace(c.addr) != "" {
+		addrSet = true
+	}
+	if strings.TrimSpace(c.instance) != "" {
+		instanceSet = true
+	}
+	if c.pid != 0 {
+		pidSet = true
+	}
+	return addrSet, instanceSet, pidSet
 }
 
 // resolveAddr resolves address with priority:
@@ -303,23 +330,27 @@ func (c *commonClientFlags) resolveNS() string {
 }
 
 func (c *commonClientFlags) resolveTargetAddr(ctx context.Context) (string, string, error) {
+	addrSet, instanceSet, pidSet := c.visitedTargetFlags()
 	instSel := strings.TrimSpace(c.instance)
 	addrFlag := strings.TrimSpace(c.addr)
 
-	if c.pid < 0 {
+	if pidSet && c.pid <= 0 {
 		return "", "", usageError("invalid --pid %d (must be positive)", c.pid)
 	}
-	if c.pid > 0 && instSel != "" {
+	if instanceSet && instSel == "" {
+		return "", "", usageError("invalid empty --instance selector")
+	}
+	if pidSet && instanceSet {
 		return "", "", usageError("cannot specify both --pid and --instance")
 	}
-	if (c.pid > 0 || instSel != "") && addrFlag != "" {
+	if (pidSet || instanceSet) && addrSet {
 		return "", "", usageError("cannot combine --addr with --instance/--pid")
 	}
 	if addrFlag != "" {
 		base, disp := normalizeBaseURL(addrFlag)
 		return base, disp, nil
 	}
-	if c.pid > 0 || instSel != "" {
+	if pidSet || instanceSet {
 		inst, _, err := resolveInstanceSelector(ctx, instSel, c.pid, true)
 		if err != nil {
 			return "", "", runtimeError("%v", err)

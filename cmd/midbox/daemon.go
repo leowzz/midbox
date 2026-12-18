@@ -540,20 +540,37 @@ func cmdDown(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
+	var pidSet, instanceSet, pidFileSet, dataSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "pid":
+			pidSet = true
+		case "instance", "i":
+			instanceSet = true
+		case "pid-file":
+			pidFileSet = true
+		case "data":
+			dataSet = true
+		}
+	})
+
 	instanceSelector := strings.TrimSpace(instanceFlag)
-	if *pidFlag < 0 {
+	if pidSet && *pidFlag <= 0 {
 		return usageError("invalid --pid %d (must be positive)", *pidFlag)
 	}
-	if *pidFlag > 0 && instanceSelector != "" {
+	if instanceSet && instanceSelector == "" {
+		return usageError("invalid empty --instance selector")
+	}
+	if pidSet && instanceSet {
 		return usageError("cannot specify both --pid and --instance")
 	}
-	if allFlag && (*pidFlag > 0 || instanceSelector != "") {
+	if allFlag && (pidSet || instanceSet) {
 		return usageError("cannot combine --all with --instance/--pid")
 	}
-	if allFlag && strings.TrimSpace(*pidFileFlag) != "" {
+	if allFlag && pidFileSet {
 		return usageError("cannot combine --all with --pid-file")
 	}
-	if (*pidFlag > 0 || instanceSelector != "") && strings.TrimSpace(*pidFileFlag) != "" {
+	if (pidSet || instanceSet) && pidFileSet {
 		return usageError("cannot combine --pid-file with --instance/--pid")
 	}
 
@@ -568,12 +585,13 @@ func cmdDown(args []string, streams ioStreams) error {
 	}
 
 	// Mode 2: `midbox down -i <selector>` / `--pid <pid>` (or MIDBOX_INSTANCE when no local overrides passed).
-	if instanceSelector == "" && *pidFlag == 0 && strings.TrimSpace(*pidFileFlag) == "" && strings.TrimSpace(*dataDir) == "" {
+	if !instanceSet && !pidSet && !pidFileSet && !dataSet {
 		if envInst := strings.TrimSpace(os.Getenv("MIDBOX_INSTANCE")); envInst != "" {
 			instanceSelector = envInst
+			instanceSet = true
 		}
 	}
-	if *pidFlag > 0 || instanceSelector != "" {
+	if pidSet || instanceSet {
 		inst, _, err := resolveInstanceSelector(context.Background(), instanceSelector, *pidFlag, false)
 		if err != nil {
 			return runtimeError("%v", err)

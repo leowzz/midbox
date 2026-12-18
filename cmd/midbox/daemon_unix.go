@@ -27,8 +27,9 @@ func processAlive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// processIsMidbox verifies that a live PID actually belongs to a MidBox process
-// (preventing stale PID files from ever signaling an unrelated OS-recycled PID).
+// processIsMidbox verifies that a live PID actually belongs to a running MidBox server process
+// (preventing stale PID files or registry entries from ever signaling an unrelated OS-recycled PID
+// or a MidBox client subcommand).
 func processIsMidbox(pid int, meta pidMetadata) bool {
 	if pid <= 0 {
 		return false
@@ -37,14 +38,25 @@ func processIsMidbox(pid int, meta pidMetadata) bool {
 	// Fast path on Linux / procfs systems.
 	if exeLink, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe"); err == nil {
 		cleaned := strings.TrimSuffix(exeLink, " (deleted)")
+		var argv []string
+		if rawCmd, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil {
+			trimmed := bytes.TrimRight(rawCmd, "\x00")
+			if len(trimmed) > 0 {
+				parts := bytes.Split(trimmed, []byte{0})
+				argv = make([]string, len(parts))
+				for i, p := range parts {
+					argv[i] = string(p)
+				}
+			}
+		}
+		if len(argv) > 0 && !isMidboxServerArgs(argv[1:]) {
+			return false
+		}
 		if matchesMidboxExecutable(cleaned, meta.Exe) {
 			return true
 		}
-		if rawCmd, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil {
-			parts := bytes.Split(rawCmd, []byte{0})
-			if len(parts) > 0 && matchesMidboxExecutable(string(parts[0]), meta.Exe) {
-				return true
-			}
+		if len(argv) > 0 && matchesMidboxExecutable(argv[0], meta.Exe) {
+			return true
 		}
 		return false
 	}
@@ -58,7 +70,7 @@ func processIsMidbox(pid int, meta pidMetadata) bool {
 	if cmdLine == "" {
 		return false
 	}
-	return matchesMidboxCommandLine(cmdLine, meta.Exe)
+	return matchesMidboxCommandLine(cmdLine, meta.Exe, meta.WorkDir)
 }
 
 func matchesMidboxExecutable(procPath, expectedExe string) bool {
@@ -71,30 +83,37 @@ func matchesMidboxExecutable(procPath, expectedExe string) bool {
 			return true
 		}
 	}
-	base := strings.ToLower(filepath.Base(procPath))
-	return strings.Contains(base, "midbox")
+	return isMidboxServerBinary(procPath)
 }
 
-func matchesMidboxCommandLine(cmdLine, expectedExe string) bool {
+func matchesMidboxCommandLine(cmdLine, expectedExe, workDirHint string) bool {
 	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" {
 		return false
 	}
 	if expectedExe != "" {
-		if cmdLine == expectedExe || strings.HasPrefix(cmdLine, expectedExe+" ") {
-			return true
+		candidates := []string{expectedExe}
+		if resolved, err := filepath.EvalSymlinks(expectedExe); err == nil && resolved != "" && resolved != expectedExe {
+			candidates = append(candidates, resolved)
 		}
-		if resolved, err := filepath.EvalSymlinks(expectedExe); err == nil && resolved != "" {
-			if cmdLine == resolved || strings.HasPrefix(cmdLine, resolved+" ") {
+		for _, cand := range candidates {
+			if cmdLine == cand {
 				return true
+			}
+			if strings.HasPrefix(cmdLine, cand+" ") {
+				rest := strings.Fields(strings.TrimSpace(cmdLine[len(cand):]))
+				return isMidboxServerArgs(rest)
 			}
 		}
 	}
-	fields := strings.Fields(cmdLine)
-	if len(fields) == 0 {
+	exe, args, ok := parsePSCommandLineWithHint(cmdLine, workDirHint)
+	if !ok {
 		return false
 	}
-	return matchesMidboxExecutable(fields[0], expectedExe)
+	if !isMidboxServerArgs(args) {
+		return false
+	}
+	return matchesMidboxExecutable(exe, expectedExe)
 }
 
 func signalStop(pid int) error {

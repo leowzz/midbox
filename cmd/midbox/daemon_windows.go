@@ -70,8 +70,7 @@ func processIsMidbox(pid int, meta pidMetadata) bool {
 	if meta.Exe != "" && strings.EqualFold(filepath.Clean(imgPath), filepath.Clean(meta.Exe)) {
 		return true
 	}
-	base := strings.ToLower(filepath.Base(imgPath))
-	return strings.Contains(base, "midbox")
+	return isMidboxServerBinary(imgPath)
 }
 
 func signalStop(pid int) error {
