@@ -33,13 +33,15 @@ func cmdRuntime(args []string, streams ioStreams) error {
 		return cmdRuntimeImport(rest, streams)
 	case "remove", "rm":
 		return cmdRuntimeRemove(rest, streams)
+	case "compact":
+		return cmdRuntimeCompact(rest, streams)
 	default:
-		return usageError("unknown runtime subcommand %q (expected: list, status, install, import, remove)", sub)
+		return usageError("unknown runtime subcommand %q (expected: list, status, install, import, remove, compact)", sub)
 	}
 }
 
 func printRuntimeHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove> [engine] [flags]
+	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove|compact> [engine] [flags]
 
 Manage local managed native runtimes (e.g. PostgreSQL 18/17/16) directly on disk.
 Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR).
@@ -55,6 +57,8 @@ Subcommands:
                                     Import a local .jar/.zip/.tar.xz/.tar.gz archive or bin directory
   remove [engine] --version <ver> [--cache-dir <dir>] [--json]
                                     Remove a cached runtime version from disk
+  compact [engine] [--cache-dir <dir>] [--json]
+                                    Deduplicate shared libraries and strip unused architectures in cache
 
 Examples:
   midbox runtime list
@@ -62,6 +66,7 @@ Examples:
   midbox runtime install postgres --version 18
   midbox runtime import postgres --version 17 --from ./embedded-postgres-17.jar
   midbox runtime remove postgres --version 16
+  midbox runtime compact
 `)
 }
 
@@ -323,5 +328,46 @@ func cmdRuntimeRemove(args []string, streams ioStreams) error {
 		})
 	}
 	_, _ = fmt.Fprintf(streams.out, "removed %s %s from %s\n", engine, ver, mgr.CacheDir())
+	return nil
+}
+
+func cmdRuntimeCompact(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("runtime compact", flag.ContinueOnError)
+	cacheDir := fs.String("cache-dir", "", "Override runtime cache directory")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printRuntimeHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	engine, err := resolveRuntimeEngineArg(pos, "", "usage: midbox runtime compact [engine] [--cache-dir <dir>] [--json]")
+	if err != nil {
+		return err
+	}
+
+	mgr := pgRuntime.NewManager(*cacheDir)
+	stats, err := mgr.Compact(engine)
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if *jsonOut {
+		return writePrettyJSON(streams.out, map[string]any{
+			"cache_dir":          mgr.CacheDir(),
+			"directories":        stats.Directories,
+			"files_deduplicated": stats.FilesDeduplicated,
+			"files_thinned":      stats.FilesThinned,
+			"bytes_saved":        stats.BytesSaved,
+		})
+	}
+	if stats.Directories == 0 {
+		_, _ = fmt.Fprintf(streams.out, "no cached runtimes found in %s\n", mgr.CacheDir())
+		return nil
+	}
+	_, _ = fmt.Fprintf(streams.out, "compacted %d runtime(s) in %s: deduplicated %d file(s), thinned %d fat binary(ies), saved %.1f MB\n",
+		stats.Directories, mgr.CacheDir(), stats.FilesDeduplicated, stats.FilesThinned, float64(stats.BytesSaved)/(1024*1024))
 	return nil
 }

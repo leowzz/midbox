@@ -139,6 +139,8 @@ func (m *Manager) stageAndSwap(ctx context.Context, parentDir, targetDir, archiv
 		return nil, fmt.Errorf("validate extracted runtime: %w", err)
 	}
 
+	compactRuntimeDir(stagingDir, m.goos, m.goarch)
+
 	if err := writeInstallMeta(filepath.Join(stagingDir, metaFileName), meta); err != nil {
 		return nil, err
 	}
