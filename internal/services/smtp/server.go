@@ -745,11 +745,11 @@ func readLine(br *bufio.Reader, maxLen int) ([]byte, bool, error) {
 }
 
 // readDataLine reads a single '\n'-terminated line during DATA while bounding memory.
-// - If total bytes read for this line exceed drainCap, it aborts with errDrainExceeded immediately.
-// - Once bytes exceed retainCap (minimum 4 bytes so ".\r\n" can always be detected), it stops
-//   retaining the line in memory and returns truncated=true.
-// - If EOF is reached before '\n', it returns io.ErrUnexpectedEOF so an unterminated DATA
-//   stream (e.g. abrupt disconnect right after a bare ".") is never treated as a valid terminator.
+//   - If total bytes read for this line exceed drainCap, it aborts with errDrainExceeded immediately.
+//   - Once bytes exceed retainCap (minimum 4 bytes so ".\r\n" can always be detected), it stops
+//     retaining the line in memory and returns truncated=true.
+//   - If EOF is reached before '\n', it returns io.ErrUnexpectedEOF so an unterminated DATA
+//     stream (e.g. abrupt disconnect right after a bare ".") is never treated as a valid terminator.
 func readDataLine(br *bufio.Reader, retainCap, drainCap int64) (line []byte, rawLen int64, truncated bool, err error) {
 	// Always retain at least 4 bytes so we can detect the ".\r\n" terminator even while draining.
 	const minRetain int64 = 4
