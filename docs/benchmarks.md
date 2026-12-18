@@ -1,6 +1,6 @@
 # MidBox 性能与资源占用基准报告
 
-本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、CPU、文件描述符与磁盘占用**，以及全部 11 款内置中间件（10 款进程内 Go 引擎 + 托管原生 PostgreSQL 16/17/18）的**微基准与真实线协议基准压测数据**。
+本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、CPU、文件描述符与磁盘占用**，以及全部 12 款内置中间件（11 款进程内 Go 引擎 + 托管原生 PostgreSQL 16/17/18）的**微基准与真实线协议基准压测数据**。
 
 ## 测试环境
 
@@ -9,7 +9,7 @@
 | CPU | Apple M4（10 核，arm64） |
 | 操作系统 | macOS 15.8.1（darwin/arm64，APFS） |
 | Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 4 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`、`ulikunitz/xz`） |
-| 单文件体积（`dist/midbox`） | **15.1 MiB**（`15,787,794 bytes`，含 11 款中间件引擎 + 托管运行时/CoW 快照引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd/XZ 编解码 + OTLP Protobuf 解码与自监控 + 内嵌 React 19 控制台） |
+| 单文件体积（`dist/midbox`） | **15.6 MiB**（`16,342,722 bytes`，含 12 款中间件引擎 + 托管运行时/CoW 快照引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd/XZ 编解码 + OTLP Protobuf 解码与自监控 + 内嵌 React 19 控制台） |
 | 复现命令 | `make build`、`make bench`（`go test -bench=. -benchmem ./internal/services/...`） |
 
 ---
@@ -158,6 +158,15 @@
 | `BenchmarkWireSelect1` | **19,575 ns**（19.58 µs） | 约 **5.11 万 qps** | 280 B | 16 | 真实 TCP PG Wire v3 `SELECT 1` 端到端往返 |
 | `BenchmarkWireInsertAndSelect` | **53,048 ns**（53.05 µs） | 约 **1.89 万 ops/s** | 753 B | 39 | 真实 TCP PG Wire v3 `INSERT ... RETURNING` + 主键 `SELECT` 双往返（`fsync=off`） |
 
+### 12. Webhook Catcher（`internal/services/webhook`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配（B/op） | 分配次数（allocs/op） | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkRuleMatch` | **27.76 ns** | 约 **3,602 万 match/s** | **0 B** | **0** | 路径通配符（`*`/`?`）+ HTTP 方法规则匹配（零堆分配） |
+| `BenchmarkVerifySignatureStripe` | **500.2 ns** | 约 **200 万 ops/s** | 968 B | 15 | Stripe `t=<ts>,v1=<hex>` HMAC-SHA256 诊断验签 |
+| `BenchmarkWebhookIngestMemory` | **4,848 ns**（4.85 µs） | 约 **20.6 万 req/s** | 10,922 B | 64 | HTTP Handler JSON 捕获、格式化与内存写入（`persist=false`） |
+| `BenchmarkWebhookHTTPCapture` | **36,215 ns**（36.22 µs） | 约 **2.76 万 req/s** | 13,723 B | 148 | 真实 TCP HTTP `POST` 捕获 -> 响应头 `X-Midbox-Webhook-ID` 端到端往返（内存模式） |
+
 ---
 
 ## 三、容量规划与调优建议
@@ -168,6 +177,7 @@
   - `redis`、`es`、`mongo` 为**内存引擎 + WAL/快照持久化**，建议按单机工作集内存控制在数百 MB 至数 GB 级别；写入频繁后可在控制台 `Quick Start / Runtime` 一键触发 `Compact AOF` / `Compact Snapshot` 回收日志体积。
   - `mqtt` 与 `nats` 的控制台实时流环形缓冲区默认各保留最近 `1000` 条消息（均可通过 `max_message_ring` 在 `50 - 50000` 间调整，NATS 还可设 `persist_history: false` 关闭 `history.jsonl` 落盘），防止长时间高吞吐发布导致内存无限增长。
   - `smtp` 按 `max_messages`（默认 `500`，范围 `10 - 50000`）与 `max_size_mb`（默认 `10 MB`，范围 `1 - 100`）控制 `.eml` 磁盘与索引保留规模，超限时自动淘汰最早邮件并压缩 `index.jsonl`；高频压测场景可将 `persist` 设为 `false`。
+  - `webhook` 按 `max_requests`（默认 `500`，范围 `10 - 50000`）与 `max_body_mb`（默认 `4 MB`，范围 `1 - 64`）控制 `bodies/*.bin` 与 `index.jsonl` 的保留规模，超限时自动淘汰最旧记录并同步清理对应 Body 文件；高频压测场景可将 `persist` 设为 `false`。
   - `rabbitmq` 通过 `max_queue_messages`（默认 `100000`，范围 `100 - 5000000`）限制单队列就绪消息上限，持久化消息写 `messages.wal` 并自动压缩为 `messages.snap`，避免堆积撑爆内存或磁盘。
   - `otlp` 通过 `max_spans`、`max_metrics`、`max_logs`（默认各 `5000`，范围 `100 - 100000`）做有界环形淘汰与 JSONL WAL 压缩；自监控默认每 `5s` 采集一次（`scrape_interval_sec`，范围 `1 - 300`），长跑环境可调大采集间隔，或设置 `self_monitor: false` 走 `atomic.Bool` 零开销关闭路径。
   - `postgres` 以独立原生子进程运行，默认 `shared_buffers: "32MB"`、`max_connections: 50`，空载汇总 RSS 约 **55 MB**（不启动时不占任何内存）；在 macOS APFS 与 Linux Btrfs/XFS 上，多个 CoW 快照共享未改动的数据页块，几乎零额外空间开销；在 ext4/NTFS（降级为完整拷贝）上建议定期清理不再需要的历史快照与自动生成的 `pre-v*` 切换保护快照。
@@ -175,10 +185,11 @@
 ## 四、本地复现压测
 
 ```bash
-# 运行全部 11 款中间件的 Go 基准压测
+# 运行全部 12 款中间件的 Go 基准压测
 make bench
 
-# 指定单个中间件压测（示例：PostgreSQL / Kafka / NATS / OTLP / RabbitMQ）
+# 指定单个中间件压测（示例：Webhook / PostgreSQL / Kafka / NATS / OTLP / RabbitMQ）
+go test -bench=. -benchmem ./internal/services/webhook/...
 go test -bench=. -benchmem ./internal/services/postgres/...
 go test -bench=. -benchmem ./internal/services/kafka/...
 go test -bench=. -benchmem ./internal/services/nats/...
