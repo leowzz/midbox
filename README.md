@@ -6,6 +6,14 @@
 
 **15.8 MiB 单文件（零 CGO）** · **11 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
 
+<p align="center">
+  <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox 统一控制台与自监控面板" width="100%" />
+</p>
+
+| PostgreSQL 托管运行时与数据浏览 | Redis 工作台与快速上手 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshot-postgres.webp" alt="PostgreSQL 工作台" width="100%" /> | <img src="./docs/assets/screenshot-redis.webp" alt="Redis 工作台" width="100%" /> |
+
 ---
 
 ## 定位与边界
