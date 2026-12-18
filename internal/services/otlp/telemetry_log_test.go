@@ -139,6 +139,7 @@ func TestOperationalTelemetryLogsMockSink(t *testing.T) {
 	if es != 1 || em != 1 || el != 1 {
 		t.Fatalf("ExpireNow() = (%d,%d,%d), want (1,1,1)", es, em, el)
 	}
+	svc.store.WaitCompaction()
 	// Second ExpireNow expires 0 -> must not emit another event.
 	svc.store.ExpireNow()
 	retEvs := sink.eventsByName("retention.expired")
