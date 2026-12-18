@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -32,49 +33,173 @@ import (
 var version = "0.1.0"
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version", "--version", "-v":
-			fmt.Printf("midbox v%s\n", version)
-			return
-		case "list":
-			reg := buildRegistry()
-			for _, m := range reg.List() {
-				fmt.Printf("%-12s port=%-5d protocol=%-10s engine=%s\n", m.Type, m.DefaultPort, m.Protocol, m.Engine)
-			}
-			return
-		case "serve":
-			os.Args = append(os.Args[:1], os.Args[2:]...)
+	code := runCLI(os.Args[1:], ioStreams{
+		in:  os.Stdin,
+		out: os.Stdout,
+		err: os.Stderr,
+	})
+	os.Exit(code)
+}
+
+func runCLI(args []string, streams ioStreams) int {
+	if len(args) == 0 {
+		if err := cmdServe(nil, streams); err != nil {
+			writeErrorOutput(streams.err, false, err)
+			return exitCodeForError(err)
 		}
+		return exitOK
 	}
 
-	fs := flag.NewFlagSet("midbox", flag.ExitOnError)
+	first := args[0]
+	rest := args[1:]
+
+	switch first {
+	case "help", "-h", "--help":
+		printRootHelp(streams.out)
+		return exitOK
+	case "version", "--version", "-v":
+		_, _ = fmt.Fprintf(streams.out, "midbox v%s\n", version)
+		return exitOK
+	}
+
+	// Preserve backwards-compatibility: `midbox --addr ... --enable ...` runs `serve`.
+	if strings.HasPrefix(first, "-") {
+		if err := cmdServe(args, streams); err != nil {
+			writeErrorOutput(streams.err, wantsJSON(args), err)
+			return exitCodeForError(err)
+		}
+		return exitOK
+	}
+
+	var err error
+	switch first {
+	case "serve":
+		err = cmdServe(rest, streams)
+	case "up":
+		err = cmdUp(rest, streams)
+	case "down":
+		err = cmdDown(rest, streams)
+	case "list":
+		err = cmdList(rest, streams)
+	case "describe":
+		err = cmdDescribe(rest, streams)
+	case "status", "ps":
+		err = cmdStatus(rest, streams)
+	case "health":
+		err = cmdHealth(rest, streams)
+	case "env":
+		err = cmdEnv(rest, streams)
+	case "start", "stop", "restart":
+		err = cmdLifecycle(first, rest, streams)
+	case "config":
+		err = cmdConfig(rest, streams)
+	case "ns", "project":
+		err = cmdNS(rest, streams)
+	case "inspect":
+		err = cmdInspect(rest, streams)
+	case "seed":
+		err = cmdSeed(rest, streams)
+	case "redis":
+		err = cmdRedis(rest, streams)
+	case "mail":
+		err = cmdMail(rest, streams)
+	case "otlp":
+		err = cmdOTLP(rest, streams)
+	default:
+		err = usageError("unknown command %q (run 'midbox --help' for available commands)", first)
+	}
+
+	if err != nil {
+		writeErrorOutput(streams.err, wantsJSON(rest), err)
+		return exitCodeForError(err)
+	}
+	return exitOK
+}
+
+func printRootHelp(w io.Writer) {
+	_, _ = fmt.Fprintf(w, `MidBox v%s — Single-binary embedded middleware stack & Agent-friendly CLI
+
+Usage:
+  midbox [serve flags]                    Start control plane in foreground (default)
+  midbox <command> [arguments] [flags]
+
+Daemon & Server:
+  serve       Run control plane in the foreground
+  up          Start detached background daemon and wait until healthy
+  down        Gracefully stop background daemon via PID file
+
+Discovery & Environment:
+  status, ps  Show control plane overview and middleware status table
+  health      Check or wait for control plane and middleware readiness
+  env         Emit connection strings (dotenv | export | json)
+  list        List compiled-in middleware catalog (offline)
+  describe    Self-discovery of CLI commands, services, options, and actions
+
+Lifecycle, Config & Namespaces:
+  start       Start middleware(s) or 'all'
+  stop        Stop middleware(s) or 'all'
+  restart     Restart middleware(s) or 'all' running
+  config      Get or set middleware host, port, options, and enabled state
+  ns, project Manage isolated namespaces (list | create | use | delete)
+
+Inspection & Agent Shortcuts:
+  inspect     Invoke any middleware Inspector action (returns JSON)
+  seed        Seed realistic demo data into running middlewares
+  redis       Run a Redis command (e.g. midbox redis SET k v)
+  mail        Inspect caught SMTP emails & extract OTP (midbox mail otp)
+  otlp        Query OpenTelemetry traces, metrics, and logs
+
+Other:
+  version     Print MidBox version (-v, --version)
+  help        Show this help (-h, --help)
+
+Global Client Flags (control-plane commands):
+  --addr <host:port|url>  Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)
+  --ns, --project <name>  Target namespace (env: MIDBOX_NS, default: active namespace)
+  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
+  --timeout <duration>    HTTP request timeout (default 15s)
+  --json                  Machine-readable JSON output (errors go to stderr as {"error":"..."})
+
+Run 'midbox <command> --help' for command-specific flags and examples.
+`, version)
+}
+
+func cmdServe(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
 	namespaceFlag := fs.String("ns", "", "Activate a specific namespace (creates it if missing) on startup")
+	projectFlag := fs.String("project", "", "Alias for --ns")
 	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:8080)")
 	dataDir := fs.String("data", "", "Override root data directory")
 	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp)")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
 	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
+	pidFileFlag := fs.String("pid-file", "", "Optional PID metadata file path (default: <data_dir>/midbox.pid)")
 	debug := fs.Bool("debug", false, "Enable debug level logging")
-	_ = fs.Parse(os.Args[1:])
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printServeHelp(streams.out)
+			return nil
+		}
+		return usageError("%v", err)
+	}
 
 	logLevel := slog.LevelInfo
 	if *debug {
 		logLevel = slog.LevelDebug
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	logger := slog.New(slog.NewTextHandler(streams.out, &slog.HandlerOptions{Level: logLevel}))
 
 	cfgMgr, err := config.Load(*configPath)
 	if err != nil {
-		logger.Error("failed to load config", "err", err)
-		os.Exit(1)
+		return runtimeError("failed to load config: %v", err)
 	}
 	if *dataDir != "" {
 		absData, err := filepath.Abs(*dataDir)
 		if err != nil {
-			logger.Error("invalid data dir", "err", err)
-			os.Exit(1)
+			return runtimeError("invalid data dir: %v", err)
 		}
 		_ = cfgMgr.Update(func(c *config.Config) error {
 			c.DataDir = absData
@@ -88,20 +213,37 @@ func main() {
 		addr = *consoleAddr
 	}
 
+	pidFile := strings.TrimSpace(*pidFileFlag)
+	if pidFile == "" {
+		pidFile = filepath.Join(cfg.DataDir, "midbox.pid")
+	} else if absPID, err := filepath.Abs(pidFile); err == nil {
+		pidFile = absPID
+	}
+	cleanupPID := registerServePIDFile(pidFile, pidMetadata{
+		Addr:       addr,
+		ConfigPath: cfgMgr.Path(),
+		DataDir:    cfg.DataDir,
+		LogFile:    strings.TrimSpace(os.Getenv("MIDBOX_LOG_FILE")),
+		StartedAt:  time.Now().UTC(),
+	})
+	defer cleanupPID()
+
 	registry := buildRegistry()
 	supervisor := core.NewSupervisor(cfgMgr, registry, logger, version)
 	logger = core.WrapLoggerWithTelemetry(logger, supervisor)
 
-	if ns := strings.TrimSpace(*namespaceFlag); ns != "" {
+	ns := strings.TrimSpace(*namespaceFlag)
+	if ns == "" {
+		ns = strings.TrimSpace(*projectFlag)
+	}
+	if ns != "" {
 		if _, exists := cfg.Projects[ns]; !exists {
 			if err := supervisor.CreateProject(ns, ""); err != nil {
-				logger.Error("failed to create requested namespace", "ns", ns, "err", err)
-				os.Exit(1)
+				return runtimeError("failed to create requested namespace %q: %v", ns, err)
 			}
 		}
 		if err := supervisor.SetActiveProject(ns); err != nil {
-			logger.Error("failed to activate requested namespace", "ns", ns, "err", err)
-			os.Exit(1)
+			return runtimeError("failed to activate requested namespace %q: %v", ns, err)
 		}
 		cfg = cfgMgr.Snapshot()
 	}
@@ -111,11 +253,7 @@ func main() {
 
 	if *enableOnly != "" {
 		active := cfg.ActiveProject
-		for _, item := range strings.Split(*enableOnly, ",") {
-			svc := strings.TrimSpace(item)
-			if svc == "" {
-				continue
-			}
+		for _, svc := range splitCSV(*enableOnly) {
 			if err := supervisor.StartService(ctx, active, svc); err != nil {
 				logger.Warn("failed to start requested service", "service", svc, "err", err)
 			}
@@ -128,13 +266,11 @@ func main() {
 	if *webDir != "" {
 		absWeb, err := filepath.Abs(*webDir)
 		if err != nil {
-			logger.Error("invalid web dir", "err", err)
-			os.Exit(1)
+			return runtimeError("invalid web dir: %v", err)
 		}
 		info, err := os.Stat(absWeb)
 		if err != nil || !info.IsDir() {
-			logger.Error("web dir does not exist or is not a directory", "path", absWeb)
-			os.Exit(1)
+			return runtimeError("web dir does not exist or is not a directory: %s", absWeb)
 		}
 		srvOpts = append(srvOpts, console.WithWebDir(absWeb))
 		logger.Info("console dev mode: serving web assets from disk", "web_dir", absWeb)
@@ -160,8 +296,10 @@ func main() {
 	case <-ctx.Done():
 		logger.Info("shutting down midbox...")
 	case err := <-errCh:
-		logger.Error("console server failed", "err", err)
-		os.Exit(1)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		supervisor.Shutdown(shutdownCtx)
+		return runtimeError("console server failed: %v", err)
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -169,6 +307,25 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 	supervisor.Shutdown(shutdownCtx)
 	logger.Info("midbox stopped cleanly")
+	return nil
+}
+
+func printServeHelp(w io.Writer) {
+	_, _ = fmt.Fprint(w, `Usage: midbox serve [flags]
+
+Run the MidBox control plane and embedded middlewares in the foreground.
+
+Flags:
+  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG, default: ./midbox.json)
+  --addr <host:port>      Override web console listen address (default: 127.0.0.1:8080)
+  --data <dir>            Override root data directory
+  --ns, --project <name>  Activate (or create) namespace on startup
+  --enable <a,b,...>      Comma-separated middlewares to start immediately
+  --no-autostart          Start only the console without auto-starting configured middlewares
+  --web-dir <dir>         Serve console web assets from a local directory (dev mode)
+  --pid-file <path>       Override PID file location (default: <data_dir>/midbox.pid)
+  --debug                 Enable debug level logging
+`)
 }
 
 // buildRegistry registers every compiled-in optional middleware plugin.
@@ -186,12 +343,4 @@ func buildRegistry() *core.Registry {
 	reg.MustRegister(nats.New)
 	reg.MustRegister(otlp.New)
 	return reg
-}
-
-func defaultConfigPath() string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return "midbox.json"
-	}
-	return filepath.Join(wd, "midbox.json")
 }

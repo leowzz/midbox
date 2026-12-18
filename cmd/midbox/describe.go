@@ -1,0 +1,351 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"strings"
+
+	"github.com/leo/midbox/internal/core"
+)
+
+type cliCommandDesc struct {
+	Name    string   `json:"name"`
+	Aliases []string `json:"aliases,omitempty"`
+	Usage   string   `json:"usage"`
+	Summary string   `json:"summary"`
+	Flags   []string `json:"flags,omitempty"`
+}
+
+type inspectActionDesc struct {
+	Action  string   `json:"action"`
+	Params  []string `json:"params,omitempty"`
+	Summary string   `json:"summary"`
+}
+
+type serviceDescription struct {
+	core.ServiceMeta
+	EnvVars        []string            `json:"env_vars"`
+	SeedAction     string              `json:"seed_action"`
+	Shortcuts      []string            `json:"shortcuts,omitempty"`
+	InspectActions []inspectActionDesc `json:"inspect_actions"`
+}
+
+type fullDescription struct {
+	Name      string               `json:"name"`
+	Version   string               `json:"version"`
+	EnvVars   map[string]string    `json:"env_vars"`
+	ExitCodes map[string]string    `json:"exit_codes"`
+	Commands  []cliCommandDesc     `json:"commands"`
+	Services  []serviceDescription `json:"services"`
+}
+
+func cmdDescribe(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("describe", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "Emit structured JSON for Agent self-discovery")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		_, _ = fmt.Fprint(streams.out, `Usage: midbox describe [service] [--json]
+
+Offline self-discovery command for humans and AI Agents.
+Outputs CLI commands, environment variables, registered middlewares, options, and Inspector actions.
+
+Flags:
+  --json  Emit machine-readable JSON
+`)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) > 1 {
+		return usageError("usage: midbox describe [service] [--json]")
+	}
+
+	desc := buildFullDescription()
+	if len(pos) == 1 {
+		target := strings.ToLower(strings.TrimSpace(pos[0]))
+		for _, s := range desc.Services {
+			if s.Type == target {
+				if *jsonOut {
+					return writePrettyJSON(streams.out, s)
+				}
+				printServiceDescriptionText(streams, s)
+				return nil
+			}
+		}
+		var avail []string
+		for _, s := range desc.Services {
+			avail = append(avail, s.Type)
+		}
+		return usageError("unknown service %q (available: %s)", pos[0], strings.Join(avail, ", "))
+	}
+
+	if *jsonOut {
+		return writePrettyJSON(streams.out, desc)
+	}
+	printFullDescriptionText(streams, desc)
+	return nil
+}
+
+func buildFullDescription() fullDescription {
+	reg := buildRegistry()
+	metas := reg.List()
+	svcs := make([]serviceDescription, 0, len(metas))
+	for _, m := range metas {
+		svcs = append(svcs, serviceDescription{
+			ServiceMeta:    m,
+			EnvVars:        serviceEnvVarNames(m.Type),
+			SeedAction:     seedActionForService(m.Type),
+			Shortcuts:      serviceShortcuts(m.Type),
+			InspectActions: serviceInspectActions(m.Type),
+		})
+	}
+
+	return fullDescription{
+		Name:    "midbox",
+		Version: version,
+		EnvVars: map[string]string{
+			"MIDBOX_ADDR":   "Control plane address or URL (overridden by --addr)",
+			"MIDBOX_NS":     "Target namespace (overridden by --ns / --project)",
+			"MIDBOX_CONFIG": "Path to midbox.json (overridden by --config)",
+		},
+		ExitCodes: map[string]string{
+			"0": "success",
+			"1": "runtime, API, or unhealthy error",
+			"2": "usage or argument error",
+		},
+		Commands: []cliCommandDesc{
+			{Name: "serve", Usage: "midbox serve [--config ...] [--addr ...] [--data ...] [--ns ...] [--enable a,b] [--no-autostart] [--debug]", Summary: "Run MidBox control plane in the foreground"},
+			{Name: "up", Usage: "midbox up [--enable a,b] [--ns ...] [--addr ...] [--wait 10s] [--log-file ...] [--pid-file ...] [--json]", Summary: "Start MidBox as a background daemon and wait until healthy (idempotent if already running)"},
+			{Name: "down", Usage: "midbox down [--pid-file ...] [--config ...] [--data ...] [--timeout 10s] [--force] [--json]", Summary: "Gracefully stop the background MidBox daemon"},
+			{Name: "status", Aliases: []string{"ps"}, Usage: "midbox status [--ns ...] [--addr ...] [--json]", Summary: "Show control plane overview and service states"},
+			{Name: "health", Usage: "midbox health [--wait 10s] [--services redis,smtp] [--ns ...] [--json]", Summary: "Check or wait for control plane and middleware readiness"},
+			{Name: "env", Usage: "midbox env [--format dotenv|export|json] [--services a,b] [--all] [--ns ...]", Summary: "Emit connection string environment variables for running services"},
+			{Name: "start", Usage: "midbox start <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Start one or more middlewares (or all)"},
+			{Name: "stop", Usage: "midbox stop <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Stop one or more middlewares (or all)"},
+			{Name: "restart", Usage: "midbox restart <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Restart one or more middlewares (or all running)"},
+			{Name: "config", Usage: "midbox config <get|set> <svc> [--host ...] [--port ...] [--set k=v ...] [--enable|--disable] [--json]", Summary: "Read or update middleware configuration and enabled state"},
+			{Name: "ns", Aliases: []string{"project"}, Usage: "midbox ns <list|create|use|delete> [args] [--json]", Summary: "Manage isolated namespaces (projects)"},
+			{Name: "inspect", Usage: "midbox inspect <svc> <action> [--param k=v ...] [--data '<json>'|'-'] [--ns ...]", Summary: "Invoke any middleware Inspector action and return JSON"},
+			{Name: "seed", Usage: "midbox seed <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Seed demo data into running middlewares"},
+			{Name: "redis", Usage: "midbox redis [--db N] [--ns ...] [--json] <CMD> [ARGS...]", Summary: "Run a Redis command via Inspector"},
+			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
+			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
+			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
+			{Name: "describe", Usage: "midbox describe [service] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
+			{Name: "version", Aliases: []string{"--version", "-v"}, Usage: "midbox version", Summary: "Print MidBox binary version"},
+		},
+		Services: svcs,
+	}
+}
+
+func serviceEnvVarNames(svc string) []string {
+	switch svc {
+	case "redis":
+		return []string{"REDIS_URL", "REDIS_HOST", "REDIS_PORT"}
+	case "s3":
+		return []string{"S3_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"}
+	case "kafka":
+		return []string{"KAFKA_BROKERS"}
+	case "es":
+		return []string{"ELASTICSEARCH_URL"}
+	case "mongo":
+		return []string{"MONGODB_URI"}
+	case "mqtt":
+		return []string{"MQTT_URL", "MQTT_WS_URL"}
+	case "smtp":
+		return []string{"SMTP_HOST", "SMTP_PORT", "SMTP_URL"}
+	case "rabbitmq":
+		return []string{"AMQP_URL", "RABBITMQ_URL"}
+	case "nats":
+		return []string{"NATS_URL"}
+	case "otlp":
+		return []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL"}
+	default:
+		return nil
+	}
+}
+
+func serviceShortcuts(svc string) []string {
+	switch svc {
+	case "redis":
+		return []string{"midbox redis [--db N] <CMD> [ARGS...]"}
+	case "smtp":
+		return []string{"midbox mail [list|get <id>|otp|send|clear]"}
+	case "otlp":
+		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
+	default:
+		return nil
+	}
+}
+
+func serviceInspectActions(svc string) []inspectActionDesc {
+	switch svc {
+	case "redis":
+		return []inspectActionDesc{
+			{Action: "keys", Params: []string{"db", "pattern", "limit"}, Summary: "Browse keys matching pattern"},
+			{Action: "get", Params: []string{"db", "key"}, Summary: "Inspect key type, TTL, and value"},
+			{Action: "set", Params: []string{"db", "key", "value", "ttl"}, Summary: "Set a string key"},
+			{Action: "del", Params: []string{"db", "key"}, Summary: "Delete a key"},
+			{Action: "exec", Params: []string{"db", "command"}, Summary: "Execute any inline Redis command"},
+			{Action: "rewrite", Summary: "Compact appendonly.aof"},
+			{Action: "demo", Summary: "Seed demo keys"},
+		}
+	case "s3":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Storage summary"},
+			{Action: "buckets", Summary: "List buckets"},
+			{Action: "create_bucket", Params: []string{"bucket"}, Summary: "Create bucket"},
+			{Action: "delete_bucket", Params: []string{"bucket"}, Summary: "Delete bucket"},
+			{Action: "list_objects", Params: []string{"bucket", "prefix", "limit"}, Summary: "List objects in bucket"},
+			{Action: "get_object", Params: []string{"bucket", "key"}, Summary: "Read object content/metadata"},
+			{Action: "put_object", Params: []string{"bucket", "key", "content", "content_type"}, Summary: "Upload object"},
+			{Action: "delete_object", Params: []string{"bucket", "key"}, Summary: "Delete object"},
+			{Action: "presign", Params: []string{"bucket", "key", "method", "expires"}, Summary: "Generate presigned URL"},
+			{Action: "seed_demo", Summary: "Seed demo buckets and objects"},
+		}
+	case "kafka":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Broker and partition overview"},
+			{Action: "topics", Summary: "List topics"},
+			{Action: "create_topic", Params: []string{"name", "partitions"}, Summary: "Create topic"},
+			{Action: "delete_topic", Params: []string{"name"}, Summary: "Delete topic"},
+			{Action: "messages", Params: []string{"topic", "partition", "offset", "limit"}, Summary: "Browse topic messages"},
+			{Action: "produce", Params: []string{"topic", "key", "value", "partition"}, Summary: "Produce message"},
+			{Action: "groups", Summary: "List consumer groups"},
+			{Action: "group_offsets", Params: []string{"group"}, Summary: "Inspect consumer group offsets"},
+			{Action: "reset_offset", Params: []string{"group", "topic", "partition", "offset"}, Summary: "Reset consumer group offset"},
+			{Action: "seed_demo", Summary: "Seed demo topics and messages"},
+		}
+	case "es":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Cluster overview"},
+			{Action: "indices", Summary: "List indices"},
+			{Action: "create_index", Params: []string{"index", "mappings"}, Summary: "Create index"},
+			{Action: "delete_index", Params: []string{"index"}, Summary: "Delete index"},
+			{Action: "index_doc", Params: []string{"index", "id", "doc"}, Summary: "Index a document"},
+			{Action: "delete_doc", Params: []string{"index", "id"}, Summary: "Delete a document"},
+			{Action: "search", Params: []string{"index", "query", "size"}, Summary: "Search documents"},
+			{Action: "request", Params: []string{"method", "path", "body"}, Summary: "Run raw ES HTTP request"},
+			{Action: "seed_demo", Summary: "Seed demo indices and docs"},
+		}
+	case "mongo":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "MongoDB stats"},
+			{Action: "databases", Summary: "List databases"},
+			{Action: "collections", Params: []string{"db"}, Summary: "List collections"},
+			{Action: "find", Params: []string{"db", "collection", "filter", "limit"}, Summary: "Query documents"},
+			{Action: "insert_doc", Params: []string{"db", "collection", "doc"}, Summary: "Insert document"},
+			{Action: "update_doc", Params: []string{"db", "collection", "filter", "update"}, Summary: "Update document"},
+			{Action: "delete_doc", Params: []string{"db", "collection", "filter"}, Summary: "Delete document"},
+			{Action: "aggregate", Params: []string{"db", "collection", "pipeline"}, Summary: "Run aggregation pipeline"},
+			{Action: "indexes", Params: []string{"db", "collection"}, Summary: "List indexes"},
+			{Action: "seed_demo", Summary: "Seed demo collections and documents"},
+		}
+	case "mqtt":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Broker overview"},
+			{Action: "messages", Params: []string{"topic", "limit"}, Summary: "Recent live messages"},
+			{Action: "publish", Params: []string{"topic", "payload", "qos", "retain"}, Summary: "Publish MQTT message"},
+			{Action: "retained", Params: []string{"topic"}, Summary: "List retained messages"},
+			{Action: "delete_retained", Params: []string{"topic"}, Summary: "Delete retained message"},
+			{Action: "clients", Summary: "List connected clients"},
+			{Action: "topics", Summary: "List active topics"},
+			{Action: "seed_demo", Summary: "Seed demo topics and retained messages"},
+		}
+	case "smtp":
+		return []inspectActionDesc{
+			{Action: "messages", Params: []string{"q", "limit", "offset"}, Summary: "List caught emails (newest first)"},
+			{Action: "get", Params: []string{"id"}, Summary: "Get full parsed email + raw EML"},
+			{Action: "attachment", Params: []string{"id", "index"}, Summary: "Download decoded attachment (base64)"},
+			{Action: "send_test", Params: []string{"from", "to", "subject", "text", "html"}, Summary: "Inject a test email"},
+			{Action: "mark_read", Params: []string{"id", "read"}, Summary: "Mark email read/unread"},
+			{Action: "delete", Params: []string{"id"}, Summary: "Delete one email"},
+			{Action: "clear", Summary: "Delete all caught emails"},
+			{Action: "stats", Summary: "Inbox counters and config"},
+			{Action: "seed_demo", Summary: "Seed demo emails including OTP samples"},
+		}
+	case "rabbitmq":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Broker overview"},
+			{Action: "exchanges", Summary: "List exchanges"},
+			{Action: "declare_exchange", Params: []string{"name", "kind", "durable"}, Summary: "Declare exchange"},
+			{Action: "queues", Summary: "List queues"},
+			{Action: "declare_queue", Params: []string{"name", "durable"}, Summary: "Declare queue"},
+			{Action: "purge_queue", Params: []string{"name"}, Summary: "Purge queue"},
+			{Action: "bindings", Summary: "List bindings"},
+			{Action: "bind_queue", Params: []string{"queue", "exchange", "routing_key"}, Summary: "Bind queue to exchange"},
+			{Action: "publish", Params: []string{"exchange", "routing_key", "payload"}, Summary: "Publish message"},
+			{Action: "peek", Params: []string{"queue", "count"}, Summary: "Peek queued messages"},
+			{Action: "seed_demo", Summary: "Seed demo exchanges, queues, and messages"},
+		}
+	case "nats":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "NATS broker overview"},
+			{Action: "messages", Params: []string{"subject", "limit"}, Summary: "Recent captured messages"},
+			{Action: "subjects", Summary: "List observed subjects"},
+			{Action: "publish", Params: []string{"subject", "payload"}, Summary: "Publish NATS message"},
+			{Action: "request", Params: []string{"subject", "payload", "timeout_ms"}, Summary: "Send request-reply message"},
+			{Action: "subscriptions", Summary: "List active subscriptions"},
+			{Action: "clients", Summary: "List connected clients"},
+			{Action: "clear_history", Summary: "Clear captured history"},
+			{Action: "seed_demo", Summary: "Seed demo subjects and messages"},
+		}
+	case "otlp":
+		return []inspectActionDesc{
+			{Action: "summary", Summary: "Telemetry counts, services, and self-monitor status"},
+			{Action: "traces", Params: []string{"service", "status", "q", "limit"}, Summary: "Query grouped traces"},
+			{Action: "trace", Params: []string{"trace_id"}, Summary: "Get ordered waterfall spans for a trace"},
+			{Action: "metrics", Params: []string{"name", "service", "q", "limit"}, Summary: "List metric series or query points"},
+			{Action: "logs", Params: []string{"service", "severity", "trace_id", "q", "limit"}, Summary: "Query structured logs"},
+			{Action: "clear", Params: []string{"signal"}, Summary: "Clear traces, metrics, logs, or all"},
+			{Action: "seed_demo", Summary: "Seed demo traces, metrics, and logs"},
+		}
+	default:
+		return nil
+	}
+}
+
+func printFullDescriptionText(streams ioStreams, d fullDescription) {
+	_, _ = fmt.Fprintf(streams.out, "MidBox v%s — Agent-First Embedded Middleware CLI\n\n", d.Version)
+	_, _ = fmt.Fprintln(streams.out, "Environment Variables:")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_ADDR    Control plane address or URL (overridden by --addr)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_NS      Target namespace (overridden by --ns / --project)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG  Path to midbox.json (overridden by --config)")
+	_, _ = fmt.Fprintln(streams.out, "\nCommands:")
+	for _, c := range d.Commands {
+		_, _ = fmt.Fprintf(streams.out, "  %-10s %s\n", c.Name, c.Summary)
+	}
+	_, _ = fmt.Fprintln(streams.out, "\nRegistered Services (run 'midbox describe <service>' for details):")
+	for _, s := range d.Services {
+		_, _ = fmt.Fprintf(streams.out, "  %-10s :%-5d %-14s env=%s\n", s.Type, s.DefaultPort, s.Protocol, strings.Join(s.EnvVars, ","))
+	}
+}
+
+func printServiceDescriptionText(streams ioStreams, s serviceDescription) {
+	_, _ = fmt.Fprintf(streams.out, "%s (%s) — %s\n", s.DisplayName, s.Type, s.Protocol)
+	_, _ = fmt.Fprintf(streams.out, "Default:  %s:%d  Engine: %s  Category: %s\n", s.DefaultHost, s.DefaultPort, s.Engine, s.Category)
+	_, _ = fmt.Fprintf(streams.out, "Env Vars: %s\n", strings.Join(s.EnvVars, ", "))
+	_, _ = fmt.Fprintf(streams.out, "Seed:     midbox seed %s  (action: %s)\n", s.Type, s.SeedAction)
+	if len(s.Shortcuts) > 0 {
+		_, _ = fmt.Fprintf(streams.out, "Shortcut: %s\n", strings.Join(s.Shortcuts, "; "))
+	}
+	if len(s.Options) > 0 {
+		_, _ = fmt.Fprintln(streams.out, "\nOptions:")
+		for _, o := range s.Options {
+			_, _ = fmt.Fprintf(streams.out, "  %-20s %-8s default=%-10v %s\n", o.Key, o.Type, o.Default, o.Description)
+		}
+	}
+	if len(s.InspectActions) > 0 {
+		_, _ = fmt.Fprintln(streams.out, "\nInspector Actions (midbox inspect "+s.Type+" <action> --param k=v):")
+		for _, a := range s.InspectActions {
+			params := ""
+			if len(a.Params) > 0 {
+				params = " [" + strings.Join(a.Params, ", ") + "]"
+			}
+			_, _ = fmt.Fprintf(streams.out, "  %-18s%s — %s\n", a.Action, params, a.Summary)
+		}
+	}
+}

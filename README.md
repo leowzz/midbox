@@ -63,6 +63,40 @@ make build
 
 任何官方 SDK / CLI（`redis-cli`、`aws s3` / `minio-go`、`kcat` / `franz-go`、`mosquitto` / `paho`、`curl` / ES SDK、`mongosh` / Mongo Driver、`swaks` / `net/smtp`、`amqp091-go` / `pika`、`nats` CLI / `nats.go`、OpenTelemetry OTLP/HTTP SDK）直接连对应端口即可使用。
 
+## CLI 命令与 Agent 自动化集成
+
+`midbox` 提供面向脚本、CI 与 AI Agent 的完整控制面 CLI：所有控制面命令支持 `--json`（成功输出干净 JSON 到 stdout，失败输出 `{"error":"..."}` 到 stderr 并返回明确退出码：`0` 成功、`1` 运行时/健康检查失败、`2` 参数错误）、`--addr`（环境变量 `MIDBOX_ADDR`）和 `--ns` / `--project`（环境变量 `MIDBOX_NS`）。
+
+```bash
+# 1. 后台拉起（幂等：若已健康运行则直接复用并确保 --ns / --enable 就绪）并等待中间件就绪
+./dist/midbox up --enable redis,smtp,otlp --json
+./dist/midbox health --wait 10s --services redis,smtp,otlp
+
+# 2. 一键注入全部运行中中间件的连接串环境变量
+eval "$(./dist/midbox env --format export)"
+
+# 3. 生命周期、配置、命名空间与内置示例数据
+./dist/midbox status --json                       # 或 ./dist/midbox ps
+./dist/midbox start s3 kafka && ./dist/midbox restart all
+./dist/midbox config get redis --json
+./dist/midbox config set redis --port 6380 --set password=secret
+./dist/midbox ns create ci-e2e --enable redis,smtp --activate
+./dist/midbox seed all --json
+
+# 4. 通用 Inspector 与高频 Agent 快捷命令
+./dist/midbox inspect kafka topics --ns default
+./dist/midbox redis SET session:agent "ready"
+./dist/midbox mail otp                            # 直接提取最近邮件里的登录验证码
+./dist/midbox otlp traces --status error --json   # 排查报错链路与日志
+
+# 5. Agent 单次自发现（离线返回全部命令、服务默认端口、配置项与 Inspector 动作）
+./dist/midbox describe --json
+./dist/midbox describe smtp --json
+
+# 6. 优雅停机（幂等）
+./dist/midbox down --json
+```
+
 ## 架构目录
 
 ```text

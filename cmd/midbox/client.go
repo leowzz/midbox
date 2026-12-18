@@ -1,0 +1,609 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/leo/midbox/internal/core"
+)
+
+const (
+	exitOK    = 0
+	exitErr   = 1
+	exitUsage = 2
+)
+
+type ioStreams struct {
+	in  io.Reader
+	out io.Writer
+	err io.Writer
+}
+
+type cliError struct {
+	code int
+	msg  string
+}
+
+func (e *cliError) Error() string { return e.msg }
+
+func usageError(format string, args ...any) error {
+	return &cliError{code: exitUsage, msg: fmt.Sprintf(format, args...)}
+}
+
+func runtimeError(format string, args ...any) error {
+	return &cliError{code: exitErr, msg: fmt.Sprintf(format, args...)}
+}
+
+// wantsJSON performs a lightweight pre-parse scan of raw arguments so error output
+// can honor --json even when flag parsing or subcommand dispatch fails.
+func wantsJSON(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		if a == "--json" || a == "-json" || a == "--json=true" || a == "-json=true" {
+			return true
+		}
+		if a == "--format=json" || a == "-format=json" {
+			return true
+		}
+		if (a == "--format" || a == "-format") && i+1 < len(args) && strings.EqualFold(args[i+1], "json") {
+			return true
+		}
+	}
+	return false
+}
+
+// stringSliceFlag collects repeatable string flags (e.g. --set k=v or --param k=v).
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// parseInterspersedFlags allows flags and positional arguments to appear in any order
+// (e.g. `midbox start redis s3 --ns dev --json`), respecting `--` and bool flags.
+func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var flagArgs []string
+	var posArgs []string
+
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			posArgs = append(posArgs, tok)
+			continue
+		}
+
+		trimmed := strings.TrimLeft(tok, "-")
+		name := trimmed
+		hasEq := false
+		if eqIdx := strings.IndexByte(trimmed, '='); eqIdx >= 0 {
+			name = trimmed[:eqIdx]
+			hasEq = true
+		}
+
+		if name == "h" || name == "help" {
+			flagArgs = append(flagArgs, tok)
+			continue
+		}
+
+		f := fs.Lookup(name)
+		if f == nil {
+			// Pass unknown flags through so fs.Parse produces a standard error.
+			flagArgs = append(flagArgs, tok)
+			continue
+		}
+
+		if isBoolFlag(f) || hasEq {
+			flagArgs = append(flagArgs, tok)
+			continue
+		}
+
+		flagArgs = append(flagArgs, tok)
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+
+	if err := fs.Parse(flagArgs); err != nil {
+		return nil, err
+	}
+	posArgs = append(posArgs, fs.Args()...)
+	return posArgs, nil
+}
+
+func isBoolFlag(f *flag.Flag) bool {
+	type boolFlagger interface {
+		IsBoolFlag() bool
+	}
+	bf, ok := f.Value.(boolFlagger)
+	return ok && bf.IsBoolFlag()
+}
+
+type rootConfigMeta struct {
+	ConsoleAddr   string `json:"console_addr"`
+	DataDir       string `json:"data_dir"`
+	ActiveProject string `json:"active_project"`
+}
+
+// readRootConfig reads console_addr / data_dir from an existing midbox.json without creating it.
+func readRootConfig(path string) (rootConfigMeta, bool) {
+	if strings.TrimSpace(path) == "" {
+		return rootConfigMeta{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return rootConfigMeta{}, false
+	}
+	var meta rootConfigMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return rootConfigMeta{}, false
+	}
+	return meta, true
+}
+
+func defaultConfigPath() string {
+	if env := strings.TrimSpace(os.Getenv("MIDBOX_CONFIG")); env != "" {
+		return env
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "midbox.json"
+	}
+	return filepath.Join(wd, "midbox.json")
+}
+
+// commonClientFlags holds flags shared by all control-plane client commands.
+type commonClientFlags struct {
+	addr    string
+	ns      string
+	project string
+	config  string
+	jsonOut bool
+	timeout time.Duration
+}
+
+func (c *commonClientFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.addr, "addr", "", "Control plane address or URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)")
+	fs.StringVar(&c.ns, "ns", "", "Target namespace (env: MIDBOX_NS, default: active namespace)")
+	fs.StringVar(&c.project, "project", "", "Alias for --ns")
+	fs.StringVar(&c.config, "config", "", "Path to midbox.json for console_addr lookup (env: MIDBOX_CONFIG)")
+	fs.BoolVar(&c.jsonOut, "json", false, "Emit clean machine-readable JSON to stdout")
+	fs.DurationVar(&c.timeout, "timeout", 15*time.Second, "HTTP request timeout")
+}
+
+// resolveAddr resolves address with priority:
+// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / ./midbox.json > 127.0.0.1:8080.
+func resolveConsoleAddr(addrFlag, configFlag string) (baseURL string, displayAddr string) {
+	raw := strings.TrimSpace(addrFlag)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("MIDBOX_ADDR"))
+	}
+	if raw == "" {
+		cfgPath := strings.TrimSpace(configFlag)
+		if cfgPath == "" {
+			cfgPath = defaultConfigPath()
+		}
+		if meta, ok := readRootConfig(cfgPath); ok && strings.TrimSpace(meta.ConsoleAddr) != "" {
+			raw = strings.TrimSpace(meta.ConsoleAddr)
+		}
+	}
+	if raw == "" {
+		raw = "127.0.0.1:8080"
+	}
+	return normalizeBaseURL(raw)
+}
+
+func stripURLScheme(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return raw
+}
+
+func normalizeBaseURL(raw string) (baseURL string, displayAddr string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "http://127.0.0.1:8080", "127.0.0.1:8080"
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		u, err := url.Parse(raw)
+		if err == nil && u.Host != "" {
+			host := u.Hostname()
+			port := u.Port()
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				if port != "" {
+					u.Host = net.JoinHostPort("127.0.0.1", port)
+				} else {
+					u.Host = "127.0.0.1"
+				}
+			}
+			clean := strings.TrimRight(u.String(), "/")
+			return clean, u.Host
+		}
+		clean := strings.TrimRight(raw, "/")
+		return clean, strings.TrimPrefix(strings.TrimPrefix(clean, "https://"), "http://")
+	}
+
+	if strings.HasPrefix(raw, ":") {
+		addr := "127.0.0.1" + raw
+		return "http://" + addr, addr
+	}
+
+	if h, p, err := net.SplitHostPort(raw); err == nil {
+		if h == "" || h == "0.0.0.0" || h == "::" {
+			h = "127.0.0.1"
+		}
+		joined := net.JoinHostPort(h, p)
+		return "http://" + joined, joined
+	}
+
+	return "http://" + raw, raw
+}
+
+func (c *commonClientFlags) resolveAddr() (string, string) {
+	return resolveConsoleAddr(c.addr, c.config)
+}
+
+func (c *commonClientFlags) resolveNS() string {
+	if s := strings.TrimSpace(c.ns); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.project); s != "" {
+		return s
+	}
+	return strings.TrimSpace(os.Getenv("MIDBOX_NS"))
+}
+
+func (c *commonClientFlags) newClient() *apiClient {
+	baseURL, displayAddr := c.resolveAddr()
+	timeout := c.timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return newAPIClient(baseURL, displayAddr, timeout)
+}
+
+// apiClient talks to the MidBox control-plane REST API.
+type apiClient struct {
+	baseURL     string
+	displayAddr string
+	httpClient  *http.Client
+}
+
+func newAPIClient(baseURL, displayAddr string, timeout time.Duration) *apiClient {
+	return &apiClient{
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		displayAddr: displayAddr,
+		httpClient:  &http.Client{Timeout: timeout},
+	}
+}
+
+type apiError struct {
+	Status int
+	Msg    string
+}
+
+func (e *apiError) Error() string {
+	return e.Msg
+}
+
+func (c *apiClient) endpoint(path string, query url.Values) string {
+	full := c.baseURL + path
+	if len(query) > 0 {
+		full += "?" + query.Encode()
+	}
+	return full
+}
+
+func projectQuery(ns string) url.Values {
+	if strings.TrimSpace(ns) == "" {
+		return nil
+	}
+	q := url.Values{}
+	q.Set("project", strings.TrimSpace(ns))
+	return q
+}
+
+func (c *apiClient) doJSON(ctx context.Context, method, path string, query url.Values, reqBody any, out any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		b, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint(path, query), bodyReader)
+	if err != nil {
+		return err
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach midbox at %s: %w (is midbox running? try 'midbox up')", c.baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read response from %s: %w", path, err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errPayload) == nil && errPayload.Error != "" {
+			return &apiError{Status: resp.StatusCode, Msg: errPayload.Error}
+		}
+		msg := strings.TrimSpace(string(raw))
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return &apiError{Status: resp.StatusCode, Msg: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)}
+	}
+
+	if out == nil {
+		return nil
+	}
+	if rawPtr, ok := out.(*json.RawMessage); ok {
+		trimmed := bytes.TrimSpace(raw)
+		cp := make([]byte, len(trimmed))
+		copy(cp, trimmed)
+		*rawPtr = cp
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("decode response from %s: %w", path, err)
+	}
+	return nil
+}
+
+type servicesListResponse struct {
+	Project  string                 `json:"project"`
+	Services []core.ServiceSnapshot `json:"services"`
+}
+
+type projectsListResponse struct {
+	Active   string                `json:"active"`
+	Projects []core.ProjectSummary `json:"projects"`
+}
+
+func (c *apiClient) Health(ctx context.Context) error {
+	var res struct {
+		Status string `json:"status"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/health", nil, nil, &res); err != nil {
+		return err
+	}
+	if res.Status != "ok" {
+		return fmt.Errorf("unhealthy status: %q", res.Status)
+	}
+	return nil
+}
+
+func (c *apiClient) Overview(ctx context.Context) (core.SystemOverview, error) {
+	var out core.SystemOverview
+	err := c.doJSON(ctx, http.MethodGet, "/api/overview", nil, nil, &out)
+	return out, err
+}
+
+func (c *apiClient) ListProjects(ctx context.Context) (projectsListResponse, error) {
+	var out projectsListResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/projects", nil, nil, &out)
+	return out, err
+}
+
+func (c *apiClient) CreateProject(ctx context.Context, name, description string, enabled []string, activate bool) (map[string]any, error) {
+	var out map[string]any
+	body := map[string]any{
+		"name":             name,
+		"description":      description,
+		"activate":         activate,
+		"enabled_services": enabled,
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/projects", nil, body, &out)
+	return out, err
+}
+
+func (c *apiClient) ActivateProject(ctx context.Context, name string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/projects/"+url.PathEscape(name)+"/activate", nil, nil, &out)
+	return out, err
+}
+
+func (c *apiClient) DeleteProject(ctx context.Context, name string, purge bool) (map[string]any, error) {
+	var q url.Values
+	if purge {
+		q = url.Values{"purge": []string{"true"}}
+	}
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodDelete, "/api/projects/"+url.PathEscape(name), q, nil, &out)
+	return out, err
+}
+
+func (c *apiClient) ListServices(ctx context.Context, ns string) (servicesListResponse, error) {
+	var out servicesListResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/services", projectQuery(ns), nil, &out)
+	return out, err
+}
+
+func (c *apiClient) StartAll(ctx context.Context, ns string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/start-all", projectQuery(ns), nil, &out)
+	return out, err
+}
+
+func (c *apiClient) StopAll(ctx context.Context, ns string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/stop-all", projectQuery(ns), nil, &out)
+	return out, err
+}
+
+func (c *apiClient) StartService(ctx context.Context, ns, svc string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/"+url.PathEscape(svc)+"/start", projectQuery(ns), nil, &out)
+	return out, err
+}
+
+func (c *apiClient) StopService(ctx context.Context, ns, svc string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/"+url.PathEscape(svc)+"/stop", projectQuery(ns), nil, &out)
+	return out, err
+}
+
+func (c *apiClient) RestartService(ctx context.Context, ns, svc string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/"+url.PathEscape(svc)+"/restart", projectQuery(ns), nil, &out)
+	return out, err
+}
+
+func (c *apiClient) UpdateServiceConfig(ctx context.Context, ns, svc, host string, port int, options map[string]any) (map[string]any, error) {
+	var out map[string]any
+	body := map[string]any{
+		"host":    host,
+		"port":    port,
+		"options": options,
+	}
+	err := c.doJSON(ctx, http.MethodPut, "/api/services/"+url.PathEscape(svc)+"/config", projectQuery(ns), body, &out)
+	return out, err
+}
+
+func (c *apiClient) Inspect(ctx context.Context, ns, svc, action string, params map[string]any) (json.RawMessage, error) {
+	if params == nil {
+		params = map[string]any{}
+	}
+	var out json.RawMessage
+	body := map[string]any{
+		"action": action,
+		"params": params,
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/"+url.PathEscape(svc)+"/inspect", projectQuery(ns), body, &out)
+	return out, err
+}
+
+// writePrettyJSON writes cleanly indented JSON without escaping HTML characters.
+func writePrettyJSON(w io.Writer, v any) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	_, err := w.Write(buf.Bytes())
+	return err
+}
+
+func writeErrorOutput(w io.Writer, jsonOut bool, err error) {
+	if err == nil {
+		return
+	}
+	if jsonOut {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(map[string]string{"error": err.Error()})
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
+	_, _ = fmt.Fprintf(w, "error: %s\n", err.Error())
+}
+
+func exitCodeForError(err error) int {
+	if err == nil {
+		return exitOK
+	}
+	var ce *cliError
+	if errors.As(err, &ce) && ce.code != 0 {
+		return ce.code
+	}
+	return exitErr
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out
+}
+
+func parseParamValue(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	switch trimmed {
+	case "true":
+		return true
+	case "false":
+		return false
+	case "null":
+		return nil
+	}
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"') {
+		var v any
+		if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+			return v
+		}
+	}
+	if trimmed != "" && !hasLeadingZeroNumber(trimmed) {
+		if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			return n
+		}
+		if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !strings.EqualFold(trimmed, "nan") && !strings.EqualFold(trimmed, "inf") && !strings.EqualFold(trimmed, "+inf") && !strings.EqualFold(trimmed, "-inf") {
+			return f
+		}
+	}
+	return raw
+}
+
+func hasLeadingZeroNumber(s string) bool {
+	if strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	return len(s) > 1 && s[0] == '0' && s[1] >= '0' && s[1] <= '9'
+}
