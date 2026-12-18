@@ -142,7 +142,7 @@ docs/                       功能与兼容边界清单、冒烟测试规范、�
 
 - [**PostgreSQL 托管运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md)：PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照与回滚、多命名空间自动递增端口、SQL 工作台与 CLI 速查。
 - [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：11 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
-- [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：12.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 10 款引擎微基准及真实协议压测数据（10 引擎全开默认静默仅 14.45 MB RSS、约 13 - 15 ms 启动）。
+- [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：15.1 MiB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测、11 款引擎微基准与真实协议压测数据（含托管原生 PG 热启动约 75 ms、APFS CoW 快照/回滚约 250 ms）。
 - [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
 
 ## 测试与压测

@@ -1,15 +1,15 @@
 # MidBox 性能与资源占用基准报告
 
-本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、CPU、文件描述符与磁盘占用**，以及全部 10 款内置中间件的**微基准与真实线协议基准压测数据**。
+本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、CPU、文件描述符与磁盘占用**，以及全部 11 款内置中间件（10 款进程内 Go 引擎 + 托管原生 PostgreSQL 16/17/18）的**微基准与真实线协议基准压测数据**。
 
 ## 测试环境
 
 | 项目 | 规格 |
 | :--- | :--- |
 | CPU | Apple M4（10 核，arm64） |
-| 操作系统 | macOS 15.8.1（darwin/arm64） |
-| Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 3 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`） |
-| 单文件体积（`dist/midbox`） | **12.4 MB**（`12,961,410 bytes`，含 10 款中间件引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd 编解码 + OTLP Protobuf 解码与自监控 + 内嵌 React 19 控制台） |
+| 操作系统 | macOS 15.8.1（darwin/arm64，APFS） |
+| Go 版本 | `go1.27.0`（`CGO_ENABLED=0`，仅 4 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`、`ulikunitz/xz`） |
+| 单文件体积（`dist/midbox`） | **15.1 MiB**（`15,787,794 bytes`，含 11 款中间件引擎 + 托管运行时/CoW 快照引擎 + Lua 5.1 VM + 纯 Go Snappy/LZ4/Zstd/XZ 编解码 + OTLP Protobuf 解码与自监控 + 内嵌 React 19 控制台） |
 | 复现命令 | `make build`、`make bench`（`go test -bench=. -benchmem ./internal/services/...`） |
 
 ---
@@ -44,6 +44,23 @@
 | **Kafka**：经控制面 API 创建 3 分区 Topic + 写入 500 条分段日志消息 | 34.37 ms | 平均 **0.07 ms / 条** |
 | **MongoDB**：经控制面 API 创建集合 + 写入 500 篇 BSON 文档 | 31.27 ms | 平均 **0.06 ms / 篇** |
 | **MQTT**：经控制面 API 发布 500 条消息（含 50 条 `retain=true` 触发 `fsync` 原子落盘） | 303.84 ms | Retained 原子刷盘约 5 - 6 ms/次；非保留亚毫秒级 |
+
+### 托管原生 PostgreSQL（PG 18）资源占用与 CoW 快照实测
+
+与其他 10 款进程内 Go 引擎不同，`postgres` 采用**按需托管原生子进程**模型（不启用时主进程零额外内存与 CPU 开销，运行时二进制独立缓存于 `~/.midbox/runtimes/`，不膨胀单文件主二进制）。以下为 Apple M4 + macOS APFS 下托管原生 PostgreSQL 18（默认开发态参数：`shared_buffers=32MB`、`fsync=off`、`synchronous_commit=off`）的实测数据：
+
+| 指标项 | 实测结果 | 说明 |
+| :--- | ---: | :--- |
+| **首次冷初始化**（`initdb` + 启动 + 建默认库 + 自动 `clean` 快照） | **802.64 ms** | 包含初始化 UTF-8 集群、创建 `midbox` 库与首份基线快照 |
+| **已有数据目录热启动** | **75.66 ms** | 已有 `PGDATA` 直接拉起 `postgres` 至 PG Wire `Ping` 就绪 |
+| **优雅停机**（`SIGINT` Fast Shutdown） | **3.89 ms** | 安全落盘并清理退出 |
+| **灌入示例表**（`seed`，创建 `users` + `orders` 外键表及示例数据） | **11.22 ms** | 经控制面 `Inspector` + 纯 Go PG Wire v3 执行 |
+| **APFS CoW 快照创建**（`snapshots.create`） | **252.85 ms** | 全流程：优雅停库 -> APFS `cp -cRp` 零拷贝克隆 46.5 MB PGDATA -> 重启就绪 |
+| **APFS CoW 快照回滚**（`snapshots.apply`） | **242.33 ms** | 全流程：优雅停库 -> 自动备份 `_last` -> CoW 替换 `active/` -> 重启就绪 |
+| **空载子进程树内存（OS RSS）** | **55.50 MB** | 汇总全部 9 个 PG 进程（postmaster + io/checkpointer/walwriter 等） |
+| **初始 PGDATA 磁盘占用** | **46.48 MB** | APFS / Linux reflink 下新建多个快照几乎不增加额外物理磁盘空间 |
+
+> 相比 Docker 运行官方 `postgres` 镜像（通常占用数百 MB 镜像/容器层、数秒冷启动且难以亚秒级整库回滚），MidBox 托管原生 PG 在本地开发态热启动仅 **约 75 ms**、静默总 RSS 仅 **约 55.5 MB**，并可在 **约 250 ms** 内完成整库 CoW 快照与回滚。
 
 ---
 
@@ -132,6 +149,15 @@
 | `BenchmarkOTLPIngestJSON` | **4,368 ns**（4.37 µs） | 约 **22.9 万 req/s** | 3,677 B | 41 | `POST /v1/traces` OTLP/HTTP JSON 解码 + 环形存储摄入（内存模式） |
 | `BenchmarkOTLPIngestProtobuf` | **3,070 ns**（3.07 µs） | 约 **32.6 万 req/s** | 4,530 B | 52 | `POST /v1/traces` 零依赖手写 OTLP Protobuf v1 解码 + 环形存储摄入（内存模式） |
 
+### 11. PostgreSQL（`internal/services/postgres`）
+
+以下在托管原生 PostgreSQL 18.6 实例上通过内置零依赖纯 Go PG Wire v3 客户端实测：
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配（B/op） | 分配次数（allocs/op） | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkWireSelect1` | **19,575 ns**（19.58 µs） | 约 **5.11 万 qps** | 280 B | 16 | 真实 TCP PG Wire v3 `SELECT 1` 端到端往返 |
+| `BenchmarkWireInsertAndSelect` | **53,048 ns**（53.05 µs） | 约 **1.89 万 ops/s** | 753 B | 39 | 真实 TCP PG Wire v3 `INSERT ... RETURNING` + 主键 `SELECT` 双往返（`fsync=off`） |
+
 ---
 
 ## 三、容量规划与调优建议
@@ -144,14 +170,16 @@
   - `smtp` 按 `max_messages`（默认 `500`，范围 `10 - 50000`）与 `max_size_mb`（默认 `10 MB`，范围 `1 - 100`）控制 `.eml` 磁盘与索引保留规模，超限时自动淘汰最早邮件并压缩 `index.jsonl`；高频压测场景可将 `persist` 设为 `false`。
   - `rabbitmq` 通过 `max_queue_messages`（默认 `100000`，范围 `100 - 5000000`）限制单队列就绪消息上限，持久化消息写 `messages.wal` 并自动压缩为 `messages.snap`，避免堆积撑爆内存或磁盘。
   - `otlp` 通过 `max_spans`、`max_metrics`、`max_logs`（默认各 `5000`，范围 `100 - 100000`）做有界环形淘汰与 JSONL WAL 压缩；自监控默认每 `5s` 采集一次（`scrape_interval_sec`，范围 `1 - 300`），长跑环境可调大采集间隔，或设置 `self_monitor: false` 走 `atomic.Bool` 零开销关闭路径。
+  - `postgres` 以独立原生子进程运行，默认 `shared_buffers: "32MB"`、`max_connections: 50`，空载汇总 RSS 约 **55 MB**（不启动时不占任何内存）；在 macOS APFS 与 Linux Btrfs/XFS 上，多个 CoW 快照共享未改动的数据页块，几乎零额外空间开销；在 ext4/NTFS（降级为完整拷贝）上建议定期清理不再需要的历史快照与自动生成的 `pre-v*` 切换保护快照。
 
 ## 四、本地复现压测
 
 ```bash
-# 运行全部 10 款中间件的 Go 基准压测
+# 运行全部 11 款中间件的 Go 基准压测
 make bench
 
-# 指定单个中间件压测（示例：Kafka / NATS / OTLP / RabbitMQ）
+# 指定单个中间件压测（示例：PostgreSQL / Kafka / NATS / OTLP / RabbitMQ）
+go test -bench=. -benchmem ./internal/services/postgres/...
 go test -bench=. -benchmem ./internal/services/kafka/...
 go test -bench=. -benchmem ./internal/services/nats/...
 go test -bench=. -benchmem ./internal/services/otlp/...
