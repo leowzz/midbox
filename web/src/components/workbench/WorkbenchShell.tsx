@@ -79,6 +79,7 @@ export function WorkbenchShell({
 
   const starting =
     service.state === "starting" || busyAction === "start" || busyAction === "restart";
+  const restarting = busyAction === "restart";
   const stopping = busyAction === "stop";
 
   const triggerServiceAction = async (action: "start" | "stop" | "restart") => {
@@ -181,15 +182,16 @@ export function WorkbenchShell({
           </IconButton>
           {running ? (
             <>
-              <IconButton
-                subtle
+              <Button
+                size="sm"
                 disabled={starting || stopping}
                 onClick={() => void triggerServiceAction("restart")}
                 title={t("wb.restartService", { name: service.meta.display_name })}
                 aria-label={t("wb.restartService", { name: service.meta.display_name })}
               >
-                <RotateCw className={`w-3.5 h-3.5 ${busyAction === "restart" ? "animate-spin" : ""}`} />
-              </IconButton>
+                <RotateCw className={`w-3.5 h-3.5 ${restarting ? "animate-spin" : ""}`} />
+                <span>{restarting ? t("wb.restartingBtn") : t("common.restart")}</span>
+              </Button>
               <Button
                 size="sm"
                 variant="danger"
