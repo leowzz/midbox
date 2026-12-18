@@ -5,6 +5,7 @@ import { Toast } from "@/components/ui";
 import { resolveWorkbench } from "@/workbenches/registry";
 import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
+import { DashboardPage } from "./DashboardPage";
 import { NamespaceManagerDrawer, NewWorkspaceModal, ServiceConfigDrawer } from "./Modals";
 import { OverviewPage } from "./OverviewPage";
 import { MobileBar, MobileNav, Sidebar } from "./Sidebar";
@@ -22,6 +23,9 @@ function parseRouteFromLocation(): RouteState {
   if (rawPath === "/" || rawPath === "/overview") {
     return { view: "overview" };
   }
+  if (rawPath === "/dashboard") {
+    return { view: "dashboard" };
+  }
   if (rawPath === "/catalog") {
     return { view: "catalog" };
   }
@@ -34,6 +38,7 @@ function parseRouteFromLocation(): RouteState {
 
 function formatRouteUrl(route: RouteState): string {
   if (route.view === "overview") return "/";
+  if (route.view === "dashboard") return "/dashboard";
   if (route.view === "catalog") return "/catalog";
   const base = `/services/${encodeURIComponent(route.view)}`;
   if (route.tab) {
@@ -67,7 +72,7 @@ export function App() {
 
   const navigate = useCallback((nextView: string, tab?: string, replace = false) => {
     const next: RouteState =
-      nextView === "overview" || nextView === "catalog"
+      nextView === "overview" || nextView === "dashboard" || nextView === "catalog"
         ? { view: nextView }
         : { view: nextView, tab };
     const nextUrl = formatRouteUrl(next);
@@ -330,6 +335,13 @@ export function App() {
     const items: PaletteItem[] = [
       { id: "v-overview", label: "Go to Overview", hint: "View", run: () => openView("overview") },
       {
+        id: "v-dashboard",
+        label: "Go to Dashboard",
+        hint: "View",
+        keywords: "otlp metrics monitoring self telemetry",
+        run: () => openView("dashboard"),
+      },
+      {
         id: "v-catalog",
         label: "Go to Engine Catalog",
         hint: "View",
@@ -431,7 +443,13 @@ export function App() {
 
   // Redirect invalid deep-linked service URLs back to Overview once services load.
   useEffect(() => {
-    if (services.length > 0 && view !== "overview" && view !== "catalog" && !activeService) {
+    if (
+      services.length > 0 &&
+      view !== "overview" &&
+      view !== "dashboard" &&
+      view !== "catalog" &&
+      !activeService
+    ) {
       navigate("overview", undefined, true);
     }
   }, [services.length, view, activeService, navigate]);
@@ -440,6 +458,8 @@ export function App() {
   useEffect(() => {
     if (view === "overview") {
       document.title = `MidBox · ${activeProject}`;
+    } else if (view === "dashboard") {
+      document.title = `Dashboard · MidBox`;
     } else if (view === "catalog") {
       document.title = `Engine Catalog · MidBox`;
     } else if (activeService) {
@@ -496,6 +516,19 @@ export function App() {
             onServiceAction={(t, a) => void handleServiceAction(t, a)}
             onBulkAction={(a) => void handleBulkServiceAction(a)}
             bulkBusy={bulkBusy}
+          />
+        )}
+
+        {view === "dashboard" && (
+          <DashboardPage
+            overview={overview}
+            activeProject={activeProject}
+            services={services}
+            onRefreshAll={refreshAll}
+            onOpenService={openView}
+            onConfigure={setConfigTarget}
+            onCopy={(t, label) => void copyText(t, label)}
+            onToast={showToast}
           />
         )}
 

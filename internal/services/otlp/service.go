@@ -377,11 +377,33 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	s.mu.Lock()
 	selfMon := s.selfMonitor
 	scrapeSec := s.scrapeIntervalSec
+	host := s.opts.Host
+	port := s.opts.Port
+	var listenerAddr string
+	if s.listener != nil {
+		listenerAddr = s.listener.Addr().String()
+	}
 	s.mu.Unlock()
+
+	otlpAddr := ""
+	if port > 0 {
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		otlpAddr = fmt.Sprintf("%s:%d", host, port)
+	} else if listenerAddr != "" {
+		otlpAddr = listenerAddr
+	}
 
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "", "summary":
 		return store.Summary(selfMon, scrapeSec), nil
+
+	case "self_dashboard":
+		limit := optInt(params, "limit", 120)
+		recentLimit := optInt(params, "recent_limit", 15)
+		project := optString(params, "project", "")
+		return store.QuerySelfDashboard(selfMon, scrapeSec, otlpAddr, project, limit, recentLimit), nil
 
 	case "traces":
 		service := optString(params, "service", "")

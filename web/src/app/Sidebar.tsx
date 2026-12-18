@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   Box,
   Check,
   FolderCog,
@@ -55,6 +56,11 @@ export function Sidebar({
 }: SidebarProps) {
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const wsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const otlpSvc = services.find((s) => s.meta.type === "otlp");
+  const selfMonitorLive =
+    otlpSvc?.state === "running" &&
+    otlpSvc.options?.self_monitor !== false &&
+    otlpSvc.metrics?.extra?.self_monitor !== false;
 
   useEffect(() => {
     if (!wsPopoverOpen) return;
@@ -189,6 +195,21 @@ export function Sidebar({
             <LayoutGrid className="w-[15px] h-[15px]" />
           </button>
 
+          <button
+            type="button"
+            onClick={() => onSelectView("dashboard")}
+            title={selfMonitorLive ? "Dashboard · Self-monitoring live" : "Dashboard"}
+            aria-label="Dashboard"
+            className={railBtnCls(activeView === "dashboard")}
+          >
+            <Activity className="w-[15px] h-[15px]" />
+            <span
+              className={`absolute right-1 bottom-1 w-1.5 h-1.5 rounded-full ${
+                selfMonitorLive ? "bg-ok-dot" : "bg-line-strong"
+              }`}
+            />
+          </button>
+
           {services.map((s) => {
             const active = activeView === s.meta.type;
             const liveDot =
@@ -321,6 +342,18 @@ export function Sidebar({
           </span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => onSelectView("dashboard")}
+          className={navBtnCls(activeView === "dashboard")}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Activity className="w-[15px] h-[15px] shrink-0 opacity-80" />
+            <span>Dashboard</span>
+          </span>
+          {selfMonitorLive && <StatusDot state="running" />}
+        </button>
+
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
           Services
         </div>
@@ -449,6 +482,12 @@ export function MobileNav({
   services: ServiceSnapshot[];
   onSelectView: (view: string) => void;
 }) {
+  const otlpSvc = services.find((s) => s.meta.type === "otlp");
+  const selfMonitorLive =
+    otlpSvc?.state === "running" &&
+    otlpSvc.options?.self_monitor !== false &&
+    otlpSvc.metrics?.extra?.self_monitor !== false;
+
   return (
     <nav className="flex md:hidden items-center gap-1 px-2.5 py-1.5 bg-surface border-t border-line overflow-x-auto shrink-0">
       <button
@@ -461,6 +500,18 @@ export function MobileNav({
         }`}
       >
         Overview
+      </button>
+      <button
+        type="button"
+        onClick={() => onSelectView("dashboard")}
+        className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
+          activeView === "dashboard"
+            ? "bg-hover text-ink font-semibold"
+            : "bg-transparent text-muted font-medium"
+        }`}
+      >
+        {selfMonitorLive && <StatusDot state="running" />}
+        <span>Dashboard</span>
       </button>
       {services.map((s) => (
         <button

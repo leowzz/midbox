@@ -6,6 +6,7 @@ export interface PaletteItem {
   id: string;
   label: string;
   hint: string;
+  keywords?: string;
   run: () => void;
 }
 
@@ -31,9 +32,11 @@ export function CommandPalette({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items;
-    return items.filter(
-      (it) => it.label.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q),
-    );
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return items.filter((it) => {
+      const haystack = `${it.label} ${it.hint} ${it.keywords ?? ""}`.toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
   }, [items, query]);
 
   useEffect(() => {

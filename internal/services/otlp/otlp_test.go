@@ -592,6 +592,7 @@ func TestInspectorJSONSerialization(t *testing.T) {
 	}
 	for _, val := range []any{
 		st.Summary(true, 5),
+		st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", 120, 15),
 		st.QueryTraces("", "", "", 10),
 		st.QueryMetrics("", "", "", 10),
 		st.QueryLogs("", "", "", "", 10),
@@ -699,5 +700,135 @@ func TestTelemetryHubConcurrentAttachDetach(t *testing.T) {
 	wg.Wait()
 	if hub.Active() {
 		t.Fatalf("expected hub.Active()=false after all sinks detached")
+	}
+}
+
+func TestSelfDashboardInspectorAction(t *testing.T) {
+	dir := t.TempDir()
+	port := freePort(t)
+	svc := New().(*Service)
+	opts := core.StartOptions{
+		Project: "default",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: dir,
+		Options: map[string]any{
+			"self_monitor":        true,
+			"scrape_interval_sec": 7,
+			"persist":             false,
+		},
+	}
+	if err := svc.Start(context.Background(), opts); err != nil {
+		t.Fatalf("start otlp: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	baseNs := time.Now().Add(-30 * time.Second).UnixNano()
+
+	// Ingest 3 scrape ticks of midbox process + per-service metrics (out of order timestamps to test sorting),
+	// plus an external service metric that must NOT leak into self_dashboard.
+	svc.IngestInternalMetrics([]core.TelemetryMetric{
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 2e9, Value: 48.5},
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 1e9, Value: 42.0},
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 55.25},
+		{Name: "midbox.process.goroutines", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 1e9, Value: 24},
+		{Name: "midbox.process.goroutines", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 2e9, Value: 30},
+		{Name: "midbox.process.goroutines", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 28},
+		{Name: "midbox.services.running", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 2},
+		// External metric with same name should be excluded
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "external-app", TimeUnixNano: baseNs + 4e9, Value: 9999},
+
+		// Per-service metrics: redis & kafka
+		{Name: "midbox.service.ops_per_sec", Unit: "ops/s", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 1e9, Value: 10, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		{Name: "midbox.service.ops_per_sec", Unit: "ops/s", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 25.5, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		{Name: "midbox.service.ops_total", Unit: "1", Type: "sum", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 1200, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		{Name: "midbox.service.connections", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 4, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		{Name: "midbox.service.errors_total", Unit: "1", Type: "sum", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 1, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		{Name: "midbox.service.storage_bytes", Unit: "By", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 2048, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+		{Name: "midbox.service.items", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 42, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "redis"}},
+
+		{Name: "midbox.service.ops_per_sec", Unit: "ops/s", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 14.5, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+		{Name: "midbox.service.ops_total", Unit: "1", Type: "sum", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 300, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+		{Name: "midbox.service.connections", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 2, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+		{Name: "midbox.service.errors_total", Unit: "1", Type: "sum", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 2, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+		{Name: "midbox.service.storage_bytes", Unit: "By", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 8192, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+		{Name: "midbox.service.items", Unit: "1", Type: "gauge", Service: "midbox", TimeUnixNano: baseNs + 3e9, Value: 15, Attributes: map[string]any{"midbox.project": "default", "midbox.service": "kafka"}},
+	})
+
+	// Ingest midbox traces + one external trace
+	svc.IngestInternalSpans([]core.TelemetrySpan{
+		{TraceID: "00000000000000000000000000000001", SpanID: "0000000000000001", Name: "midbox.lifecycle.start", Service: "midbox", StartTimeUnixNano: baseNs + 1e9, EndTimeUnixNano: baseNs + 1_010_000_000, StatusCode: "OK"},
+		{TraceID: "00000000000000000000000000000002", SpanID: "0000000000000002", Name: "HTTP POST /api/services/redis/start", Service: "midbox", StartTimeUnixNano: baseNs + 3e9, EndTimeUnixNano: baseNs + 3_025_000_000, StatusCode: "OK"},
+		{TraceID: "00000000000000000000000000000003", SpanID: "0000000000000003", Name: "external.op", Service: "api-gateway", StartTimeUnixNano: baseNs + 4e9, EndTimeUnixNano: baseNs + 4_010_000_000, StatusCode: "OK"},
+	})
+
+	// Ingest midbox logs + one external log
+	svc.IngestInternalLogs([]core.TelemetryLog{
+		{TimeUnixNano: baseNs + 1e9, SeverityNumber: 9, SeverityText: "INFO", Body: "older midbox log", Service: "midbox"},
+		{TimeUnixNano: baseNs + 2e9, SeverityNumber: 13, SeverityText: "WARN", Body: "newer midbox log", Service: "midbox"},
+		{TimeUnixNano: baseNs + 3e9, SeverityNumber: 17, SeverityText: "ERROR", Body: "external log", Service: "api-gateway"},
+	})
+
+	raw, err := svc.Inspect(context.Background(), "self_dashboard", map[string]any{
+		"limit":        2,
+		"recent_limit": 1,
+	})
+	if err != nil {
+		t.Fatalf("inspect self_dashboard: %v", err)
+	}
+	res, ok := raw.(SelfDashboardResult)
+	if !ok {
+		t.Fatalf("expected SelfDashboardResult, got %T", raw)
+	}
+
+	if !res.SelfMonitor || res.ScrapeIntervalSec != 7 || res.OtlpAddr != fmt.Sprintf("127.0.0.1:%d", port) {
+		t.Fatalf("unexpected header metadata: %+v", res)
+	}
+
+	// Process memory_mb should be trimmed to last 2 points (48.5, 55.25), ignoring external-app
+	mem := res.Process["midbox.process.memory_mb"]
+	if len(mem.Points) != 2 || mem.Points[0].Value != 48.5 || mem.Points[1].Value != 55.25 {
+		t.Fatalf("unexpected memory_mb points: %+v", mem)
+	}
+	if mem.Latest != 55.25 || mem.Min != 48.5 || mem.Max != 55.25 {
+		t.Fatalf("unexpected memory_mb stats: %+v", mem)
+	}
+
+	// Services must be sorted: kafka, then redis
+	if len(res.Services) != 2 || res.Services[0].Service != "kafka" || res.Services[1].Service != "redis" {
+		t.Fatalf("unexpected services order: %+v", res.Services)
+	}
+	if res.Services[1].OpsPerSec != 25.5 || len(res.Services[1].Series["ops_per_sec"]) != 2 {
+		t.Fatalf("unexpected redis series: %+v", res.Services[1])
+	}
+
+	// Recent traces & logs must filter to midbox only, newest first, bounded by recent_limit=1
+	if len(res.RecentTraces) != 1 || res.RecentTraces[0].RootSpan != "HTTP POST /api/services/redis/start" {
+		t.Fatalf("unexpected recent_traces: %+v", res.RecentTraces)
+	}
+	if len(res.RecentLogs) != 1 || res.RecentLogs[0].Body != "newer midbox log" {
+		t.Fatalf("unexpected recent_logs: %+v", res.RecentLogs)
+	}
+
+	// Totals must aggregate across all midbox signals (before recent_limit truncation)
+	if res.Totals.RunningServices != 2 ||
+		res.Totals.TotalOps != 1500 ||
+		res.Totals.TotalOpsPerSec != 40 ||
+		res.Totals.TotalConnections != 6 ||
+		res.Totals.TotalErrors != 3 ||
+		res.Totals.TotalStorageBytes != 10240 ||
+		res.Totals.TotalItems != 57 ||
+		res.Totals.MidboxTraces != 2 ||
+		res.Totals.MidboxLogs != 2 {
+		t.Fatalf("unexpected totals: %+v", res.Totals)
+	}
+
+	// Verify JSON serialization produces expected field names
+	blob, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("json.Marshal(SelfDashboardResult): %v", err)
+	}
+	if !strings.Contains(string(blob), `"otlp_addr"`) || !strings.Contains(string(blob), `"recent_traces"`) {
+		t.Fatalf("unexpected JSON output: %s", string(blob))
 	}
 }

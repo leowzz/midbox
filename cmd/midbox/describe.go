@@ -298,6 +298,7 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 	case "otlp":
 		return []inspectActionDesc{
 			{Action: "summary", Summary: "Telemetry counts, services, and self-monitor status"},
+			{Action: "self_dashboard", Params: []string{"limit", "recent_limit", "project"}, Summary: "Aggregated MidBox self-monitoring metrics, service telemetry, traces, and logs"},
 			{Action: "traces", Params: []string{"service", "status", "q", "limit"}, Summary: "Query grouped traces"},
 			{Action: "trace", Params: []string{"trace_id"}, Summary: "Get ordered waterfall spans for a trace"},
 			{Action: "metrics", Params: []string{"name", "service", "q", "limit"}, Summary: "List metric series or query points"},

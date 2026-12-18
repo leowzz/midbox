@@ -156,6 +156,61 @@ type LogsResult struct {
 	Logs     []LogRecord `json:"logs"`
 }
 
+// SelfDashboardPoint is a compact timestamp/value sample for self-monitoring charts.
+type SelfDashboardPoint struct {
+	TimestampNs int64   `json:"timestamp_ns"`
+	Value       float64 `json:"value"`
+}
+
+// SelfDashboardSeries summarizes a single time-series with stats and chronological points.
+type SelfDashboardSeries struct {
+	Name   string               `json:"name"`
+	Unit   string               `json:"unit,omitempty"`
+	Latest float64              `json:"latest"`
+	Min    float64              `json:"min"`
+	Max    float64              `json:"max"`
+	Points []SelfDashboardPoint `json:"points"`
+}
+
+// SelfDashboardService aggregates latest values and time-series for one monitored middleware.
+type SelfDashboardService struct {
+	Service      string                          `json:"service"`
+	Project      string                          `json:"project"`
+	OpsPerSec    float64                         `json:"ops_per_sec"`
+	OpsTotal     float64                         `json:"ops_total"`
+	Connections  float64                         `json:"connections"`
+	ErrorsTotal  float64                         `json:"errors_total"`
+	StorageBytes float64                         `json:"storage_bytes"`
+	Items        float64                         `json:"items"`
+	LastSeenNs   int64                           `json:"last_seen_ns,omitempty"`
+	Series       map[string][]SelfDashboardPoint `json:"series"`
+}
+
+// SelfDashboardTotals aggregates latest self-monitoring counters across monitored services.
+type SelfDashboardTotals struct {
+	RunningServices   int     `json:"running_services"`
+	TotalOps          float64 `json:"total_ops"`
+	TotalOpsPerSec    float64 `json:"total_ops_per_sec"`
+	TotalConnections  float64 `json:"total_connections"`
+	TotalErrors       float64 `json:"total_errors"`
+	TotalStorageBytes float64 `json:"total_storage_bytes"`
+	TotalItems        float64 `json:"total_items"`
+	MidboxTraces      int     `json:"midbox_traces"`
+	MidboxLogs        int     `json:"midbox_logs"`
+}
+
+// SelfDashboardResult is returned by the `self_dashboard` inspector action.
+type SelfDashboardResult struct {
+	SelfMonitor       bool                           `json:"self_monitor"`
+	ScrapeIntervalSec int                            `json:"scrape_interval_sec"`
+	OtlpAddr          string                         `json:"otlp_addr"`
+	Process           map[string]SelfDashboardSeries `json:"process"`
+	Services          []SelfDashboardService         `json:"services"`
+	RecentTraces      []TraceSummary                 `json:"recent_traces"`
+	RecentLogs        []LogRecord                    `json:"recent_logs"`
+	Totals            SelfDashboardTotals            `json:"totals"`
+}
+
 func serviceNameFromAttrs(attrs map[string]any) string {
 	if attrs != nil {
 		if v, ok := attrs["service.name"]; ok {
