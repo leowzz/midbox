@@ -40,6 +40,7 @@ type brokerConfig struct {
 	DataDir           string
 	KeepAliveInterval time.Duration
 	TLSConfig         *tls.Config
+	Logger            *core.ServiceLogger
 }
 
 // ClientView is the JSON representation of an active NATS client for Inspector.
@@ -83,6 +84,10 @@ type RequestResult struct {
 type Broker struct {
 	cfg      brokerConfig
 	serverID string
+	logger   *core.ServiceLogger
+
+	authMu    sync.RWMutex
+	authCheck func(ConnectOpts) bool
 
 	router   *SubjectRouter
 	history  *HistoryRing
@@ -113,6 +118,7 @@ func newBroker(cfg brokerConfig) (*Broker, error) {
 	b := &Broker{
 		cfg:      cfg,
 		serverID: generateServerID(),
+		logger:   cfg.Logger,
 		router:   NewSubjectRouter(),
 		history:  NewHistoryRing(cfg.MaxMessageRing, cfg.DataDir, cfg.PersistHistory),
 		subjects: NewSubjectTracker(),
@@ -133,13 +139,49 @@ func generateServerID() string {
 	return "NMIDBOX" + strings.ToUpper(hex.EncodeToString(raw[:]))
 }
 
-func (b *Broker) authRequired() bool {
-	return false
+func (b *Broker) setAuthCheck(fn func(ConnectOpts) bool) {
+	b.authMu.Lock()
+	b.authCheck = fn
+	b.authMu.Unlock()
 }
 
-func (b *Broker) checkAuth(_ ConnectOpts) bool {
+func (b *Broker) authRequired() bool {
+	b.authMu.RLock()
+	req := b.authCheck != nil
+	b.authMu.RUnlock()
+	return req
+}
+
+func (b *Broker) checkAuth(opts ConnectOpts) bool {
 	// MidBox dev mode enforces no authentication: accept any token/user/pass/jwt/nkey.
-	return true
+	b.authMu.RLock()
+	fn := b.authCheck
+	b.authMu.RUnlock()
+	if fn == nil {
+		return true
+	}
+	return fn(opts)
+}
+
+func (b *Broker) logAuthFailed(clientName, remoteAddr string) {
+	if !b.logger.Active() {
+		return
+	}
+	b.logger.WarnLimited("auth.failed", fmt.Sprintf("NATS authentication failed for %q from %s", clientName, remoteAddr), map[string]any{
+		"client_name": clientName,
+		"remote_addr": remoteAddr,
+	})
+}
+
+func (b *Broker) logPayloadExceeded(sizeBytes int64, clientName string) {
+	if !b.logger.Active() {
+		return
+	}
+	b.logger.WarnLimited("payload.exceeded", fmt.Sprintf("NATS payload size %d exceeds max_payload %d", sizeBytes, b.cfg.MaxPayloadBytes), map[string]any{
+		"size_bytes":  sizeBytes,
+		"max_bytes":   b.cfg.MaxPayloadBytes,
+		"client_name": clientName,
+	})
 }
 
 func (b *Broker) startBackground(stopCh <-chan struct{}, wg *sync.WaitGroup) {
@@ -203,7 +245,14 @@ func (b *Broker) KickClient(clientID uint64) bool {
 	if !ok {
 		return false
 	}
+	clientName := c.displayName()
 	c.closeNow()
+	if b.logger.Active() {
+		b.logger.Warn("client.kicked", fmt.Sprintf("kicked NATS client %d (%s)", clientID, clientName), map[string]any{
+			"client_id":   clientID,
+			"client_name": clientName,
+		})
+	}
 	return true
 }
 
@@ -275,17 +324,25 @@ func (b *Broker) publish(pubClient *clientConn, clientName, subject, replyTo str
 
 	if delivered == 0 && replyTo != "" && pubClient != nil && pubClient.getHeaders() && pubClient.getNoResponders() {
 		replySubs := pubClient.matchingSubs(replyTo)
+		sentNoResp := false
 		for _, rsub := range replySubs {
 			allow, autoUnsub := rsub.TryClaimDelivery()
 			if allow {
 				if pubClient.send(FormatNoRespondersHMSG(replyTo, rsub.SID)) {
 					pubClient.outMsgs.Add(1)
 					b.outMsgs.Add(1)
+					sentNoResp = true
 				}
 			}
 			if autoUnsub {
 				b.removeSubscription(rsub)
 			}
+		}
+		if sentNoResp && b.logger.Active() {
+			b.logger.WarnLimited("no_responders", fmt.Sprintf("no responders for NATS subject %q", subject), map[string]any{
+				"subject":     subject,
+				"client_name": clientName,
+			})
 		}
 	}
 
@@ -342,6 +399,12 @@ func (b *Broker) Request(ctx context.Context, subject string, rawHeaders, payloa
 	start := time.Now()
 	_, matched := b.publish(nil, "console", subject, inbox, rawHeaders, payload)
 	if matched == 0 {
+		if b.logger.Active() {
+			b.logger.WarnLimited("no_responders", fmt.Sprintf("no responders for NATS subject %q", subject), map[string]any{
+				"subject":     subject,
+				"client_name": "console",
+			})
+		}
 		return &RequestResult{
 			Status:       "no_responders",
 			Subject:      subject,
@@ -744,6 +807,7 @@ func (c *clientConn) requireAuth() bool {
 		return true
 	}
 	c.broker.errorCount.Add(1)
+	c.broker.logAuthFailed(c.displayName(), c.remoteAddr)
 	c.sendAndClose(FormatErrLine("Authorization Violation"))
 	return false
 }
@@ -761,6 +825,11 @@ func (c *clientConn) handleConnect(rest string) bool {
 
 	if !c.broker.checkAuth(opts) {
 		c.broker.errorCount.Add(1)
+		name := opts.Name
+		if name == "" {
+			name = c.displayName()
+		}
+		c.broker.logAuthFailed(name, c.remoteAddr)
 		c.sendAndClose(FormatErrLine("Authorization Violation"))
 		return false
 	}
@@ -912,6 +981,7 @@ func (c *clientConn) handlePub(br *bufio.Reader, rest string) bool {
 	}
 	if size > c.broker.cfg.MaxPayloadBytes {
 		c.broker.errorCount.Add(1)
+		c.broker.logPayloadExceeded(size, c.displayName())
 		c.sendAndClose(FormatErrLine("Maximum Payload Violation"))
 		return false
 	}
@@ -968,6 +1038,7 @@ func (c *clientConn) handleHPub(br *bufio.Reader, rest string) bool {
 	}
 	if totalSize > c.broker.cfg.MaxPayloadBytes {
 		c.broker.errorCount.Add(1)
+		c.broker.logPayloadExceeded(totalSize, c.displayName())
 		c.sendAndClose(FormatErrLine("Maximum Payload Violation"))
 		return false
 	}

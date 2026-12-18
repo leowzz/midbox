@@ -148,6 +148,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if err != nil {
 		return fmt.Errorf("open otlp store: %w", err)
 	}
+	store.SetLogger(opts.Logger)
 
 	handler := newHTTPHandler(
 		store,
@@ -155,6 +156,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		func() { s.totalOps.Add(1) },
 		func() { s.errorCount.Add(1) },
 	)
+	handler.logger = opts.Logger
 
 	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
 	rawLn, err := net.Listen("tcp", addr)
@@ -416,6 +418,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	scrapeSec := s.scrapeIntervalSec
 	host := s.opts.Host
 	port := s.opts.Port
+	logger := s.opts.Logger
 	var listenerAddr string
 	if s.listener != nil {
 		listenerAddr = s.listener.Addr().String()
@@ -492,9 +495,17 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		return store.QueryLogs(service, severity, traceID, q, limit, sinceNs), nil
 
 	case "clear":
-		signal := optString(params, "signal", "all")
+		signal := strings.ToLower(strings.TrimSpace(optString(params, "signal", "all")))
+		if signal == "" {
+			signal = "all"
+		}
 		if err := store.Clear(signal); err != nil {
 			return nil, err
+		}
+		if signal != "all" && logger.Active() {
+			logger.Info("telemetry.cleared", fmt.Sprintf("cleared %s telemetry", signal), map[string]any{
+				"signal": signal,
+			})
 		}
 		return map[string]any{
 			"status": "cleared",

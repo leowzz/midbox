@@ -127,6 +127,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		PersistHistory:  s.persistHistory,
 		DataDir:         opts.DataDir,
 		TLSConfig:       core.ResolveServerTLSConfig(opts.TLSConfig),
+		Logger:          opts.Logger,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -381,7 +382,9 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		}
 		hdrMap := optStringMap(params, "headers")
 		rawHeaders := BuildHeaderBlock(hdrMap, "")
-		if int64(len(rawHeaders)+len(payloadBytes)) > b.cfg.MaxPayloadBytes {
+		totalSize := int64(len(rawHeaders) + len(payloadBytes))
+		if totalSize > b.cfg.MaxPayloadBytes {
+			b.logPayloadExceeded(totalSize, "console")
 			return nil, fmt.Errorf("payload exceeds max_payload (%d bytes)", b.cfg.MaxPayloadBytes)
 		}
 		seq, matched := b.Publish("console", subject, replyTo, rawHeaders, payloadBytes)
@@ -406,7 +409,9 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		}
 		hdrMap := optStringMap(params, "headers")
 		rawHeaders := BuildHeaderBlock(hdrMap, "")
-		if int64(len(rawHeaders)+len(payloadBytes)) > b.cfg.MaxPayloadBytes {
+		totalSize := int64(len(rawHeaders) + len(payloadBytes))
+		if totalSize > b.cfg.MaxPayloadBytes {
+			b.logPayloadExceeded(totalSize, "console")
 			return nil, fmt.Errorf("payload exceeds max_payload (%d bytes)", b.cfg.MaxPayloadBytes)
 		}
 		timeoutMs := optInt(params, "timeout_ms", 2000)
@@ -445,10 +450,16 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		}, nil
 
 	case "clear_history":
-		if err := b.history.Clear(); err != nil {
+		cleared, err := b.history.ClearAndCount()
+		if err != nil {
 			return nil, err
 		}
 		b.subjects.Clear()
+		if b.logger.Active() {
+			b.logger.Info("history.cleared", fmt.Sprintf("cleared %d messages from NATS history", cleared), map[string]any{
+				"cleared": cleared,
+			})
+		}
 		return map[string]any{
 			"status": "cleared",
 		}, nil

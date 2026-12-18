@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const maxOTLPBodyBytes = 32 << 20 // 32 MiB
@@ -14,6 +16,7 @@ const maxOTLPBodyBytes = 32 << 20 // 32 MiB
 type httpHandler struct {
 	store       *Store
 	selfMonitor bool
+	logger      *core.ServiceLogger
 	onOp        func()
 	onErr       func()
 }
@@ -87,7 +90,7 @@ func (h *httpHandler) handleHealth(w http.ResponseWriter) {
 func (h *httpHandler) handleTraces(w http.ResponseWriter, r *http.Request) {
 	body, isProto, err := readOTLPBody(r)
 	if err != nil {
-		h.recordErr()
+		h.recordIngestErr("traces", http.StatusBadRequest, err)
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -98,7 +101,7 @@ func (h *httpHandler) handleTraces(w http.ResponseWriter, r *http.Request) {
 		spans, err = decodeTracesJSON(body)
 	}
 	if err != nil {
-		h.recordErr()
+		h.recordIngestErr("traces", http.StatusBadRequest, err)
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -110,7 +113,7 @@ func (h *httpHandler) handleTraces(w http.ResponseWriter, r *http.Request) {
 func (h *httpHandler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	body, isProto, err := readOTLPBody(r)
 	if err != nil {
-		h.recordErr()
+		h.recordIngestErr("metrics", http.StatusBadRequest, err)
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -121,7 +124,7 @@ func (h *httpHandler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		metrics, err = decodeMetricsJSON(body)
 	}
 	if err != nil {
-		h.recordErr()
+		h.recordIngestErr("metrics", http.StatusBadRequest, err)
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -133,7 +136,7 @@ func (h *httpHandler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 func (h *httpHandler) handleLogs(w http.ResponseWriter, r *http.Request) {
 	body, isProto, err := readOTLPBody(r)
 	if err != nil {
-		h.recordErr()
+		h.recordIngestErr("logs", http.StatusBadRequest, err)
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -144,7 +147,7 @@ func (h *httpHandler) handleLogs(w http.ResponseWriter, r *http.Request) {
 		logs, err = decodeLogsJSON(body)
 	}
 	if err != nil {
-		h.recordErr()
+		h.recordIngestErr("logs", http.StatusBadRequest, err)
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -203,5 +206,20 @@ func (h *httpHandler) recordOp() {
 func (h *httpHandler) recordErr() {
 	if h.onErr != nil {
 		h.onErr()
+	}
+}
+
+func (h *httpHandler) recordIngestErr(signal string, status int, err error) {
+	h.recordErr()
+	if h.logger.Active() {
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+		}
+		h.logger.WarnLimited("ingest.error", fmt.Sprintf("OTLP %s ingest failed (status %d): %s", signal, status, errMsg), map[string]any{
+			"signal": signal,
+			"status": status,
+			"err":    errMsg,
+		})
 	}
 }

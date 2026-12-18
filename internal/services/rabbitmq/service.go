@@ -114,6 +114,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		MaxQueueMessages: s.maxQueueMessages,
 		DataDir:          opts.DataDir,
 		Fsync:            s.fsync,
+		Logger:           opts.Logger,
 	})
 	if err != nil {
 		return fmt.Errorf("open rabbitmq broker: %w", err)
