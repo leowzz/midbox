@@ -4,7 +4,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-const apiTarget = process.env.MIDBOX_API_URL || "http://127.0.0.1:28080";
+const apiTarget = process.env.MIDBOX_API_URL || "http://127.0.0.1:20480";
 const outDir = path.resolve(__dirname, "../internal/console/dist");
 
 export default defineConfig({

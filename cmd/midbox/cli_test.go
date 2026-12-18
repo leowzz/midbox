@@ -76,7 +76,7 @@ func TestResolveConsoleAddrAndNS(t *testing.T) {
 
 	// 4. Default when config missing.
 	base, disp = resolveConsoleAddr("", filepath.Join(tmp, "missing.json"))
-	if base != "http://127.0.0.1:28080" || disp != "127.0.0.1:28080" {
+	if base != "http://127.0.0.1:20480" || disp != "127.0.0.1:20480" {
 		t.Fatalf("default mismatch: base=%q disp=%q", base, disp)
 	}
 

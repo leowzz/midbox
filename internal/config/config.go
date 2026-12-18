@@ -59,8 +59,8 @@ type Manager struct {
 }
 
 // DefaultConsoleAddr is MidBox's dedicated default control plane and web console address.
-// Uses port 28080 instead of 8080 to avoid colliding with common local app servers.
-const DefaultConsoleAddr = "127.0.0.1:28080"
+// Uses port 20480 instead of 8080 to avoid colliding with common local app servers.
+const DefaultConsoleAddr = "127.0.0.1:20480"
 
 // DefaultConfig creates a sensible baseline configuration.
 func DefaultConfig(baseDir string) Config {

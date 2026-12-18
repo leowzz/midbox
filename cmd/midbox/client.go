@@ -291,7 +291,7 @@ func (c *commonClientFlags) visitedTargetFlags() (addrSet, instanceSet, pidSet b
 }
 
 // resolveAddr resolves address with priority:
-// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / ./midbox.json > 127.0.0.1:28080.
+// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / ./midbox.json > 127.0.0.1:20480.
 func resolveConsoleAddr(addrFlag, configFlag string) (baseURL string, displayAddr string) {
 	raw := strings.TrimSpace(addrFlag)
 	if raw == "" {
