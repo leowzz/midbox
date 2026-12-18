@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -262,5 +263,46 @@ func TestCreateProjectAvoidsImplicitDefaultPortsAndRecordsCollisionError(t *test
 	stagSvcs, _ = sup.ListServices("stag")
 	if stagSvcs[0].State != core.StateError || stagSvcs[0].LastError == "" {
 		t.Fatalf("expected StateError with LastError on collision, got state=%s err=%q", stagSvcs[0].State, stagSvcs[0].LastError)
+	}
+}
+
+func TestProjectTLSNameAndCaseInsensitiveCollision(t *testing.T) {
+	tmp := t.TempDir()
+	cfgMgr, err := config.Load(filepath.Join(tmp, "midbox.json"))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(redis.New)
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	caPath := sup.TLSCACertPath()
+	if caPath == "" {
+		t.Fatalf("expected Dev CA path to be initialized")
+	}
+
+	// Internal prefix "_tls" must be rejected as a namespace name.
+	if err := sup.CreateProject("_tls", ""); err == nil {
+		t.Fatalf("expected _tls namespace to be rejected")
+	}
+	// Case-insensitive collision against existing "default" must be rejected.
+	if err := sup.CreateProject("Default", ""); err == nil {
+		t.Fatalf("expected case-insensitive collision with default to be rejected")
+	}
+
+	// Creating and purging a namespace named "tls" must not affect the internal _tls CA directory.
+	if err := sup.CreateProject("tls", "tls testing"); err != nil {
+		t.Fatalf("expected tls namespace to be allowed: %v", err)
+	}
+	if err := sup.CreateProject("TLS", "dup"); err == nil {
+		t.Fatalf("expected case-insensitive collision with tls to be rejected")
+	}
+	if err := sup.DeleteProject(context.Background(), "tls", true); err != nil {
+		t.Fatalf("delete tls namespace: %v", err)
+	}
+	if _, err := os.Stat(caPath); err != nil {
+		t.Fatalf("expected Dev CA at %q to remain intact after purging tls namespace: %v", caPath, err)
 	}
 }

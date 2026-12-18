@@ -29,6 +29,10 @@ func TestTLSManagerPersistenceAndDynamicSNI(t *testing.T) {
 	if mgr1.CACertPath() == "" || len(mgr1.CACertPEM()) == 0 {
 		t.Fatalf("expected persisted Dev CA cert")
 	}
+	wantCAPath := filepath.Join(dir, "_tls", "ca.crt")
+	if mgr1.CACertPath() != wantCAPath {
+		t.Fatalf("expected Dev CA path %q, got %q", wantCAPath, mgr1.CACertPath())
+	}
 	caPEM1 := string(mgr1.CACertPEM())
 
 	// Reloading from the same DataDir reuses the exact same Root CA.
@@ -80,6 +84,42 @@ func TestTLSManagerPersistenceAndDynamicSNI(t *testing.T) {
 	}
 	if staticMgr.CACertPath() != staticCertPath {
 		t.Fatalf("unexpected static cert path: %q", staticMgr.CACertPath())
+	}
+}
+
+func TestTLSManagerMigratesLegacyTLSDir(t *testing.T) {
+	dir := t.TempDir()
+	_, _, certPEM, keyPEM, err := generateDevCA()
+	if err != nil {
+		t.Fatalf("generateDevCA: %v", err)
+	}
+	legacyDir := filepath.Join(dir, "tls")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "ca.crt"), certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "ca.key"), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr, err := NewTLSManager(dir, "", "")
+	if err != nil {
+		t.Fatalf("NewTLSManager migration: %v", err)
+	}
+	wantPath := filepath.Join(dir, "_tls", "ca.crt")
+	if mgr.CACertPath() != wantPath {
+		t.Fatalf("expected migrated CA path %q, got %q", wantPath, mgr.CACertPath())
+	}
+	if string(mgr.CACertPEM()) != string(certPEM) {
+		t.Fatalf("expected migrated CA PEM to match legacy CA")
+	}
+	if _, err := os.Stat(wantPath); err != nil {
+		t.Fatalf("expected migrated ca.crt on disk: %v", err)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("expected empty legacy tls dir to be removed, stat err=%v", err)
 	}
 }
 

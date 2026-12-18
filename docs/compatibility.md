@@ -35,7 +35,7 @@
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | 分布式集群 / 主从复制 / HA | 支持分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
-| TLS / SSL 传输 | 原生支持 TLS 端口与双向证书 | **✅ 同端口自动识别** | **明文 + SSL/TLS 同端口共存**：8 款客户端先发包协议（Redis/S3/ES/OTLP/Kafka/MongoDB/MQTT 含 WS/RabbitMQ）与 Console 均自动识别 TLS ClientHello；PostgreSQL 通过 PG Wire `SSLRequest` 同端口支持明文与 TLS；NATS 宣告 `tls_available: true` 原地升级；SMTP 同端口自动识别隐式 SMTPS 并支持 `STARTTLS`（可选 `--set starttls=true` 在 `EHLO` 宣告）。默认在 `<data_dir>/tls/ca.crt` 持久化本地 Dev Root CA（也可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书；允许自带 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行不校验 |
+| TLS / SSL 传输 | 原生支持 TLS 端口与双向证书 | **✅ 同端口自动识别** | **明文 + SSL/TLS 同端口共存**：8 款客户端先发包协议（Redis/S3/ES/OTLP/Kafka/MongoDB/MQTT 含 WS/RabbitMQ）与 Console 均自动识别 TLS ClientHello；PostgreSQL 通过 PG Wire `SSLRequest` 同端口支持明文与 TLS；NATS 宣告 `tls_available: true` 原地升级；SMTP 同端口自动识别隐式 SMTPS 并支持 `STARTTLS`（可选 `--set starttls=true` 在 `EHLO` 宣告）。默认在 `<data_dir>/_tls/ca.crt` 持久化本地 Dev Root CA（兼容自动迁移旧 `<data_dir>/tls/`，也可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书；允许自带 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行不校验 |
 | 鉴权 / 认证 / ACL | 密码、Token、SigV4、SASL、RBAC/ACL | **❌ 刻意不做（宽松直通）** | **仅面向本机与内网 dev/测试环境**：全部 11 款中间件与 Console 控制面均不做任何鉴权校验；客户端传入任意认证握手与凭据直接忽略并放行（仅需替换 IP/端口即可接管开发依赖）。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
 | 数据目录隔离与备份 | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷走目录即可完整备份 |
 

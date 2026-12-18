@@ -493,6 +493,7 @@ export function App() {
   );
 
   const availableMetas = useMemo(() => services.map((s) => s.meta), [services]);
+  const existingProjectNames = useMemo(() => projects.map((p) => p.name), [projects]);
   const runningServiceCount = useMemo(
     () => services.filter((s) => s.state === "running").length,
     [services],
@@ -651,6 +652,7 @@ export function App() {
       <NewWorkspaceModal
         open={newProjOpen}
         availableServices={availableMetas}
+        existingNames={existingProjectNames}
         onClose={() => setNewProjOpen(false)}
         onCreate={handleCreateProject}
       />

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/leo/midbox/internal/config"
@@ -92,8 +93,13 @@ func (s *Supervisor) CreateProjectWithServices(name, description string, enabled
 	}
 
 	return s.cfgMgr.Update(func(c *config.Config) error {
-		if _, exists := c.Projects[name]; exists {
-			return fmt.Errorf("project %q already exists", name)
+		for existing := range c.Projects {
+			if strings.EqualFold(existing, name) {
+				if existing == name {
+					return fmt.Errorf("project %q already exists", name)
+				}
+				return fmt.Errorf("project %q conflicts with existing project %q", name, existing)
+			}
 		}
 		usedPorts := make(map[int]bool)
 		for _, p := range c.Projects {

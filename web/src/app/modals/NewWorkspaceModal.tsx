@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check } from "lucide-react";
 import type { ServiceMeta } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { Button, Modal } from "@/components/ui";
@@ -10,11 +10,13 @@ const VALID_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 export function NewWorkspaceModal({
   open,
   availableServices,
+  existingNames,
   onClose,
   onCreate,
 }: {
   open: boolean;
   availableServices: ServiceMeta[];
+  existingNames: string[];
   onClose: () => void;
   onCreate: (name: string, description: string, enabledServices: string[]) => Promise<void>;
 }) {
@@ -24,9 +26,11 @@ export function NewWorkspaceModal({
   const [enabledServices, setEnabledServices] = useState<string[]>(["redis"]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const wasOpenRef = useRef(false);
 
+  // Only reset form fields on the closed -> open transition so background polling never clears input.
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setName("");
       setDescription("");
       setError(null);
@@ -34,10 +38,29 @@ export function NewWorkspaceModal({
         availableServices.some((s) => s.type === "redis") ? ["redis"] : [],
       );
     }
+    wasOpenRef.current = open;
   }, [open, availableServices]);
 
   const trimmedName = name.trim();
-  const isNameInvalid = trimmedName.length > 0 && !VALID_NAMESPACE_RE.test(trimmedName);
+  const nameWarning = useMemo(() => {
+    if (!trimmedName) return null;
+    if (trimmedName.startsWith("_") || trimmedName.startsWith(".")) {
+      return t("modal.nsNameReservedPrefix");
+    }
+    if (!VALID_NAMESPACE_RE.test(trimmedName)) {
+      return t("modal.nsNameInvalid");
+    }
+    const existing = existingNames.find(
+      (item) => item.toLowerCase() === trimmedName.toLowerCase(),
+    );
+    if (existing) {
+      return existing === trimmedName
+        ? t("modal.nsNameExists", { name: trimmedName })
+        : t("modal.nsNameConflictCase", { existing });
+    }
+    return null;
+  }, [trimmedName, existingNames, t]);
+  const canSubmit = trimmedName.length > 0 && !nameWarning;
 
   const toggleSvc = (type: string) => {
     setEnabledServices((prev) =>
@@ -51,8 +74,7 @@ export function NewWorkspaceModal({
       setError(t("modal.nsNameRequired"));
       return;
     }
-    if (!VALID_NAMESPACE_RE.test(trimmedName)) {
-      setError(t("modal.nsNameInvalid"));
+    if (nameWarning) {
       return;
     }
     setError(null);
@@ -84,16 +106,23 @@ export function NewWorkspaceModal({
             autoFocus
             type="text"
             required
+            aria-invalid={Boolean(nameWarning)}
             placeholder={t("modal.nsNamePlaceholder")}
             value={name}
             onChange={(e) => {
               setName(e.target.value);
               setError(null);
             }}
-            className={`field-input font-mono ${isNameInvalid ? "!border-err" : ""}`}
+            className={`field-input font-mono ${nameWarning ? "!border-warn" : ""}`}
           />
-          {isNameInvalid ? (
-            <span className="text-[11px] text-err">{t("modal.nsNameHintError")}</span>
+          {nameWarning ? (
+            <div
+              role="alert"
+              className="flex items-start gap-1.5 text-[11.5px] text-warn bg-warn-soft border border-warn/25 px-2.5 py-1.5 rounded-[7px]"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-[1px]" />
+              <span>{nameWarning}</span>
+            </div>
           ) : (
             <span className="text-[11px] text-faint">
               {t("modal.nsNameHintPrefix")}
@@ -143,7 +172,7 @@ export function NewWorkspaceModal({
         )}
         <div className="flex justify-end gap-2 mt-1">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button type="submit" variant="primary" disabled={saving}>
+          <Button type="submit" variant="primary" disabled={saving || !canSubmit}>
             {saving ? t("modal.creating") : t("modal.createAndActivate")}
           </Button>
         </div>

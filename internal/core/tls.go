@@ -25,6 +25,8 @@ import (
 const (
 	tlsClientHelloHeaderLen = 6
 	maxLeafCertCacheEntries = 512
+	tlsInternalDirName      = "_tls"
+	legacyTLSDirName        = "tls"
 )
 
 // TLSManager manages a persistent local Dev Root CA (or optional static cert/key pair)
@@ -44,8 +46,9 @@ type TLSManager struct {
 
 // NewTLSManager initializes a TLSManager.
 // If certFile and keyFile are both non-empty, that static certificate pair is loaded.
-// Otherwise, a persistent ECDSA Dev Root CA is loaded from (or created under) <dataDir>/tls/
-// when dataDir is non-empty, or generated purely in memory when dataDir is empty.
+// Otherwise, a persistent ECDSA Dev Root CA is loaded from (or created under) <dataDir>/_tls/
+// (automatically migrating legacy <dataDir>/tls/ when present) when dataDir is non-empty,
+// or generated purely in memory when dataDir is empty.
 func NewTLSManager(dataDir, certFile, keyFile string) (*TLSManager, error) {
 	certFile = strings.TrimSpace(certFile)
 	keyFile = strings.TrimSpace(keyFile)
@@ -70,14 +73,33 @@ func NewTLSManager(dataDir, certFile, keyFile string) (*TLSManager, error) {
 	}
 
 	if strings.TrimSpace(dataDir) != "" {
-		tlsDir := filepath.Join(dataDir, "tls")
+		tlsDir := filepath.Join(dataDir, tlsInternalDirName)
 		caCertPath := filepath.Join(tlsDir, "ca.crt")
 		caKeyPath := filepath.Join(tlsDir, "ca.key")
-		if cert, key, certPEM, err := loadCAFromDisk(caCertPath, caKeyPath); err == nil {
+		if cert, key, certPEM, _, err := loadCAFromDisk(caCertPath, caKeyPath); err == nil {
 			m.caCert = cert
 			m.caKey = key
 			m.caCertPEM = certPEM
 			m.caCertPath = caCertPath
+			return m, nil
+		}
+		// Migrate legacy <dataDir>/tls/ CA so namespaces can safely use "tls" without collisions.
+		legacyDir := filepath.Join(dataDir, legacyTLSDirName)
+		legacyCertPath := filepath.Join(legacyDir, "ca.crt")
+		legacyKeyPath := filepath.Join(legacyDir, "ca.key")
+		if cert, key, certPEM, keyPEM, err := loadCAFromDisk(legacyCertPath, legacyKeyPath); err == nil {
+			m.caCert = cert
+			m.caKey = key
+			m.caCertPEM = certPEM
+			m.caCertPath = legacyCertPath
+			if err := os.MkdirAll(tlsDir, 0o755); err == nil {
+				if writeFileAtomic(caCertPath, certPEM, 0o644) == nil && writeFileAtomic(caKeyPath, keyPEM, 0o600) == nil {
+					_ = os.Remove(legacyCertPath)
+					_ = os.Remove(legacyKeyPath)
+					_ = os.Remove(legacyDir) // only removes if empty
+					m.caCertPath = caCertPath
+				}
+			}
 			return m, nil
 		}
 		cert, key, certPEM, keyPEM, err := generateDevCA()
@@ -316,35 +338,35 @@ func generateDevCA() (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte, erro
 	return cert, key, certPEM, keyPEM, nil
 }
 
-func loadCAFromDisk(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, []byte, error) {
+func loadCAFromDisk(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	cBlock, _ := pem.Decode(certPEM)
 	if cBlock == nil {
-		return nil, nil, nil, errors.New("invalid CA cert pem")
+		return nil, nil, nil, nil, errors.New("invalid CA cert pem")
 	}
 	cert, err := x509.ParseCertificate(cBlock.Bytes)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if !cert.IsCA || time.Now().Add(30*24*time.Hour).After(cert.NotAfter) {
-		return nil, nil, nil, errors.New("CA cert expired or invalid")
+		return nil, nil, nil, nil, errors.New("CA cert expired or invalid")
 	}
 	kBlock, _ := pem.Decode(keyPEM)
 	if kBlock == nil {
-		return nil, nil, nil, errors.New("invalid CA key pem")
+		return nil, nil, nil, nil, errors.New("invalid CA key pem")
 	}
 	key, err := x509.ParseECPrivateKey(kBlock.Bytes)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return cert, key, certPEM, nil
+	return cert, key, certPEM, keyPEM, nil
 }
 
 func randomSerial() (*big.Int, error) {

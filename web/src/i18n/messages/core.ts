@@ -200,6 +200,9 @@ const zh = {
   "modal.nsNameLabel": "命名空间名称",
   "modal.nsNamePlaceholder": "例如 staging、demo-ai",
   "modal.nsNameHintError": "仅允许字母、数字、短横线 (-) 与下划线 (_)，最长 32 字符。",
+  "modal.nsNameReservedPrefix": "不能以 “_” 或 “.” 开头（为内置目录保留前缀）。",
+  "modal.nsNameExists": "命名空间 “{name}” 已存在，无法重复创建。",
+  "modal.nsNameConflictCase": "与已有命名空间 “{existing}” 重名（不区分大小写），请换一个名称。",
   "modal.nsNameHintPrefix": "将保存为独立配置文件 ",
   "modal.descriptionLabel": "描述",
   "modal.nsDescPlaceholder": "独立端口、配置文件与数据目录",
@@ -540,6 +543,11 @@ const en: Record<CoreMessageKey, string> = {
   "modal.nsNamePlaceholder": "e.g. staging, demo-ai",
   "modal.nsNameHintError":
     "Only letters, digits, hyphens (-), and underscores (_) are allowed (max 32 chars).",
+  "modal.nsNameReservedPrefix":
+    'Cannot start with "_" or "." (reserved prefix for internal directories).',
+  "modal.nsNameExists": 'Namespace "{name}" already exists.',
+  "modal.nsNameConflictCase":
+    'Conflicts with existing namespace "{existing}" (case-insensitive).',
   "modal.nsNameHintPrefix": "Saved as standalone config file ",
   "modal.descriptionLabel": "Description",
   "modal.nsDescPlaceholder": "Isolated ports, config file & data directory",
