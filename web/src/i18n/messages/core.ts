@@ -89,6 +89,7 @@ const zh = {
   "app.bulkStopped": "已停止 {count} 个服务",
   "app.bulkNoneRunning": "当前没有正在运行的服务",
   "app.configSaved": "配置已保存",
+  "app.configSavedRestarted": "配置已保存并已重启服务",
   "app.loadingWorkbench": "正在加载 {name} 工作台...",
 
   // Sidebar & navigation
@@ -178,6 +179,10 @@ const zh = {
   // Modals & Drawers
   "modal.configureService": "配置 {name}",
   "modal.saveAndApply": "保存并应用",
+  "modal.saveAndRestart": "保存并重启",
+  "modal.restartingAndApplying": "重启应用中...",
+  "modal.restartingNotice": "正在重启 {name} 以立即应用新配置，请稍候...",
+  "modal.pgVersionSwitchNotice": "正在切换至 PostgreSQL {version} 并立即重启服务（首次切换版本会自动下载并初始化运行时）...",
   "modal.networkEndpoint": "网络端点",
   "modal.bindHost": "监听地址",
   "modal.port": "端口",
@@ -439,6 +444,7 @@ const en: Record<CoreMessageKey, string> = {
   "app.bulkStopped": "Stopped {count} services",
   "app.bulkNoneRunning": "No running services",
   "app.configSaved": "Configuration saved",
+  "app.configSavedRestarted": "Configuration saved and service restarted",
   "app.loadingWorkbench": "Loading {name} workbench...",
 
   // Sidebar & navigation
@@ -528,6 +534,10 @@ const en: Record<CoreMessageKey, string> = {
   // Modals & Drawers
   "modal.configureService": "Configure {name}",
   "modal.saveAndApply": "Save & Apply",
+  "modal.saveAndRestart": "Save & Restart",
+  "modal.restartingAndApplying": "Restarting...",
+  "modal.restartingNotice": "Restarting {name} to apply the updated configuration...",
+  "modal.pgVersionSwitchNotice": "Switching to PostgreSQL {version} and restarting now (first switch may download and initialize the runtime)...",
   "modal.networkEndpoint": "Network Endpoint",
   "modal.bindHost": "Bind Host",
   "modal.port": "Port",

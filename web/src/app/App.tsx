@@ -333,16 +333,29 @@ export function App() {
       type: string,
       payload: { host: string; port: number; options: Record<string, unknown> },
     ) => {
+      const current = services.find((s) => s.meta.type === type);
+      const wasRunning = current?.state === "running";
+      const pgVersionChanged =
+        type === "postgres" &&
+        String(payload.options?.version ?? "") !== String(current?.options?.version ?? "");
       try {
         await api.updateServiceConfig(activeProject, type, payload);
-        showToast(t("app.configSaved"));
+        if (!wasRunning && pgVersionChanged) {
+          await api.serviceAction(activeProject, type, "start");
+        }
+        showToast(
+          wasRunning || pgVersionChanged
+            ? t("app.configSavedRestarted")
+            : t("app.configSaved"),
+        );
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
+        await refreshAll();
         throw err;
       }
     },
-    [activeProject, refreshAll, showToast, t],
+    [activeProject, refreshAll, services, showToast, t],
   );
 
   const paletteItems = useMemo<PaletteItem[]>(() => {

@@ -149,12 +149,15 @@ export default function SqlWorkbench({
     await onRefresh();
   }, [loadDatabases, loadOverview, loadSnapshots, onRefresh, running]);
 
+  const serviceVersionOpt = String(service.options?.version ?? "");
+
   useEffect(() => {
     if (running) {
       void loadOverview();
       void loadDatabases();
       void loadSnapshots();
       void loadRuntimeStatus();
+      setRefreshSeq((n) => n + 1);
     } else {
       setOverview(null);
       setDatabases([]);
@@ -163,7 +166,7 @@ export default function SqlWorkbench({
       setActiveSnapshot("");
       setRuntimeStatus(null);
     }
-  }, [project, running]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project, running, service.started_at, serviceVersionOpt, service.host, service.port]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSeed = async () => {
     if (!running || seeding) return;

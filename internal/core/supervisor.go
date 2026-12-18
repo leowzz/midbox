@@ -553,7 +553,10 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	}
 
 	if wasRunning {
-		if err := s.RestartService(ctx, project, serviceType); err != nil {
+		restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		err := s.RestartService(restartCtx, project, serviceType)
+		cancel()
+		if err != nil {
 			// Roll back config and restore the previously running service on restart failure.
 			_ = s.cfgMgr.Update(func(c *config.Config) error {
 				p, ok := c.Projects[project]
@@ -568,7 +571,9 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 				c.Projects[project] = p
 				return nil
 			})
-			_ = s.StartService(ctx, project, serviceType)
+			restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), 1*time.Minute)
+			_ = s.StartService(restoreCtx, project, serviceType)
+			restoreCancel()
 			return err
 		}
 	} else {

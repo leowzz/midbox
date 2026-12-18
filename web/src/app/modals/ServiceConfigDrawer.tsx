@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
 import type { ServiceSnapshot } from "@/api/types";
 import { Button, SlideDrawer, StatusPill } from "@/components/ui";
 import { useI18n } from "@/i18n";
@@ -32,6 +32,8 @@ export function ServiceConfigDrawer({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const serviceKey = service ? `${service.project}:${service.meta.type}` : "";
+
   useEffect(() => {
     if (!service) return;
     setHost(service.host);
@@ -43,14 +45,22 @@ export function ServiceConfigDrawer({
       next[opt.key] = service.options?.[opt.key] ?? opt.default ?? "";
     }
     setOptions(next);
-  }, [service]);
+    // Re-initialize only when opening a different service so background polls never wipe edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serviceKey]);
 
   if (!service) return null;
 
   const formId = `svc-config-form-${service.meta.type}`;
+  const isRunning = service.state === "running";
+  const isPgVersionChanged =
+    service.meta.type === "postgres" &&
+    String(options.version ?? "") !== String(service.options?.version ?? "");
+  const willRestart = isRunning || isPgVersionChanged;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setError(null);
     setSaving(true);
     try {
@@ -68,18 +78,41 @@ export function ServiceConfigDrawer({
       open={Boolean(service)}
       title={t("modal.configureService", { name: service.meta.display_name })}
       subtitle={`${service.meta.protocol} · ${service.meta.engine}`}
-      headerActions={<StatusPill state={service.state} />}
-      onClose={onClose}
+      headerActions={<StatusPill state={saving && willRestart ? "starting" : service.state} />}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
       footer={
         <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={saving} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
           <Button type="submit" form={formId} variant="primary" disabled={saving}>
-            {saving ? t("common.saving") : t("modal.saveAndApply")}
+            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>
+              {saving
+                ? willRestart
+                  ? t("modal.restartingAndApplying")
+                  : t("common.saving")
+                : willRestart
+                  ? t("modal.saveAndRestart")
+                  : t("modal.saveAndApply")}
+            </span>
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4">
+        {saving && willRestart && (
+          <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-[8px] bg-warn-soft/70 border border-line text-[12px] text-ink">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-warn shrink-0 mt-0.5" />
+            <span>
+              {isPgVersionChanged
+                ? t("modal.pgVersionSwitchNotice", { version: String(options.version ?? "") })
+                : t("modal.restartingNotice", { name: service.meta.display_name })}
+            </span>
+          </div>
+        )}
         {error && (
           <div
             role="alert"
