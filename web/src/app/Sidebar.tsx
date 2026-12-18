@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Box,
   Check,
+  ChevronDown,
+  ChevronRight,
   FolderCog,
   LayoutGrid,
   Moon,
@@ -17,6 +19,20 @@ import { EngineLogo } from "@/components/EngineLogo";
 import { IconButton, StatusDot } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
+import { groupSidebarServices, type ServiceGroupId } from "./serviceGroups";
+
+const COLLAPSED_GROUPS_KEY = "midbox.sidebar.collapsedGroups";
+
+function readCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_GROUPS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
 
 interface SidebarProps {
   version: string;
@@ -59,12 +75,26 @@ export function Sidebar({
 }: SidebarProps) {
   const { locale, t, statusLabel } = useI18n();
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
   const wsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const serviceGroups = useMemo(() => groupSidebarServices(services), [services]);
   const otlpSvc = services.find((s) => s.meta.type === "otlp");
   const selfMonitorLive =
     otlpSvc?.state === "running" &&
     otlpSvc.options?.self_monitor !== false &&
     otlpSvc.metrics?.extra?.self_monitor !== false;
+
+  const toggleGroup = (id: ServiceGroupId) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!wsPopoverOpen) return;
@@ -214,30 +244,37 @@ export function Sidebar({
             />
           </button>
 
-          {services.map((s) => {
-            const active = activeView === s.meta.type;
-            const liveDot =
-              s.state === "running"
-                ? "bg-ok-dot"
-                : s.state === "error"
-                  ? "bg-err"
-                  : "bg-line-strong";
-            return (
-              <button
-                key={s.meta.type}
-                type="button"
-                onClick={() => onSelectView(s.meta.type)}
-                title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
-                aria-label={s.meta.display_name}
-                className={railBtnCls(active)}
-              >
-                <EngineLogo type={s.meta.type} size={18} />
-                <span
-                  className={`absolute right-1 bottom-1 w-1.5 h-1.5 rounded-full ${liveDot}`}
-                />
-              </button>
-            );
-          })}
+          {serviceGroups.map((group, groupIdx) => (
+            <div
+              key={group.id}
+              className={`flex flex-col items-center gap-1.5 ${groupIdx > 0 ? "pt-1.5" : ""}`}
+            >
+              {group.services.map((s) => {
+                const active = activeView === s.meta.type;
+                const liveDot =
+                  s.state === "running"
+                    ? "bg-ok-dot"
+                    : s.state === "error"
+                      ? "bg-err"
+                      : "bg-line-strong";
+                return (
+                  <button
+                    key={s.meta.type}
+                    type="button"
+                    onClick={() => onSelectView(s.meta.type)}
+                    title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
+                    aria-label={s.meta.display_name}
+                    className={railBtnCls(active)}
+                  >
+                    <EngineLogo type={s.meta.type} size={18} />
+                    <span
+                      className={`absolute right-1 bottom-1 w-1.5 h-1.5 rounded-full ${liveDot}`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ))}
 
           <div className="w-6 h-px bg-line my-0.5" />
 
@@ -372,32 +409,63 @@ export function Sidebar({
           {selfMonitorLive && <StatusDot state="running" />}
         </button>
 
-        <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
-          {t("nav.services")}
-        </div>
-        <div className="flex flex-col gap-0.5">
-          {services.map((s) => {
-            const label = getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name;
-            return (
+        {serviceGroups.map((group) => {
+          const isCollapsed = !!collapsedGroups[group.id];
+          const hasActive = group.services.some((s) => s.meta.type === activeView);
+          return (
+            <div key={group.id} className="pt-2.5">
               <button
-                key={s.meta.type}
                 type="button"
-                onClick={() => onSelectView(s.meta.type)}
-                title={`${s.meta.display_name} (:${s.port})`}
-                className={navBtnCls(activeView === s.meta.type)}
+                onClick={() => toggleGroup(group.id)}
+                aria-expanded={!isCollapsed}
+                className="flex items-center justify-between gap-1.5 w-full px-2 py-1 rounded-[5px] bg-transparent border-0 cursor-pointer text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint hover:text-muted transition-colors"
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <EngineLogo type={s.meta.type} size={15} />
-                  <span className="truncate">{label}</span>
+                <span className="inline-flex items-center gap-1 min-w-0">
+                  {isCollapsed ? (
+                    <ChevronRight className="w-3 h-3 shrink-0 opacity-75" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
+                  )}
+                  <span className="truncate">{t(group.labelKey)}</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 shrink-0">
-                  <span className="text-[11px] text-faint font-mono tnum">:{s.port}</span>
-                  <StatusDot state={s.state} />
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] tnum shrink-0">
+                  {isCollapsed && hasActive && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-accent" />
+                  )}
+                  <span className={group.runningCount > 0 ? "text-muted" : "text-faint"}>
+                    {group.runningCount}/{group.services.length}
+                  </span>
                 </span>
               </button>
-            );
-          })}
-        </div>
+
+              {!isCollapsed && (
+                <div className="flex flex-col gap-0.5 mt-0.5">
+                  {group.services.map((s) => {
+                    const label = getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name;
+                    return (
+                      <button
+                        key={s.meta.type}
+                        type="button"
+                        onClick={() => onSelectView(s.meta.type)}
+                        title={`${s.meta.display_name} (:${s.port})`}
+                        className={navBtnCls(activeView === s.meta.type)}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <EngineLogo type={s.meta.type} size={15} />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] text-faint font-mono tnum">:{s.port}</span>
+                          <StatusDot state={s.state} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
 
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
           {t("nav.platform")}
@@ -529,6 +597,10 @@ export function MobileNav({
   onSelectView: (view: string) => void;
 }) {
   const { t } = useI18n();
+  const orderedServices = useMemo(
+    () => groupSidebarServices(services).flatMap((g) => g.services),
+    [services],
+  );
   const otlpSvc = services.find((s) => s.meta.type === "otlp");
   const selfMonitorLive =
     otlpSvc?.state === "running" &&
@@ -560,7 +632,7 @@ export function MobileNav({
         {selfMonitorLive && <StatusDot state="running" />}
         <span>{t("nav.dashboard")}</span>
       </button>
-      {services.map((s) => (
+      {orderedServices.map((s) => (
         <button
           key={s.meta.type}
           type="button"
