@@ -189,7 +189,7 @@ func TestSmokeNATS(t *testing.T) {
 	t.Run("protocol/info_connect_auth", func(t *testing.T) {
 		cAny := dialNATS(t, addr)
 		defer cAny.close()
-		if cAny.info["server_name"] != "midbox-nats" || cAny.info["headers"] != true || cAny.info["auth_required"] != false {
+		if cAny.info["server_name"] != "midbox-nats" || cAny.info["headers"] != true || cAny.info["jetstream"] != true || cAny.info["auth_required"] != false {
 			t.Fatalf("unexpected INFO payload: %+v", cAny.info)
 		}
 		// Arbitrary auth_token / user / pass are accepted and ignored in dev mode.
@@ -441,6 +441,113 @@ func TestSmokeNATS(t *testing.T) {
 		first := list[0].(map[string]any)
 		if first["subject"] != "persist.survive.test" || first["payload"] != `{"restart":"ok"}` {
 			t.Fatalf("persisted message content mismatch: %+v", first)
+		}
+	})
+
+	t.Run("jetstream/streams_consumers_kv_persistence", func(t *testing.T) {
+		js := dialNATS(t, addr)
+		defer js.close()
+		js.connect(map[string]any{"verbose": false, "headers": true, "no_responders": true, "echo": false, "name": "smoke-js"})
+		js.send("SUB _INBOX.js.* 1\r\n")
+		js.ping()
+
+		reqSeq := 0
+		jsReq := func(subject, rawHdr, body string) natsWireMsg {
+			t.Helper()
+			reqSeq++
+			inbox := fmt.Sprintf("_INBOX.js.%d", reqSeq)
+			if rawHdr != "" {
+				js.send(fmt.Sprintf("HPUB %s %s %d %d\r\n%s%s\r\n", subject, inbox, len(rawHdr), len(rawHdr)+len(body), rawHdr, body))
+			} else {
+				js.send(fmt.Sprintf("PUB %s %s %d\r\n%s\r\n", subject, inbox, len(body), body))
+			}
+			return js.readMsg(3 * time.Second)
+		}
+
+		// 1. $JS.API.INFO
+		infoMsg := jsReq("$JS.API.INFO", "", "")
+		var acct map[string]any
+		if err := json.Unmarshal([]byte(infoMsg.payload), &acct); err != nil || acct["error"] != nil {
+			t.Fatalf("$JS.API.INFO failed: %q %v", infoMsg.payload, err)
+		}
+
+		// 2. Create stream + durable pull consumer + publish + dedup + fetch + ack
+		createStream := `{"name":"SMOKE_ORDERS","subjects":["smoke.ord.>"],"storage":"file","allow_direct":true,"allow_rollup_hdrs":true}`
+		sResp := jsReq("$JS.API.STREAM.CREATE.SMOKE_ORDERS", "", createStream)
+		if !strings.Contains(sResp.payload, `"did_create":true`) {
+			t.Fatalf("stream create unexpected: %s", sResp.payload)
+		}
+
+		ack1 := jsReq("smoke.ord.1", "NATS/1.0\r\nNats-Msg-Id: smk-1\r\n\r\n", `{"id":1}`)
+		if !strings.Contains(ack1.payload, `"seq":1`) {
+			t.Fatalf("pub ack1 unexpected: %s", ack1.payload)
+		}
+		ackDup := jsReq("smoke.ord.1", "NATS/1.0\r\nNats-Msg-Id: smk-1\r\n\r\n", `{"id":1}`)
+		if !strings.Contains(ackDup.payload, `"duplicate":true`) {
+			t.Fatalf("expected duplicate ack, got %s", ackDup.payload)
+		}
+		ack2 := jsReq("smoke.ord.2", "", `{"id":2}`)
+		if !strings.Contains(ack2.payload, `"seq":2`) {
+			t.Fatalf("pub ack2 unexpected: %s", ack2.payload)
+		}
+
+		cCreate := `{"stream_name":"SMOKE_ORDERS","config":{"durable_name":"D1","ack_policy":"explicit"}}`
+		cResp := jsReq("$JS.API.CONSUMER.DURABLE.CREATE.SMOKE_ORDERS.D1", "", cCreate)
+		if !strings.Contains(cResp.payload, `"name":"D1"`) {
+			t.Fatalf("consumer create unexpected: %s", cResp.payload)
+		}
+
+		// Fetch 1 message and sync-ack it, leaving seq 2 pending across restart
+		pullMsg := jsReq("$JS.API.CONSUMER.MSG.NEXT.SMOKE_ORDERS.D1", "", "1")
+		if pullMsg.subject != "smoke.ord.1" || pullMsg.payload != `{"id":1}` || !strings.HasPrefix(pullMsg.replyTo, "$JS.ACK.SMOKE_ORDERS.D1.") {
+			t.Fatalf("pull msg unexpected: %+v", pullMsg)
+		}
+		_ = jsReq(pullMsg.replyTo, "", "+ACK")
+
+		// 3. KV bucket create + CAS Create + Direct Get + Inspector
+		kvCreate := `{"name":"KV_smoke","subjects":["$KV.smoke.>"],"max_msgs_per_subject":3,"discard":"new","allow_direct":true,"allow_rollup_hdrs":true,"deny_delete":true}`
+		kvResp := jsReq("$JS.API.STREAM.CREATE.KV_smoke", "", kvCreate)
+		if !strings.Contains(kvResp.payload, `"KV_smoke"`) {
+			t.Fatalf("kv bucket create unexpected: %s", kvResp.payload)
+		}
+		kvPut := jsReq("$KV.smoke.app.mode", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n", "prod")
+		if !strings.Contains(kvPut.payload, `"seq":1`) {
+			t.Fatalf("kv create CAS unexpected: %s", kvPut.payload)
+		}
+		kvConflict := jsReq("$KV.smoke.app.mode", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n", "dev")
+		if !strings.Contains(kvConflict.payload, `"err_code":10071`) {
+			t.Fatalf("expected 10071 CAS conflict, got %s", kvConflict.payload)
+		}
+		dg := jsReq("$JS.API.DIRECT.GET.LAST.KV_smoke.$KV.smoke.app.mode", "", "")
+		if !dg.isHMsg || dg.payload != "prod" || !strings.Contains(dg.rawHeaders, "Nats-Sequence: 1") {
+			t.Fatalf("direct get unexpected: %+v", dg)
+		}
+
+		// Check Inspector JetStream endpoints
+		jsBuckets := env.inspect(t, "nats", "js_kv_buckets", nil)
+		if int(jsBuckets["total"].(float64)) != 1 {
+			t.Fatalf("inspector js_kv_buckets unexpected: %+v", jsBuckets)
+		}
+		js.close()
+
+		// 4. Restart NATS service and verify streams, KV, and durable consumer ack-floor survive!
+		addr = env.restartService(t, "nats")
+		js2 := dialNATS(t, addr)
+		defer js2.close()
+		js2.connect(map[string]any{"verbose": false, "headers": true, "no_responders": true, "echo": false, "name": "smoke-js-after"})
+		js2.send("SUB _INBOX.js2.* 1\r\n")
+		js2.ping()
+
+		js2.send("PUB $JS.API.DIRECT.GET.LAST.KV_smoke.$KV.smoke.app.mode _INBOX.js2.1 0\r\n\r\n")
+		dgAfter := js2.readMsg(3 * time.Second)
+		if !dgAfter.isHMsg || dgAfter.payload != "prod" {
+			t.Fatalf("KV entry did not survive restart: %+v", dgAfter)
+		}
+
+		js2.send("PUB $JS.API.CONSUMER.MSG.NEXT.SMOKE_ORDERS.D1 _INBOX.js2.2 1\r\n1\r\n")
+		m2After := js2.readMsg(3 * time.Second)
+		if m2After.subject != "smoke.ord.2" || m2After.payload != `{"id":2}` {
+			t.Fatalf("durable consumer did not resume at seq 2 after restart: %+v", m2After)
 		}
 	})
 }

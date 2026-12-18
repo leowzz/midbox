@@ -31,6 +31,7 @@ type brokerConfig struct {
 	MaxPayloadBytes   int64
 	MaxMessageRing    int
 	PersistHistory    bool
+	JetStream         bool
 	DataDir           string
 	KeepAliveInterval time.Duration
 	TLSConfig         *tls.Config
@@ -86,6 +87,7 @@ type Broker struct {
 	router   *SubjectRouter
 	history  *HistoryRing
 	subjects *SubjectTracker
+	js       *JetStream
 
 	clientsMu    sync.RWMutex
 	clients      map[uint64]*clientConn
@@ -122,6 +124,11 @@ func newBroker(cfg brokerConfig) (*Broker, error) {
 	if err := b.history.Load(b.subjects); err != nil {
 		return nil, fmt.Errorf("load nats history: %w", err)
 	}
+	js, err := newJetStream(b, cfg.JetStream, cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	b.js = js
 	return b, nil
 }
 
@@ -179,6 +186,7 @@ func (b *Broker) logPayloadExceeded(sizeBytes int64, clientName string) {
 }
 
 func (b *Broker) startBackground(stopCh <-chan struct{}, wg *sync.WaitGroup) {
+	b.js.startBackground(stopCh, wg)
 	if !b.history.EnabledPersist() {
 		return
 	}
@@ -212,9 +220,98 @@ func (b *Broker) startBackground(stopCh <-chan struct{}, wg *sync.WaitGroup) {
 	}()
 }
 
-// FlushHistory flushes pending history records atomically to disk.
+// FlushHistory flushes pending history records and JetStream state atomically to disk.
 func (b *Broker) FlushHistory(force bool) error {
-	return b.history.Flush(force)
+	err1 := b.history.Flush(force)
+	err2 := b.js.Flush(force)
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+func (b *Broker) onSubscribe(subject, queueGroup string) {
+	if b.js != nil {
+		b.js.OnSubscribe(subject, queueGroup)
+	}
+}
+
+// HasSubscriberInGroup reports whether at least one client subscription matches subject,
+// scoped to queueGroup when non-empty.
+func (r *SubjectRouter) HasSubscriberInGroup(subject, queueGroup string) bool {
+	if queueGroup == "" {
+		return r.SubscriberCount(subject) > 0
+	}
+	_, qGroups := r.collectCandidates(subject, 0)
+	qc := qGroups[queueGroup]
+	if qc == nil {
+		return false
+	}
+	for _, sub := range qc.members {
+		if sub.ClientID != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchAndClaimForGroup matches and claims delivery slots for subject,
+// restricted strictly to queueGroup when non-empty.
+func (r *SubjectRouter) MatchAndClaimForGroup(subject, queueGroup string) (claimed []*Subscription, autoUnsubs []*Subscription) {
+	if queueGroup == "" {
+		return r.MatchAndClaim(subject, 0)
+	}
+	_, qGroups := r.collectCandidates(subject, 0)
+	qc := qGroups[queueGroup]
+	if qc == nil || len(qc.members) == 0 {
+		return nil, nil
+	}
+	n := len(qc.members)
+	start := 0
+	if n > 1 && qc.rr != nil {
+		start = int((qc.rr.Add(1) - 1) % uint64(n))
+	}
+	for offset := 0; offset < n; offset++ {
+		cand := qc.members[(start+offset)%n]
+		allow, autoUnsub := cand.TryClaimDelivery()
+		if autoUnsub {
+			autoUnsubs = append(autoUnsubs, cand)
+		}
+		if allow {
+			claimed = append(claimed, cand)
+			break
+		}
+	}
+	return claimed, autoUnsubs
+}
+
+// deliverWithWireSubject routes a server-originated message to subscribers matching routeSubject
+// (scoped to deliverGroup when non-empty), while encoding wireSubject as the MSG/HMSG subject field.
+func (b *Broker) deliverWithWireSubject(routeSubject, deliverGroup, wireSubject, replyTo string, rawHeaders, payload []byte) int {
+	claimed, autoUnsubs := b.router.MatchAndClaimForGroup(routeSubject, deliverGroup)
+	delivered := len(claimed)
+	for _, sub := range claimed {
+		if sub.onDeliver != nil {
+			sub.onDeliver(wireSubject, replyTo, rawHeaders, payload)
+		} else if sub.client != nil {
+			var frame []byte
+			if len(rawHeaders) > 0 && sub.client.getHeaders() {
+				frame = FormatHMSG(wireSubject, sub.SID, replyTo, rawHeaders, payload)
+			} else {
+				frame = FormatMSG(wireSubject, sub.SID, replyTo, payload)
+			}
+			if sub.client.send(frame) {
+				sub.client.outMsgs.Add(1)
+				sub.client.outBytes.Add(int64(len(payload)))
+				b.outMsgs.Add(1)
+				b.outBytes.Add(int64(len(payload)))
+			}
+		}
+	}
+	for _, sub := range autoUnsubs {
+		b.removeSubscription(sub)
+	}
+	return delivered
 }
 
 // CloseAll disconnects all active NATS clients.
@@ -286,6 +383,22 @@ func (b *Broker) publish(pubClient *clientConn, clientName, subject, replyTo str
 		clientName = "console"
 	}
 
+	if b.js != nil && b.js.Enabled() {
+		handled, continueCore := b.js.HandlePublish(subject, replyTo, rawHeaders, payload)
+		if handled && !continueCore {
+			b.inMsgs.Add(1)
+			b.inBytes.Add(int64(len(payload)))
+			b.totalOps.Add(1)
+			return 0, 1
+		}
+		if handled {
+			return b.publishCore(pubClient, clientID, excludeClientID, clientName, subject, replyTo, rawHeaders, payload, true)
+		}
+	}
+	return b.publishCore(pubClient, clientID, excludeClientID, clientName, subject, replyTo, rawHeaders, payload, false)
+}
+
+func (b *Broker) publishCore(pubClient *clientConn, clientID, excludeClientID uint64, clientName, subject, replyTo string, rawHeaders, payload []byte, jsHandled bool) (uint64, int) {
 	msg := b.history.Append(subject, replyTo, rawHeaders, payload, clientID, clientName)
 	b.subjects.Record(subject, len(payload), time.Now().UTC())
 	b.inMsgs.Add(1)
@@ -316,7 +429,7 @@ func (b *Broker) publish(pubClient *clientConn, clientName, subject, replyTo str
 		b.removeSubscription(sub)
 	}
 
-	if delivered == 0 && replyTo != "" && pubClient != nil && pubClient.getHeaders() && pubClient.getNoResponders() {
+	if delivered == 0 && !jsHandled && replyTo != "" && pubClient != nil && pubClient.getHeaders() && pubClient.getNoResponders() {
 		replySubs := pubClient.matchingSubs(replyTo)
 		sentNoResp := false
 		for _, rsub := range replySubs {
@@ -340,6 +453,9 @@ func (b *Broker) publish(pubClient *clientConn, clientName, subject, replyTo str
 		}
 	}
 
+	if jsHandled && delivered == 0 {
+		delivered = 1
+	}
 	return msg.Seq, delivered
 }
 
@@ -352,7 +468,7 @@ func (b *Broker) removeSubscription(sub *Subscription) {
 
 // Request performs a real NATS request-reply against active subscribers using an internal inbox subscription.
 func (b *Broker) Request(ctx context.Context, subject string, rawHeaders, payload []byte, timeout time.Duration) (*RequestResult, error) {
-	if err := ValidatePublishSubject(subject); err != nil {
+	if err := validateClientPubSubject(subject, b.js.Enabled()); err != nil {
 		return nil, err
 	}
 	if timeout <= 0 {

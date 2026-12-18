@@ -123,6 +123,7 @@ func (c *clientConn) handleSub(rest string) {
 	if c.getVerbose() {
 		c.send(okBytes)
 	}
+	c.broker.onSubscribe(subject, queue)
 	c.broker.totalOps.Add(1)
 }
 
@@ -200,7 +201,7 @@ func (c *clientConn) handlePub(br *bufio.Reader, rest string) bool {
 		return false
 	}
 
-	if err := ValidatePublishSubject(subject); err != nil {
+	if err := validateClientPubSubject(subject, c.broker.js.Enabled()); err != nil {
 		c.broker.errorCount.Add(1)
 		c.send(FormatErrLine("Invalid Subject"))
 		return true
@@ -257,7 +258,7 @@ func (c *clientConn) handleHPub(br *bufio.Reader, rest string) bool {
 		return false
 	}
 
-	if err := ValidatePublishSubject(subject); err != nil {
+	if err := validateClientPubSubject(subject, c.broker.js.Enabled()); err != nil {
 		c.broker.errorCount.Add(1)
 		c.send(FormatErrLine("Invalid Subject"))
 		return true
@@ -287,6 +288,13 @@ func (c *clientConn) handleHPub(br *bufio.Reader, rest string) bool {
 	c.inBytes.Add(totalSize)
 	c.broker.publish(c, "", subject, replyTo, rawHeaders, payload)
 	return true
+}
+
+func validateClientPubSubject(subject string, jsEnabled bool) error {
+	if jsEnabled && strings.HasPrefix(subject, "$JS.API.") {
+		return ValidateSubscribeSubject(subject)
+	}
+	return ValidatePublishSubject(subject)
 }
 
 func readControlLine(br *bufio.Reader, maxLen int) (string, error) {

@@ -67,6 +67,7 @@ func (b *Broker) handleConn(conn net.Conn) {
 		Version:      serverVersion,
 		Proto:        1,
 		Headers:      true,
+		JetStream:    b.js.Enabled(),
 		MaxPayload:   b.cfg.MaxPayloadBytes,
 		AuthRequired: b.authRequired(),
 		TLSAvailable: b.cfg.TLSConfig != nil,

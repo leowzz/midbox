@@ -30,6 +30,7 @@ type ServerInfo struct {
 	Version      string `json:"version"`
 	Proto        int    `json:"proto"`
 	Headers      bool   `json:"headers"`
+	JetStream    bool   `json:"jetstream,omitempty"`
 	MaxPayload   int64  `json:"max_payload"`
 	AuthRequired bool   `json:"auth_required"`
 	TLSAvailable bool   `json:"tls_available,omitempty"`
