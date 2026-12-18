@@ -357,6 +357,94 @@ func TestSmokeOTLP(t *testing.T) {
 		}
 	})
 
+	t.Run("self_monitor/middleware_operational_logs", func(t *testing.T) {
+		_ = env.startService(t, "s3", nil)
+		defer env.stopService(t, "s3")
+
+		redisAddr := env.startService(t, "redis", map[string]any{
+			"aof":   true,
+			"fsync": "always",
+		})
+		defer env.stopService(t, "redis")
+
+		// 1. Trigger S3 bucket creation operational event.
+		res := env.inspect(t, "s3", "create_bucket", map[string]any{"bucket": "smoke-op-logs"})
+		if res["status"] != "created" {
+			t.Fatalf("s3 create_bucket unexpected: %+v", res)
+		}
+
+		// 2. Trigger Redis FLUSHDB and BGREWRITEAOF operational events.
+		rc := dialRESP(t, redisAddr)
+		defer rc.close()
+		if v := rc.cmd("SET", "op_log_k1", "v1"); v.kind != '+' || v.str != "OK" {
+			t.Fatalf("redis SET unexpected: %+v", v)
+		}
+		if v := rc.cmd("FLUSHDB"); v.kind != '+' || v.str != "OK" {
+			t.Fatalf("redis FLUSHDB unexpected: %+v", v)
+		}
+		if v := rc.cmd("SET", "op_log_k2", "v2"); v.kind != '+' || v.str != "OK" {
+			t.Fatalf("redis SET after flush unexpected: %+v", v)
+		}
+		if v := rc.cmd("BGREWRITEAOF"); v.kind != '+' {
+			t.Fatalf("redis BGREWRITEAOF unexpected: %+v", v)
+		}
+
+		// Poll briefly because BGREWRITEAOF completes asynchronously in a goroutine.
+		type wantEvent struct {
+			svc   string
+			event string
+		}
+		wants := []wantEvent{
+			{svc: "s3", event: "bucket.created"},
+			{svc: "redis", event: "flush"},
+			{svc: "redis", event: "aof.rewrite.completed"},
+		}
+		found := make(map[wantEvent]map[string]any, len(wants))
+
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			logsRes := env.inspect(t, "otlp", "logs", map[string]any{"service": "midbox", "limit": 200})
+			logs, _ := logsRes["logs"].([]any)
+			for _, item := range logs {
+				rec, ok := item.(map[string]any)
+				if !ok || rec["service"] != "midbox" {
+					continue
+				}
+				attrs, _ := rec["attributes"].(map[string]any)
+				if attrs == nil {
+					continue
+				}
+				svc, _ := attrs["midbox.service"].(string)
+				ev, _ := attrs["midbox.event"].(string)
+				key := wantEvent{svc: svc, event: ev}
+				for _, w := range wants {
+					if key == w {
+						found[key] = rec
+					}
+				}
+			}
+			if len(found) == len(wants) {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+
+		for _, w := range wants {
+			rec, ok := found[w]
+			if !ok {
+				logsRes := env.inspect(t, "otlp", "logs", map[string]any{"service": "midbox", "limit": 200})
+				t.Fatalf("missing middleware operational log midbox.service=%q midbox.event=%q; got logs=%+v", w.svc, w.event, logsRes["logs"])
+			}
+			attrs := rec["attributes"].(map[string]any)
+			if w.event == "bucket.created" && attrs["bucket"] != "smoke-op-logs" {
+				t.Fatalf("bucket.created unexpected attrs: %+v", attrs)
+			}
+			if w.event == "flush" && attrs["command"] != "FLUSHDB" {
+				t.Fatalf("redis flush unexpected attrs: %+v", attrs)
+			}
+		}
+	})
+
 	t.Run("inspector/actions", func(t *testing.T) {
 		seed := env.inspect(t, "otlp", "seed_demo", nil)
 		if seed["status"] != "seeded" || int(seed["spans_seeded"].(float64)) < 5 {
