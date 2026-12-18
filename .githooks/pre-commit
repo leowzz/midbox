@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# 1. File size gate on staged business source files (cmd/, internal/, web/src/)
+STAGED_SRC="$(git diff --cached --name-only --diff-filter=ACMR -- 'cmd/' 'internal/' 'web/src/')"
+if [ -n "$STAGED_SRC" ]; then
+  go run ./scripts/check-filesize.go --max=800 --staged
+fi
+
+# 2. gofmt check on staged .go files
+STAGED_GO="$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')"
+if [ -n "$STAGED_GO" ]; then
+  UNFORMATTED=""
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    [ -f "$file" ] || continue
+    out="$(gofmt -l "$file")"
+    if [ -n "$out" ]; then
+      UNFORMATTED="${UNFORMATTED}  ${out}
+"
+    fi
+  done <<EOF
+$STAGED_GO
+EOF
+  if [ -n "$UNFORMATTED" ]; then
+    printf '[pre-commit] FAIL: staged Go files are not gofmt-formatted:\n%s' "$UNFORMATTED" >&2
+    printf 'Run `gofmt -w` on the files above and re-stage.\n' >&2
+    exit 1
+  fi
+fi
+
+# 3. Frontend TypeScript typecheck when web/src/ files are staged and deps are installed
+STAGED_WEB="$(git diff --cached --name-only --diff-filter=ACMR -- 'web/src/')"
+if [ -n "$STAGED_WEB" ]; then
+  if [ -d "web/node_modules" ] && command -v pnpm >/dev/null 2>&1; then
+    echo "[pre-commit] Running web typecheck..."
+    pnpm --dir web exec tsc --noEmit
+  else
+    echo "[pre-commit] Skipping web typecheck (web/node_modules or pnpm not found)."
+  fi
+fi

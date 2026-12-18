@@ -6,7 +6,7 @@ DEV_UI_PORT ?= 5173
 DEV_RACE ?= 1
 DEV_ARGS ?=
 
-.PHONY: build-ui build run dev dev-api dev-ui test smoke smoke-svc bench release clean
+.PHONY: build-ui build run dev dev-api dev-ui test smoke smoke-svc bench check-size typecheck-ui harness install-hooks release clean
 
 build-ui:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
@@ -54,6 +54,20 @@ smoke-svc:
 
 bench:
 	go test -bench=. -benchmem ./internal/services/...
+
+check-size:
+	go run ./scripts/check-filesize.go --max=800
+
+typecheck-ui:
+	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
+	pnpm --dir web exec tsc --noEmit
+
+harness: check-size
+	go vet ./...
+	$(MAKE) typecheck-ui
+
+install-hooks:
+	git config core.hooksPath .githooks && chmod +x .githooks/pre-commit
 
 release: build-ui
 	@mkdir -p dist
