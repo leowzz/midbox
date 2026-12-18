@@ -101,7 +101,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.persist = optBool(opts.Options, "persist", true)
 	advertiseStartTLS := optBool(opts.Options, "starttls", false)
 
-	store, err := newMessageStore(opts.DataDir, s.maxMessages, s.persist)
+	store, err := newMessageStore(opts.DataDir, s.maxMessages, s.persist, opts.Logger)
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 
-	srv := newSMTPServer(store, s.maxSizeMB, core.ResolveServerTLSConfig(opts.TLSConfig), advertiseStartTLS)
+	srv := newSMTPServer(store, s.maxSizeMB, core.ResolveServerTLSConfig(opts.TLSConfig), advertiseStartTLS, opts.Logger)
 	stopCh := make(chan struct{})
 
 	s.store = store

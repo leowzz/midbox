@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/leo/midbox/internal/core"
 )
@@ -33,6 +34,7 @@ type smtpServer struct {
 	maxSizeBytes      int64
 	tlsCfg            *tls.Config
 	advertiseStartTLS bool
+	logger            *core.ServiceLogger
 
 	activeConns      atomic.Int64
 	totalOps         atomic.Int64
@@ -40,7 +42,7 @@ type smtpServer struct {
 	messagesReceived atomic.Int64
 }
 
-func newSMTPServer(store *messageStore, maxSizeMB int, tlsCfg *tls.Config, advertiseStartTLS bool) *smtpServer {
+func newSMTPServer(store *messageStore, maxSizeMB int, tlsCfg *tls.Config, advertiseStartTLS bool, logger *core.ServiceLogger) *smtpServer {
 	if maxSizeMB < 1 {
 		maxSizeMB = 1
 	}
@@ -49,6 +51,7 @@ func newSMTPServer(store *messageStore, maxSizeMB int, tlsCfg *tls.Config, adver
 		maxSizeBytes:      int64(maxSizeMB) * 1024 * 1024,
 		tlsCfg:            tlsCfg,
 		advertiseStartTLS: advertiseStartTLS,
+		logger:            logger,
 	}
 }
 
@@ -311,38 +314,69 @@ func (s *smtpSession) handleStartTLS(arg string) bool {
 	return true
 }
 
+func (s *smtpSession) logAuthFailed(mechanism, username, msg string) {
+	s.srv.logger.WarnLimited("auth.failed", msg, map[string]any{
+		"mechanism":   mechanism,
+		"username":    username,
+		"remote_addr": s.remoteAddr,
+	})
+}
+
+func (s *smtpSession) logRejectedSize(from string, sizeBytes int64) {
+	s.srv.logger.WarnLimited("message.rejected_size", "SMTP message rejected: size exceeds limit", map[string]any{
+		"from":        from,
+		"size_bytes":  sizeBytes,
+		"max_bytes":   s.srv.maxSizeBytes,
+		"remote_addr": s.remoteAddr,
+	})
+}
+
+func decodeAuthLoginUsername(b64 string) string {
+	if b64 == "" || len(b64) > 256 {
+		return ""
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || !utf8.Valid(raw) {
+		return ""
+	}
+	return string(raw)
+}
+
 func (s *smtpSession) handleAuth(arg string) bool {
 	if s.hasMailFrom {
 		s.srv.errorCount.Add(1)
+		s.logAuthFailed("", "", "SMTP AUTH not permitted during mail transaction")
 		return s.writeLine("503 5.5.1 AUTH not permitted during mail transaction") == nil
 	}
 	if s.authed {
 		s.srv.errorCount.Add(1)
+		s.logAuthFailed("", "", "SMTP AUTH rejected: already authenticated")
 		return s.writeLine("503 5.5.1 Already authenticated") == nil
 	}
 	mech, rest := splitCommand(strings.TrimSpace(arg))
 	if mech == "" {
 		s.srv.errorCount.Add(1)
+		s.logAuthFailed("", "", "SMTP AUTH missing mechanism")
 		return s.writeLine("501 5.5.4 Syntax: AUTH mechanism [initial-response]") == nil
 	}
 
 	switch mech {
 	case "PLAIN":
-		return s.handleAuthSingleStep(strings.TrimSpace(rest), "")
+		return s.handleAuthSingleStep(mech, strings.TrimSpace(rest), "")
 	case "LOGIN":
 		return s.handleAuthLogin(strings.TrimSpace(rest))
 	case "CRAM-MD5":
 		challenge := base64.StdEncoding.EncodeToString([]byte("<midbox@midbox-smtp>"))
-		return s.handleAuthSingleStep(strings.TrimSpace(rest), challenge)
+		return s.handleAuthSingleStep(mech, strings.TrimSpace(rest), challenge)
 	case "XOAUTH2", "ANONYMOUS":
-		return s.handleAuthSingleStep(strings.TrimSpace(rest), "")
+		return s.handleAuthSingleStep(mech, strings.TrimSpace(rest), "")
 	default:
 		// MidBox dev mode accepts any auth mechanism permissively.
-		return s.handleAuthSingleStep(strings.TrimSpace(rest), "")
+		return s.handleAuthSingleStep(mech, strings.TrimSpace(rest), "")
 	}
 }
 
-func (s *smtpSession) handleAuthSingleStep(initial, challenge string) bool {
+func (s *smtpSession) handleAuthSingleStep(mech, initial, challenge string) bool {
 	resp := initial
 	if resp == "" {
 		prompt := "334 "
@@ -359,11 +393,13 @@ func (s *smtpSession) handleAuthSingleStep(initial, challenge string) bool {
 		}
 		if tooLong {
 			s.srv.errorCount.Add(1)
+			s.logAuthFailed(mech, "", "SMTP AUTH response too long")
 			return s.writeLine("501 5.5.2 Authentication response too long") == nil
 		}
 		resp = strings.TrimSpace(string(line))
 		if resp == "*" {
 			s.srv.errorCount.Add(1)
+			s.logAuthFailed(mech, "", "SMTP AUTH canceled by client")
 			return s.writeLine("501 5.7.0 Authentication canceled") == nil
 		}
 	}
@@ -386,11 +422,13 @@ func (s *smtpSession) handleAuthLogin(initial string) bool {
 		}
 		if tooLong {
 			s.srv.errorCount.Add(1)
+			s.logAuthFailed("LOGIN", "", "SMTP AUTH LOGIN username response too long")
 			return s.writeLine("501 5.5.2 Authentication response too long") == nil
 		}
 		userB64 = strings.TrimSpace(string(line))
 		if userB64 == "*" {
 			s.srv.errorCount.Add(1)
+			s.logAuthFailed("LOGIN", "", "SMTP AUTH LOGIN canceled by client")
 			return s.writeLine("501 5.7.0 Authentication canceled") == nil
 		}
 	}
@@ -406,11 +444,13 @@ func (s *smtpSession) handleAuthLogin(initial string) bool {
 	}
 	if tooLong {
 		s.srv.errorCount.Add(1)
+		s.logAuthFailed("LOGIN", decodeAuthLoginUsername(userB64), "SMTP AUTH LOGIN password response too long")
 		return s.writeLine("501 5.5.2 Authentication response too long") == nil
 	}
 	passB64 := strings.TrimSpace(string(line))
 	if passB64 == "*" {
 		s.srv.errorCount.Add(1)
+		s.logAuthFailed("LOGIN", decodeAuthLoginUsername(userB64), "SMTP AUTH LOGIN canceled by client")
 		return s.writeLine("501 5.7.0 Authentication canceled") == nil
 	}
 
@@ -422,6 +462,7 @@ func (s *smtpSession) handleAuthLogin(initial string) bool {
 func (s *smtpSession) handleMail(arg string) bool {
 	if s.srv.authRequired() && !s.authed {
 		s.srv.errorCount.Add(1)
+		s.logAuthFailed("", "", "SMTP authentication required before MAIL")
 		return s.writeLine("530 5.7.0 Authentication required") == nil
 	}
 	if s.hasMailFrom {
@@ -455,6 +496,7 @@ func (s *smtpSession) handleMail(arg string) bool {
 			}
 			if sz > s.srv.maxSizeBytes {
 				s.srv.errorCount.Add(1)
+				s.logRejectedSize(addr, sz)
 				return s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size") == nil
 			}
 		case "BODY":
@@ -531,9 +573,11 @@ func (s *smtpSession) handleData(arg string) bool {
 
 		line, rawLen, truncated, err := readDataLine(s.br, retainCap, remainDrain)
 		if err != nil {
+			mailFrom := s.mailFrom
 			s.resetTx()
 			if errors.Is(err, errDrainExceeded) {
 				s.srv.errorCount.Add(1)
+				s.logRejectedSize(mailFrom, totalBytes+rawLen)
 				_ = s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size")
 			}
 			return false
@@ -560,8 +604,10 @@ func (s *smtpSession) handleData(arg string) bool {
 			lineSize := int64(len(content) + 2)
 			totalBytes += lineSize
 			if totalBytes > maxDrain {
+				mailFrom := s.mailFrom
 				s.resetTx()
 				s.srv.errorCount.Add(1)
+				s.logRejectedSize(mailFrom, totalBytes)
 				_ = s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size")
 				return false
 			}
@@ -578,8 +624,10 @@ func (s *smtpSession) handleData(arg string) bool {
 			buf.Reset()
 			totalBytes += rawLen
 			if totalBytes > maxDrain {
+				mailFrom := s.mailFrom
 				s.resetTx()
 				s.srv.errorCount.Add(1)
+				s.logRejectedSize(mailFrom, totalBytes)
 				_ = s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size")
 				return false
 			}
@@ -592,6 +640,7 @@ func (s *smtpSession) handleData(arg string) bool {
 
 	if exceeded {
 		s.srv.errorCount.Add(1)
+		s.logRejectedSize(mailFrom, totalBytes)
 		return s.writeLine("552 5.3.4 Message size exceeds fixed maximum message size") == nil
 	}
 

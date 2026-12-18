@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 var (
@@ -90,6 +92,7 @@ type messageStore struct {
 	indexPath    string
 	persist      bool
 	maxMessages  int
+	logger       *core.ServiceLogger
 	records      []*indexRecord          // oldest -> newest
 	byID         map[string]*indexRecord // fast lookup
 	memRaw       map[string][]byte       // used when persist == false
@@ -103,7 +106,7 @@ const (
 	maxSearchBodyLen = 16 * 1024
 )
 
-func newMessageStore(dataDir string, maxMessages int, persist bool) (*messageStore, error) {
+func newMessageStore(dataDir string, maxMessages int, persist bool, logger *core.ServiceLogger) (*messageStore, error) {
 	if maxMessages < 10 {
 		maxMessages = 10
 	}
@@ -111,6 +114,7 @@ func newMessageStore(dataDir string, maxMessages int, persist bool) (*messageSto
 		dataDir:     dataDir,
 		persist:     persist && dataDir != "",
 		maxMessages: maxMessages,
+		logger:      logger,
 		byID:        make(map[string]*indexRecord),
 		memRaw:      make(map[string][]byte),
 	}
@@ -222,15 +226,16 @@ func (s *messageStore) Add(envFrom string, envTo []string, remoteAddr, helo stri
 	rec := buildIndexRecord(id, envFrom, envTo, remoteAddr, helo, rawCopy, now)
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.persist {
 		emlPath := filepath.Join(s.messagesDir, id+".eml")
 		if err := writeFileAtomic(emlPath, rawCopy, 0o644); err != nil {
+			s.mu.Unlock()
 			return MessageSummary{}, fmt.Errorf("write eml %s: %w", id, err)
 		}
 		if err := s.appendJournalLocked(journalEntry{Op: "add", Record: rec}); err != nil {
 			_ = os.Remove(emlPath)
+			s.mu.Unlock()
 			return MessageSummary{}, fmt.Errorf("append index: %w", err)
 		}
 	} else {
@@ -260,14 +265,37 @@ func (s *messageStore) Add(envFrom string, envTo []string, remoteAddr, helo stri
 		}
 		evicted++
 	}
+	retained := len(s.records)
 	if evicted > 0 {
 		s.deadOps += evicted
 	}
+	var compacted bool
+	var compactMsgs int
+	var compactBytes int64
 	if s.persist && s.deadOps >= compactThreshold {
-		_ = s.compactLocked()
+		if msgs, bytes, err := s.compactLocked(); err == nil {
+			compacted = true
+			compactMsgs = msgs
+			compactBytes = bytes
+		}
+	}
+	out := cloneSummary(rec.Summary)
+	s.mu.Unlock()
+
+	if evicted > 0 {
+		s.logger.Info("store.evicted", fmt.Sprintf("SMTP store evicted %d oldest messages (%d retained)", evicted, retained), map[string]any{
+			"evicted":  evicted,
+			"retained": retained,
+		})
+	}
+	if compacted {
+		s.logger.Info("store.compacted", fmt.Sprintf("SMTP store index compacted (%d messages, %d bytes)", compactMsgs, compactBytes), map[string]any{
+			"messages": compactMsgs,
+			"bytes":    compactBytes,
+		})
 	}
 
-	return cloneSummary(rec.Summary), nil
+	return out, nil
 }
 
 // List searches and paginates messages, newest first.
@@ -456,24 +484,41 @@ func (s *messageStore) MarkRead(id string, read bool) error {
 		return ErrNotFound
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	rec, ok := s.byID[id]
 	if !ok {
+		s.mu.Unlock()
 		return ErrNotFound
 	}
 	if rec.Summary.Read == read {
+		s.mu.Unlock()
 		return nil
 	}
 	rec.Summary.Read = read
+	var compacted bool
+	var compactMsgs int
+	var compactBytes int64
 	if s.persist {
 		if err := s.appendJournalLocked(journalEntry{Op: "read", ID: id, Read: read}); err != nil {
+			s.mu.Unlock()
 			return err
 		}
 		s.deadOps++
 		if s.deadOps >= compactThreshold {
-			_ = s.compactLocked()
+			if msgs, bytes, err := s.compactLocked(); err == nil {
+				compacted = true
+				compactMsgs = msgs
+				compactBytes = bytes
+			}
 		}
+	}
+	s.mu.Unlock()
+
+	if compacted {
+		s.logger.Info("store.compacted", fmt.Sprintf("SMTP store index compacted (%d messages, %d bytes)", compactMsgs, compactBytes), map[string]any{
+			"messages": compactMsgs,
+			"bytes":    compactBytes,
+		})
 	}
 	return nil
 }
@@ -484,10 +529,10 @@ func (s *messageStore) Delete(id string) (bool, error) {
 		return false, ErrNotFound
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	rec, ok := s.byID[id]
 	if !ok {
+		s.mu.Unlock()
 		return false, ErrNotFound
 	}
 	delete(s.byID, id)
@@ -502,17 +547,33 @@ func (s *messageStore) Delete(id string) (bool, error) {
 		s.storageBytes = 0
 	}
 
+	var compacted bool
+	var compactMsgs int
+	var compactBytes int64
 	if s.persist {
 		_ = os.Remove(filepath.Join(s.messagesDir, id+".eml"))
 		if err := s.appendJournalLocked(journalEntry{Op: "delete", ID: id}); err != nil {
+			s.mu.Unlock()
 			return true, err
 		}
 		s.deadOps++
 		if s.deadOps >= compactThreshold {
-			_ = s.compactLocked()
+			if msgs, bytes, err := s.compactLocked(); err == nil {
+				compacted = true
+				compactMsgs = msgs
+				compactBytes = bytes
+			}
 		}
 	} else {
 		delete(s.memRaw, id)
+	}
+	s.mu.Unlock()
+
+	if compacted {
+		s.logger.Info("store.compacted", fmt.Sprintf("SMTP store index compacted (%d messages, %d bytes)", compactMsgs, compactBytes), map[string]any{
+			"messages": compactMsgs,
+			"bytes":    compactBytes,
+		})
 	}
 	return true, nil
 }
@@ -520,7 +581,6 @@ func (s *messageStore) Delete(id string) (bool, error) {
 // Clear deletes all caught messages and rewrites an empty index atomically.
 func (s *messageStore) Clear() (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	count := len(s.records)
 	if s.persist {
@@ -542,11 +602,17 @@ func (s *messageStore) Clear() (int, error) {
 	s.storageBytes = 0
 	s.deadOps = 0
 
+	var err error
 	if s.persist {
-		if err := s.compactLocked(); err != nil {
-			return count, err
-		}
+		_, _, err = s.compactLocked()
 	}
+	s.mu.Unlock()
+	if err != nil {
+		return count, err
+	}
+	s.logger.Info("inbox.cleared", fmt.Sprintf("SMTP inbox cleared (%d messages deleted)", count), map[string]any{
+		"deleted": count,
+	})
 	return count, nil
 }
 
@@ -573,10 +639,18 @@ func (s *messageStore) Stats() (total int, unread int, storageBytes int64) {
 // Close compacts pending dead operations before shutdown.
 func (s *messageStore) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.persist && s.deadOps > 0 {
-		return s.compactLocked()
+		msgs, bytes, err := s.compactLocked()
+		s.mu.Unlock()
+		if err == nil {
+			s.logger.Info("store.compacted", fmt.Sprintf("SMTP store index compacted (%d messages, %d bytes)", msgs, bytes), map[string]any{
+				"messages": msgs,
+				"bytes":    bytes,
+			})
+		}
+		return err
 	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -701,12 +775,14 @@ func (s *messageStore) loadFromDisk() error {
 	})
 
 	// Enforce maxMessages on load.
+	evictedOnLoad := 0
 	if len(validRecords) > s.maxMessages {
 		excess := len(validRecords) - s.maxMessages
 		for _, old := range validRecords[:excess] {
 			_ = os.Remove(filepath.Join(s.messagesDir, old.Summary.ID+".eml"))
 		}
 		validRecords = validRecords[excess:]
+		evictedOnLoad = excess
 		needsCompact = true
 	}
 
@@ -718,8 +794,21 @@ func (s *messageStore) loadFromDisk() error {
 		s.storageBytes += int64(rec.Summary.Size)
 	}
 
+	if evictedOnLoad > 0 {
+		s.logger.Info("store.evicted", fmt.Sprintf("SMTP store evicted %d oldest messages on load (%d retained)", evictedOnLoad, len(validRecords)), map[string]any{
+			"evicted":  evictedOnLoad,
+			"retained": len(validRecords),
+		})
+	}
 	if needsCompact {
-		return s.compactLocked()
+		msgs, bytes, err := s.compactLocked()
+		if err != nil {
+			return err
+		}
+		s.logger.Info("store.compacted", fmt.Sprintf("SMTP store index compacted (%d messages, %d bytes)", msgs, bytes), map[string]any{
+			"messages": msgs,
+			"bytes":    bytes,
+		})
 	}
 	return nil
 }
@@ -745,21 +834,21 @@ func (s *messageStore) appendJournalLocked(entry journalEntry) error {
 	return f.Close()
 }
 
-func (s *messageStore) compactLocked() error {
+func (s *messageStore) compactLocked() (int, int64, error) {
 	var buf []byte
 	for _, rec := range s.records {
 		line, err := json.Marshal(journalEntry{Op: "add", Record: rec})
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 		buf = append(buf, line...)
 		buf = append(buf, '\n')
 	}
 	if err := writeFileAtomic(s.indexPath, buf, 0o644); err != nil {
-		return err
+		return 0, 0, err
 	}
 	s.deadOps = 0
-	return nil
+	return len(s.records), int64(len(buf)), nil
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

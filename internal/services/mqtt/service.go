@@ -115,6 +115,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		MaxMessageRing:  s.maxMessageRing,
 		PersistRetained: s.persistRetained,
 		PersistSessions: s.persistSessions,
+		Logger:          opts.Logger,
 	})
 	if err != nil {
 		return err

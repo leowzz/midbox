@@ -113,7 +113,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		region = "us-east-1"
 	}
 
-	store, err := openStore(opts.DataDir)
+	store, err := openStoreWithLogger(opts.DataDir, opts.Logger)
 	if err != nil {
 		return fmt.Errorf("open s3 store: %w", err)
 	}
