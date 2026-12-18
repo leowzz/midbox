@@ -37,17 +37,17 @@ const (
 
 // Kafka API keys supported by the embedded broker.
 const (
-	APIProduce         int16 = 0
-	APIFetch           int16 = 1
-	APIListOffsets     int16 = 2
-	APIMetadata        int16 = 3
-	APIOffsetCommit    int16 = 8
-	APIOffsetFetch     int16 = 9
-	APIFindCoordinator int16 = 10
-	APIJoinGroup       int16 = 11
-	APIHeartbeat       int16 = 12
-	APILeaveGroup      int16 = 13
-	APISyncGroup       int16 = 14
+	APIProduce                 int16 = 0
+	APIFetch                   int16 = 1
+	APIListOffsets             int16 = 2
+	APIMetadata                int16 = 3
+	APIOffsetCommit            int16 = 8
+	APIOffsetFetch             int16 = 9
+	APIFindCoordinator         int16 = 10
+	APIJoinGroup               int16 = 11
+	APIHeartbeat               int16 = 12
+	APILeaveGroup              int16 = 13
+	APISyncGroup               int16 = 14
 	APIDescribeGroups          int16 = 15
 	APIListGroups              int16 = 16
 	APISaslHandshake           int16 = 17

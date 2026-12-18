@@ -1004,9 +1004,9 @@ func TestTimeBasedRetention(t *testing.T) {
 	}
 
 	now := time.Now()
-	oldTs := now.Add(-120 * time.Second).UnixMilli()   // 120s old (expired for both 60s and 10s)
-	midTs := now.Add(-30 * time.Second).UnixMilli()    // 30s old (expired for 10s, kept for 60s)
-	freshTs := now.Add(-1 * time.Second).UnixMilli()   // 1s old (active head segment)
+	oldTs := now.Add(-120 * time.Second).UnixMilli() // 120s old (expired for both 60s and 10s)
+	midTs := now.Add(-30 * time.Second).UnixMilli()  // 30s old (expired for 10s, kept for 60s)
+	freshTs := now.Add(-1 * time.Second).UnixMilli() // 1s old (active head segment)
 	blob := bytes.Repeat([]byte("a"), 220)
 
 	appendThreeSegs := func(topic string) {
