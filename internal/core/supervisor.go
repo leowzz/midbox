@@ -295,6 +295,7 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 		DataDir:   dataDir,
 		Options:   mergedOpts,
 		TLSConfig: s.ServerTLSConfig(),
+		Logger:    NewServiceLogger(s.telemetry, project, serviceType, s.version),
 	}
 	if err := svc.Start(ctx, startOpts); err != nil {
 		cleaned := cleanStartError(resolvedAddr, err)

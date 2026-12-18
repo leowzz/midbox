@@ -76,6 +76,7 @@ type StartOptions struct {
 	DataDir   string
 	Options   map[string]any
 	TLSConfig *tls.Config
+	Logger    *ServiceLogger
 }
 
 // Service is the minimal lifecycle contract every optional middleware implements.

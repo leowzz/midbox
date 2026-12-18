@@ -386,6 +386,175 @@ func (h *TelemetryHub) EmitLogs(logs ...TelemetryLog) {
 	}
 }
 
+const (
+	serviceLogRateBurst  = 5
+	serviceLogRateRefill = 2 * time.Second
+)
+
+type logRateBucket struct {
+	tokens     int
+	lastRefill time.Time
+	suppressed int64
+}
+
+// ServiceLogger bridges structured middleware operational events into MidBox's
+// self-monitoring TelemetryHub with a nil-safe, zero-allocation fast path when
+// self-monitoring is inactive and per-event token-bucket rate limiting for noisy events.
+type ServiceLogger struct {
+	hub     *TelemetryHub
+	project string
+	service string
+	version string
+	nowFn   func() time.Time
+
+	mu       sync.Mutex
+	limiters map[string]*logRateBucket
+}
+
+// NewServiceLogger constructs a middleware-scoped event logger backed by hub.
+func NewServiceLogger(hub *TelemetryHub, project, service, version string) *ServiceLogger {
+	return &ServiceLogger{
+		hub:      hub,
+		project:  project,
+		service:  service,
+		version:  version,
+		limiters: make(map[string]*logRateBucket),
+	}
+}
+
+// Active reports whether this logger is attached to an active self-monitoring TelemetryHub.
+func (l *ServiceLogger) Active() bool {
+	return l != nil && l.hub != nil && l.hub.Active()
+}
+
+// Info emits an INFO-level structured middleware event log (OTLP severity 9).
+func (l *ServiceLogger) Info(event, body string, attrs map[string]any) {
+	l.emit(9, "INFO", event, body, attrs, false)
+}
+
+// Warn emits a WARN-level structured middleware event log (OTLP severity 13).
+func (l *ServiceLogger) Warn(event, body string, attrs map[string]any) {
+	l.emit(13, "WARN", event, body, attrs, false)
+}
+
+// Error emits an ERROR-level structured middleware event log (OTLP severity 17).
+func (l *ServiceLogger) Error(event, body string, attrs map[string]any) {
+	l.emit(17, "ERROR", event, body, attrs, false)
+}
+
+// WarnLimited emits a rate-limited WARN-level middleware event log keyed by event.
+// When prior events were dropped due to throttling, the next emitted record includes
+// "midbox.suppressed_count".
+func (l *ServiceLogger) WarnLimited(event, body string, attrs map[string]any) {
+	l.emit(13, "WARN", event, body, attrs, true)
+}
+
+// ErrorLimited emits a rate-limited ERROR-level middleware event log keyed by event.
+// When prior events were dropped due to throttling, the next emitted record includes
+// "midbox.suppressed_count".
+func (l *ServiceLogger) ErrorLimited(event, body string, attrs map[string]any) {
+	l.emit(17, "ERROR", event, body, attrs, true)
+}
+
+func (l *ServiceLogger) nowTime() time.Time {
+	if l.nowFn != nil {
+		return l.nowFn()
+	}
+	return time.Now()
+}
+
+func (l *ServiceLogger) allowLimited(event string, now time.Time) (bool, int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.limiters == nil {
+		l.limiters = make(map[string]*logRateBucket)
+	}
+	b, ok := l.limiters[event]
+	if !ok {
+		l.limiters[event] = &logRateBucket{
+			tokens:     serviceLogRateBurst - 1,
+			lastRefill: now,
+		}
+		return true, 0
+	}
+
+	if now.After(b.lastRefill) {
+		if added := int(now.Sub(b.lastRefill) / serviceLogRateRefill); added > 0 {
+			b.tokens += added
+			if b.tokens >= serviceLogRateBurst {
+				b.tokens = serviceLogRateBurst
+				b.lastRefill = now
+			} else {
+				b.lastRefill = b.lastRefill.Add(time.Duration(added) * serviceLogRateRefill)
+			}
+		}
+	}
+
+	if b.tokens <= 0 {
+		b.suppressed++
+		return false, 0
+	}
+	if b.tokens == serviceLogRateBurst {
+		b.lastRefill = now
+	}
+	b.tokens--
+	sup := b.suppressed
+	b.suppressed = 0
+	return true, sup
+}
+
+func (l *ServiceLogger) emit(sevNum int, sevText, event, body string, attrs map[string]any, limited bool) {
+	if l == nil || l.hub == nil || !l.hub.Active() {
+		return
+	}
+	now := l.nowTime()
+	var suppressed int64
+	if limited {
+		var allowed bool
+		allowed, suppressed = l.allowLimited(event, now)
+		if !allowed {
+			return
+		}
+	}
+
+	extra := 3
+	if suppressed > 0 {
+		extra = 4
+	}
+	merged := make(map[string]any, len(attrs)+extra)
+	for k, v := range attrs {
+		merged[k] = v
+	}
+	merged["midbox.project"] = l.project
+	merged["midbox.service"] = l.service
+	merged["midbox.event"] = event
+	if suppressed > 0 {
+		merged["midbox.suppressed_count"] = suppressed
+	}
+
+	ts := now.UnixNano()
+	l.hub.EmitLogs(TelemetryLog{
+		TimeUnixNano:         ts,
+		ObservedTimeUnixNano: ts,
+		SeverityNumber:       sevNum,
+		SeverityText:         sevText,
+		Body:                 body,
+		Service:              "midbox",
+		Attributes:           merged,
+		ResourceAttributes:   midboxResourceAttrs(l.version),
+	})
+}
+
+func midboxResourceAttrs(version string) map[string]any {
+	return map[string]any{
+		"service.name":    "midbox",
+		"service.version": version,
+		"host.os":         runtime.GOOS,
+		"host.arch":       runtime.GOARCH,
+	}
+}
+
 // TelemetryActive reports whether MidBox self-monitoring telemetry collection is currently active.
 func (s *Supervisor) TelemetryActive() bool {
 	if s == nil || s.telemetry == nil {
@@ -423,12 +592,7 @@ func (s *Supervisor) EmitTelemetryLog(rec TelemetryLog) {
 }
 
 func (s *Supervisor) selfResourceAttrs() map[string]any {
-	return map[string]any{
-		"service.name":    "midbox",
-		"service.version": s.version,
-		"host.os":         runtime.GOOS,
-		"host.arch":       runtime.GOARCH,
-	}
+	return midboxResourceAttrs(s.version)
 }
 
 type opsRateSample struct {
