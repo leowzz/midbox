@@ -11,7 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
@@ -25,6 +28,7 @@ const (
 )
 
 type walStream[T any] struct {
+	signal      string
 	fileName    string
 	file        *os.File
 	lines       int
@@ -40,6 +44,8 @@ type walStream[T any] struct {
 type Store struct {
 	mu                  sync.RWMutex
 	compactWG           sync.WaitGroup
+	logger              *core.ServiceLogger
+	emittingLog         atomic.Bool
 	dataDir             string
 	persist             bool
 	maxSpans            int
@@ -103,9 +109,9 @@ func OpenStoreWithRetention(dataDir string, persist bool, maxSpans, maxMetrics, 
 		metrics:             newRingBuf[*MetricRecord](maxMetrics),
 		metricsByName:       make(map[string]*ptrQueue[*MetricRecord]),
 		logs:                newRingBuf[*LogRecord](maxLogs),
-		tracesWAL:           walStream[*SpanRecord]{fileName: tracesFileName},
-		metricsWAL:          walStream[*MetricRecord]{fileName: metricsFileName},
-		logsWAL:             walStream[*LogRecord]{fileName: logsFileName},
+		tracesWAL:           walStream[*SpanRecord]{signal: "traces", fileName: tracesFileName},
+		metricsWAL:          walStream[*MetricRecord]{signal: "metrics", fileName: metricsFileName},
+		logsWAL:             walStream[*LogRecord]{signal: "logs", fileName: logsFileName},
 	}
 	if persist && dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -120,6 +126,63 @@ func OpenStoreWithRetention(dataDir string, persist bool, maxSpans, maxMetrics, 
 		}
 	}
 	return st, nil
+}
+
+// SetLogger wires a ServiceLogger for rare OTLP maintenance events (retention, compaction).
+func (s *Store) SetLogger(logger *core.ServiceLogger) {
+	s.mu.Lock()
+	s.logger = logger
+	s.mu.Unlock()
+}
+
+func (s *Store) getLogger() *core.ServiceLogger {
+	s.mu.RLock()
+	l := s.logger
+	s.mu.RUnlock()
+	return l
+}
+
+// emitMaintenanceLog guards against re-entry when OTLP emits maintenance logs into a hub
+// backed by itself, and must ONLY be called with s.mu unlocked.
+func (s *Store) emitMaintenanceLog(fn func(l *core.ServiceLogger)) {
+	l := s.getLogger()
+	if !l.Active() {
+		return
+	}
+	if !s.emittingLog.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.emittingLog.Store(false)
+	fn(l)
+}
+
+func (s *Store) notifyRetentionExpired(expiredSpans, expiredMetrics, expiredLogs, retentionHours int) {
+	total := expiredSpans + expiredMetrics + expiredLogs
+	if total <= 0 {
+		return
+	}
+	s.emitMaintenanceLog(func(l *core.ServiceLogger) {
+		l.Info("retention.expired", fmt.Sprintf("expired %d telemetry records (spans=%d, metrics=%d, logs=%d)", total, expiredSpans, expiredMetrics, expiredLogs), map[string]any{
+			"expired_spans":   expiredSpans,
+			"expired_metrics": expiredMetrics,
+			"expired_logs":    expiredLogs,
+			"retention_hours": retentionHours,
+		})
+	})
+}
+
+func (s *Store) notifyWALCompacted(signal string, lines int, bytes int64) {
+	// Skip the logs WAL itself so compacting logs.jsonl can never recursively append to logs.jsonl.
+	if signal == "logs" {
+		return
+	}
+	s.emitMaintenanceLog(func(l *core.ServiceLogger) {
+		l.Info("wal.compacted", fmt.Sprintf("compacted OTLP %s WAL (%d lines, %d bytes)", signal, lines, bytes), map[string]any{
+			"signal": signal,
+			"lines":  lines,
+			"bytes":  bytes,
+		})
+	})
 }
 
 // RetentionHours returns the configured rolling retention in hours (0 if disabled).
@@ -171,27 +234,51 @@ func (s *Store) CompactSync() error {
 	if !s.persist || s.dataDir == "" {
 		return nil
 	}
+	type compactedInfo struct {
+		signal string
+		lines  int
+		bytes  int64
+	}
+	var events []compactedInfo
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil
 	}
 	if !waitCompactionLocked(s, &s.tracesWAL, false) {
+		s.mu.Unlock()
 		return nil
 	}
 	if err := compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot()); err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	events = append(events, compactedInfo{signal: s.tracesWAL.signal, lines: s.tracesWAL.lines, bytes: s.tracesWAL.bytes})
+
 	if !waitCompactionLocked(s, &s.metricsWAL, false) {
+		s.mu.Unlock()
 		return nil
 	}
 	if err := compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot()); err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	events = append(events, compactedInfo{signal: s.metricsWAL.signal, lines: s.metricsWAL.lines, bytes: s.metricsWAL.bytes})
+
 	if !waitCompactionLocked(s, &s.logsWAL, false) {
+		s.mu.Unlock()
 		return nil
 	}
-	return compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot())
+	err := compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot())
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		s.notifyWALCompacted(ev.signal, ev.lines, ev.bytes)
+	}
+	return nil
 }
 
 func (s *Store) openFiles() error {
@@ -574,27 +661,45 @@ func (s *Store) ExpireBefore(cutoffUnixNano int64) (expiredSpans, expiredMetrics
 		return 0, 0, 0
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return 0, 0, 0
 	}
-	return s.expireBeforeLocked(cutoffUnixNano, true)
+	expiredSpans, expiredMetrics, expiredLogs = s.expireBeforeLocked(cutoffUnixNano, true)
+	retHours := 0
+	if s.retention > 0 {
+		retHours = int(s.retention / time.Hour)
+	}
+	s.mu.Unlock()
+
+	if expiredSpans+expiredMetrics+expiredLogs > 0 {
+		s.notifyRetentionExpired(expiredSpans, expiredMetrics, expiredLogs, retHours)
+	}
+	return expiredSpans, expiredMetrics, expiredLogs
 }
 
 // ExpireNow evicts records older than now - retention (no-op when retention is disabled).
 func (s *Store) ExpireNow() (expiredSpans, expiredMetrics, expiredLogs int) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed || s.retention <= 0 {
+		s.mu.Unlock()
 		return 0, 0, 0
 	}
 	nowNs := time.Now().UnixNano()
 	s.lastExpireCheckNano = nowNs
 	cutoff := nowNs - int64(s.retention)
 	if cutoff <= 0 {
+		s.mu.Unlock()
 		return 0, 0, 0
 	}
-	return s.expireBeforeLocked(cutoff, true)
+	expiredSpans, expiredMetrics, expiredLogs = s.expireBeforeLocked(cutoff, true)
+	retHours := int(s.retention / time.Hour)
+	s.mu.Unlock()
+
+	if expiredSpans+expiredMetrics+expiredLogs > 0 {
+		s.notifyRetentionExpired(expiredSpans, expiredMetrics, expiredLogs, retHours)
+	}
+	return expiredSpans, expiredMetrics, expiredLogs
 }
 
 func (s *Store) maybeExpireLocked(nowNs int64) {
@@ -809,8 +914,12 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 			return
 		}
 		if len(w.delta) <= smallDeltaThreshold {
-			finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
+			ok := finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
+			lines, nbytes := w.lines, w.bytes
 			s.mu.Unlock()
+			if ok {
+				s.notifyWALCompacted(w.signal, lines, nbytes)
+			}
 			return
 		}
 		batch := w.delta
@@ -834,8 +943,12 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 		clearCompacting()
 		return
 	}
-	finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
+	ok := finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
+	lines, nbytes := w.lines, w.bytes
 	s.mu.Unlock()
+	if ok {
+		s.notifyWALCompacted(w.signal, lines, nbytes)
+	}
 }
 
 func finalizeCompactionLocked[T any](
@@ -846,7 +959,7 @@ func finalizeCompactionLocked[T any](
 	totalLines *int,
 	totalBytes *int64,
 	writeBatch func([]T) error,
-) {
+) bool {
 	delta := w.delta
 	w.delta = nil
 	if len(delta) > 0 {
@@ -854,25 +967,25 @@ func finalizeCompactionLocked[T any](
 			_ = f.Close()
 			_ = os.Remove(tmp)
 			w.compacting = false
-			return
+			return false
 		}
 	}
 	if err := bw.Flush(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		w.compacting = false
-		return
+		return false
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		w.compacting = false
-		return
+		return false
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		w.compacting = false
-		return
+		return false
 	}
 	if w.file != nil {
 		_ = w.file.Close()
@@ -885,7 +998,7 @@ func finalizeCompactionLocked[T any](
 			w.bytes = sz
 		}
 		w.compacting = false
-		return
+		return false
 	}
 	if nf, sz, err := openAppendFile(path); err == nil {
 		w.file = nf
@@ -896,6 +1009,7 @@ func finalizeCompactionLocked[T any](
 		w.lines = *totalLines
 	}
 	w.compacting = false
+	return true
 }
 
 // waitCompactionLocked releases s.mu while waiting for an in-flight compaction on w

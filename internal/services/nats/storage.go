@@ -265,7 +265,15 @@ func matchesQuery(m *HistoryMessage, qLower string) bool {
 
 // Clear empties the ring buffer and persists the empty state when persistence is enabled.
 func (r *HistoryRing) Clear() error {
+	_, err := r.ClearAndCount()
+	return err
+}
+
+// ClearAndCount empties the ring buffer, persists the empty state when enabled,
+// and returns the number of cleared messages.
+func (r *HistoryRing) ClearAndCount() (int, error) {
 	r.mu.Lock()
+	cleared := r.count
 	for i := range r.buf {
 		r.buf[i] = HistoryMessage{}
 	}
@@ -274,7 +282,7 @@ func (r *HistoryRing) Clear() error {
 	r.mu.Unlock()
 
 	r.markDirty()
-	return r.Flush(true)
+	return cleared, r.Flush(true)
 }
 
 // Len returns the number of messages currently buffered.

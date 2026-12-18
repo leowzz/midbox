@@ -12,11 +12,15 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
 	maxDLXDepth         = 8
 	defaultActivityRing = 200
+	ttlLogRateBurst     = 5
+	ttlLogRateRefill    = 2 * time.Second
 )
 
 // BrokerConfig configures the embedded AMQP 0-9-1 broker.
@@ -25,6 +29,7 @@ type BrokerConfig struct {
 	MaxQueueMessages int
 	DataDir          string
 	Fsync            string
+	Logger           *core.ServiceLogger
 }
 
 // Exchange represents an AMQP 0-9-1 exchange.
@@ -230,14 +235,23 @@ type ConnectionView struct {
 
 // Broker is the central AMQP 0-9-1 message broker.
 type Broker struct {
-	cfg   BrokerConfig
-	store *Store
+	cfg    BrokerConfig
+	store  *Store
+	logger *core.ServiceLogger
+
+	authMu    sync.RWMutex
+	authCheck func(mechanism, username, password string) bool
 
 	mu        sync.Mutex
 	exchanges map[string]*Exchange
 	queues    map[string]*Queue
 	bindings  []Binding
 	conns     map[uint64]*amqpConn
+
+	ttlLogInit       bool
+	ttlLogTokens     int
+	ttlLogLastRefill time.Time
+	ttlLogSuppressed int64
 
 	nextMsgID  uint64
 	nextConnID uint64
@@ -272,6 +286,7 @@ func newBroker(cfg BrokerConfig) (*Broker, error) {
 	b := &Broker{
 		cfg:       cfg,
 		store:     store,
+		logger:    cfg.Logger,
 		exchanges: make(map[string]*Exchange),
 		queues:    make(map[string]*Queue),
 		conns:     make(map[uint64]*amqpConn),
@@ -284,6 +299,22 @@ func newBroker(cfg BrokerConfig) (*Broker, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+func (b *Broker) setAuthCheck(fn func(mechanism, username, password string) bool) {
+	b.authMu.Lock()
+	b.authCheck = fn
+	b.authMu.Unlock()
+}
+
+func (b *Broker) checkAuth(mechanism, username, password string) bool {
+	b.authMu.RLock()
+	fn := b.authCheck
+	b.authMu.RUnlock()
+	if fn == nil {
+		return true
+	}
+	return fn(mechanism, username, password)
 }
 
 func (b *Broker) initBuiltInExchanges() {
@@ -612,16 +643,28 @@ func (b *Broker) compactLocked() error {
 			qs[q.Name] = list
 		}
 	}
-	return b.store.Compact(b.nextMsgID, qs)
+	totalMsgs := 0
+	for _, list := range qs {
+		totalMsgs += len(list)
+	}
+	err := b.store.Compact(b.nextMsgID, qs)
+	if err == nil && b.logger.Active() {
+		snapBytes := b.store.snapSize.Load()
+		b.logger.Info("wal.compacted", fmt.Sprintf("compacted RabbitMQ WAL (%d messages, %d bytes)", totalMsgs, snapBytes), map[string]any{
+			"messages": totalMsgs,
+			"bytes":    snapBytes,
+		})
+	}
+	return err
 }
 
 // --- Exchange Operations ---
 
 func (b *Broker) DeclareExchange(name, exType string, passive, durable, autoDelete, internal bool, args FieldTable) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	if existing, ok := b.exchanges[name]; ok {
+		b.mu.Unlock()
 		if passive {
 			return nil
 		}
@@ -641,12 +684,15 @@ func (b *Broker) DeclareExchange(name, exType string, passive, durable, autoDele
 	}
 
 	if passive {
+		b.mu.Unlock()
 		return newChannelError(ReplyNotFound, fmt.Sprintf("no exchange %q in vhost %q", name, b.cfg.VHost), ClassExchange, MethodExchangeDeclare)
 	}
 	if strings.HasPrefix(name, "amq.") {
+		b.mu.Unlock()
 		return newChannelError(ReplyAccessRefused, fmt.Sprintf("exchange name %q uses reserved prefix 'amq.'", name), ClassExchange, MethodExchangeDeclare)
 	}
 	if !isValidExchangeType(exType) {
+		b.mu.Unlock()
 		return newChannelError(ReplyCommandInvalid, fmt.Sprintf("unknown exchange type %q", exType), ClassExchange, MethodExchangeDeclare)
 	}
 
@@ -661,27 +707,39 @@ func (b *Broker) DeclareExchange(name, exType string, passive, durable, autoDele
 	if durable {
 		_ = b.saveTopologyLocked()
 	}
+	b.mu.Unlock()
+
+	if b.logger.Active() {
+		b.logger.Info("exchange.declared", fmt.Sprintf("declared exchange %q (%s)", name, exType), map[string]any{
+			"exchange": name,
+			"type":     exType,
+			"durable":  durable,
+		})
+	}
 	return nil
 }
 
 func (b *Broker) DeleteExchange(name string, ifUnused bool) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	ex, ok := b.exchanges[name]
 	if !ok {
+		b.mu.Unlock()
 		return nil // idempotent in AMQP 0-9-1 / RabbitMQ 3.x+
 	}
 	if ex.BuiltIn {
+		b.mu.Unlock()
 		return newChannelError(ReplyAccessRefused, fmt.Sprintf("cannot delete built-in exchange %q", name), ClassExchange, MethodExchangeDelete)
 	}
 	if ifUnused {
 		for _, bind := range b.bindings {
 			if bind.Exchange == name {
+				b.mu.Unlock()
 				return newChannelError(ReplyPreconditionFailed, fmt.Sprintf("exchange %q in use", name), ClassExchange, MethodExchangeDelete)
 			}
 		}
 	}
+	exName, exType, exDurable := ex.Name, ex.Type, ex.Durable
 	delete(b.exchanges, name)
 	kept := b.bindings[:0]
 	for _, bind := range b.bindings {
@@ -690,8 +748,17 @@ func (b *Broker) DeleteExchange(name string, ifUnused bool) error {
 		}
 	}
 	b.bindings = kept
-	if ex.Durable {
+	if exDurable {
 		_ = b.saveTopologyLocked()
+	}
+	b.mu.Unlock()
+
+	if b.logger.Active() {
+		b.logger.Info("exchange.deleted", fmt.Sprintf("deleted exchange %q (%s)", exName, exType), map[string]any{
+			"exchange": exName,
+			"type":     exType,
+			"durable":  exDurable,
+		})
 	}
 	return nil
 }
@@ -750,6 +817,12 @@ func (b *Broker) DeclareQueue(connID uint64, name string, passive, durable, excl
 	b.queues[name] = q
 	if durable && !exclusive {
 		_ = b.saveTopologyLocked()
+	}
+	if b.logger.Active() {
+		b.logger.Info("queue.declared", fmt.Sprintf("declared queue %q", q.Name), map[string]any{
+			"queue":   q.Name,
+			"durable": q.Durable,
+		})
 	}
 	return q.Name, 0, 0, nil
 }
@@ -844,6 +917,7 @@ func (b *Broker) UnbindQueue(connID uint64, queueName, exchangeName, routingKey 
 	b.bindings = kept
 
 	// Auto-delete exchange if it had bindings and now has none.
+	var autoDeletedEx *Exchange
 	if removed && ex.AutoDelete && ex.HadBinding && !ex.BuiltIn {
 		hasAny := false
 		for _, bind := range b.bindings {
@@ -853,12 +927,20 @@ func (b *Broker) UnbindQueue(connID uint64, queueName, exchangeName, routingKey 
 			}
 		}
 		if !hasAny {
+			autoDeletedEx = ex
 			delete(b.exchanges, exchangeName)
 		}
 	}
 
 	if removed && ex.Durable && q.Durable {
 		_ = b.saveTopologyLocked()
+	}
+	if autoDeletedEx != nil && b.logger.Active() {
+		b.logger.Info("exchange.deleted", fmt.Sprintf("deleted exchange %q (%s)", autoDeletedEx.Name, autoDeletedEx.Type), map[string]any{
+			"exchange": autoDeletedEx.Name,
+			"type":     autoDeletedEx.Type,
+			"durable":  autoDeletedEx.Durable,
+		})
 	}
 	return nil
 }
@@ -880,6 +962,13 @@ func (b *Broker) PurgeQueue(connID uint64, queueName string) (uint32, error) {
 		if needCompact, _ := b.store.AppendPurge(q.Name); needCompact {
 			_ = b.compactLocked()
 		}
+	}
+	if n > 0 && b.logger.Active() {
+		b.logger.Info("queue.purged", fmt.Sprintf("purged %d messages from queue %q", n, q.Name), map[string]any{
+			"queue":   q.Name,
+			"durable": q.Durable,
+			"purged":  int(n),
+		})
 	}
 	return n, nil
 }
@@ -915,6 +1004,7 @@ func (b *Broker) deleteQueueInternalLocked(queueName string) {
 	if !ok {
 		return
 	}
+	purged := len(q.Ready)
 	for _, cons := range q.Consumers {
 		delete(cons.Channel.consumers, cons.Tag)
 	}
@@ -932,6 +1022,13 @@ func (b *Broker) deleteQueueInternalLocked(queueName string) {
 		if needCompact, _ := b.store.AppendDeleteQueue(queueName); needCompact {
 			_ = b.compactLocked()
 		}
+	}
+	if b.logger.Active() {
+		b.logger.Info("queue.deleted", fmt.Sprintf("deleted queue %q (purged %d)", q.Name, purged), map[string]any{
+			"queue":   q.Name,
+			"durable": q.Durable,
+			"purged":  purged,
+		})
 	}
 }
 
@@ -1109,15 +1206,25 @@ func (b *Broker) deadLetterLocked(q *Queue, msg *Message, reason string) []*amqp
 	}
 
 	b.dlxTotal.Add(1)
+	if b.logger.Active() {
+		b.logger.WarnLimited("dlx.routed", fmt.Sprintf("routed dead-letter from queue %q to %q (%s)", q.Name, q.DeadLetterExchange, reason), map[string]any{
+			"queue":       q.Name,
+			"dlx":         q.DeadLetterExchange,
+			"routing_key": rk,
+			"reason":      reason,
+		})
+	}
 	_, notify, _ := b.publishLocked(q.DeadLetterExchange, rk, msg.Body, props, msg.DeathCount+1, "dlx:"+q.Name)
 	return notify
 }
 
 func (b *Broker) expireQueueHeadLocked(q *Queue, now time.Time) []*amqpConn {
 	var notify []*amqpConn
+	expiredCount := 0
 	for len(q.Ready) > 0 && q.Ready[0].isExpired(now) {
 		expired := q.Ready[0]
 		q.Ready = q.Ready[1:]
+		expiredCount++
 		if q.Durable && !q.Exclusive {
 			if needCompact, _ := b.store.AppendAck(q.Name, expired.ID); needCompact {
 				_ = b.compactLocked()
@@ -1125,7 +1232,50 @@ func (b *Broker) expireQueueHeadLocked(q *Queue, now time.Time) []*amqpConn {
 		}
 		notify = append(notify, b.deadLetterLocked(q, expired, "expired")...)
 	}
+	if expiredCount > 0 {
+		b.logTTLExpiredLocked(q.Name, expiredCount, now)
+	}
 	return notify
+}
+
+func (b *Broker) logTTLExpiredLocked(queueName string, expired int, now time.Time) {
+	if !b.logger.Active() {
+		return
+	}
+	if !b.ttlLogInit {
+		b.ttlLogInit = true
+		b.ttlLogTokens = ttlLogRateBurst - 1
+		b.ttlLogLastRefill = now
+	} else {
+		if now.After(b.ttlLogLastRefill) {
+			if added := int(now.Sub(b.ttlLogLastRefill) / ttlLogRateRefill); added > 0 {
+				b.ttlLogTokens += added
+				if b.ttlLogTokens >= ttlLogRateBurst {
+					b.ttlLogTokens = ttlLogRateBurst
+					b.ttlLogLastRefill = now
+				} else {
+					b.ttlLogLastRefill = b.ttlLogLastRefill.Add(time.Duration(added) * ttlLogRateRefill)
+				}
+			}
+		}
+		if b.ttlLogTokens <= 0 {
+			b.ttlLogSuppressed++
+			return
+		}
+		if b.ttlLogTokens == ttlLogRateBurst {
+			b.ttlLogLastRefill = now
+		}
+		b.ttlLogTokens--
+	}
+	attrs := map[string]any{
+		"queue":   queueName,
+		"expired": expired,
+	}
+	if b.ttlLogSuppressed > 0 {
+		attrs["midbox.suppressed_count"] = b.ttlLogSuppressed
+		b.ttlLogSuppressed = 0
+	}
+	b.logger.Info("ttl.expired", fmt.Sprintf("expired %d messages from queue %q due to TTL", expired, queueName), attrs)
 }
 
 // --- Consume / Cancel / Get / Ack / Nack / Reject / Recover ---

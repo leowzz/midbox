@@ -251,6 +251,13 @@ func (c *amqpConn) sendBasicGetOk(channel uint16, deliveryTag uint64, msg *Messa
 }
 
 func (c *amqpConn) sendConnectionClose(code uint16, text string, classID, methodID uint16) error {
+	if code != ReplySuccess && c.broker.logger.Active() {
+		c.broker.logger.WarnLimited("connection.error", fmt.Sprintf("AMQP connection error %d: %s", code, text), map[string]any{
+			"reply_code": int(code),
+			"reply_text": text,
+			"channel":    0,
+		})
+	}
 	var w Writer
 	w.MethodHeader(ClassConnection, MethodConnectionClose)
 	w.U16(code)
@@ -261,6 +268,13 @@ func (c *amqpConn) sendConnectionClose(code uint16, text string, classID, method
 }
 
 func (c *amqpConn) sendChannelClose(channel uint16, code uint16, text string, classID, methodID uint16) error {
+	if code != ReplySuccess && c.broker.logger.Active() {
+		c.broker.logger.WarnLimited("channel.error", fmt.Sprintf("AMQP channel %d error %d: %s", channel, code, text), map[string]any{
+			"reply_code": int(code),
+			"reply_text": text,
+			"channel":    int(channel),
+		})
+	}
 	var w Writer
 	w.MethodHeader(ClassChannel, MethodChannelClose)
 	w.U16(code)
@@ -347,7 +361,30 @@ func (c *amqpConn) handshake() bool {
 	_, _ = r.ShortStr() // locale
 
 	// MidBox dev mode enforces no authentication: accept any mechanism and credentials.
-	user, _, _ := parseAuthResponse(mechanism, authResp)
+	user, pass, ok := parseAuthResponse(mechanism, authResp)
+	logUser := user
+	if logUser == "" {
+		logUser = "anonymous"
+	}
+	if !c.broker.checkAuth(mechanism, user, pass) {
+		c.broker.errorCount.Add(1)
+		if c.broker.logger.Active() {
+			c.broker.logger.WarnLimited("auth.failed", fmt.Sprintf("AMQP authentication failed for user %q via %s", logUser, mechanism), map[string]any{
+				"mechanism":   mechanism,
+				"username":    logUser,
+				"remote_addr": c.remoteAddr,
+			})
+		}
+		_ = c.sendConnectionClose(ReplyAccessRefused, "ACCESS_REFUSED - login refused", ClassConnection, MethodConnectionStartOk)
+		return false
+	}
+	if !ok && c.broker.logger.Active() {
+		c.broker.logger.WarnLimited("auth.failed", fmt.Sprintf("malformed AMQP auth payload for user %q via %s", logUser, mechanism), map[string]any{
+			"mechanism":   mechanism,
+			"username":    logUser,
+			"remote_addr": c.remoteAddr,
+		})
+	}
 	if user == "" {
 		user = "anonymous"
 	}
