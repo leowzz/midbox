@@ -11,6 +11,7 @@ import { formatRetentionLabel } from "./utils";
 interface QuickStartTabProps {
   host: string;
   port: number;
+  grpcPort?: number;
   endpoint: string;
   summary: OtlpSummary | null;
   snippetLang: SnippetLang;
@@ -24,6 +25,7 @@ interface QuickStartTabProps {
 export function QuickStartTab({
   host,
   port,
+  grpcPort,
   endpoint,
   summary,
   snippetLang,
@@ -34,6 +36,13 @@ export function QuickStartTab({
   onCopy,
 }: QuickStartTabProps) {
   const wt = useScopedT(otlpMessages);
+
+  const grpcEndpoint = useMemo(() => {
+    if (summary?.grpc_addr) return summary.grpc_addr;
+    if (summary?.grpc_port === 0) return "";
+    const resolved = summary?.grpc_port ?? grpcPort;
+    return resolved && resolved > 0 ? `${host}:${resolved}` : "";
+  }, [grpcPort, host, summary]);
 
   const snippets = useMemo<Record<SnippetLang, string>>(() => {
     const nowNs = `${Date.now()}000000`;
@@ -209,6 +218,9 @@ sdk.start();`,
               { key: wt("tab.traces"), value: `${endpoint}/v1/traces` },
               { key: wt("tab.metrics"), value: `${endpoint}/v1/metrics` },
               { key: wt("tab.logs"), value: `${endpoint}/v1/logs` },
+              ...(grpcEndpoint ? [{ key: "OTLP/gRPC", value: grpcEndpoint }] : []),
+              { key: "Prometheus Remote Write", value: `${endpoint}/api/v1/write` },
+              { key: "Loki Push", value: `${endpoint}/loki/api/v1/push` },
               { key: wt("quickstart.signalHealth"), value: `${endpoint}/health` },
             ]}
           />

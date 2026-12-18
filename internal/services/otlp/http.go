@@ -16,6 +16,8 @@ const maxOTLPBodyBytes = 32 << 20 // 32 MiB
 type httpHandler struct {
 	store       *Store
 	selfMonitor bool
+	grpcPort    int
+	grpcAddr    string
 	logger      *core.ServiceLogger
 	onOp        func()
 	onErr       func()
@@ -65,6 +67,18 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleLogs(w, r)
+	case "/api/v1/write", "/prom/api/v1/write":
+		if r.Method != http.MethodPost {
+			h.writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("POST required for %s", r.URL.Path))
+			return
+		}
+		h.handlePromRemoteWrite(w, r)
+	case "/loki/api/v1/push":
+		if r.Method != http.MethodPost {
+			h.writeError(w, http.StatusMethodNotAllowed, "POST required for /loki/api/v1/push")
+			return
+		}
+		h.handleLokiPush(w, r)
 	default:
 		h.writeError(w, http.StatusNotFound, fmt.Sprintf("unknown endpoint %s", r.URL.Path))
 	}
@@ -72,19 +86,35 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *httpHandler) handleHealth(w http.ResponseWriter) {
 	spans, traces, metrics, logs := h.store.Counts()
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":       "ok",
-		"service":      "midbox-otlp",
-		"protocol":     "OTLP/HTTP",
-		"endpoints":    []string{"/v1/traces", "/v1/metrics", "/v1/logs"},
+	protocol := "OTLP/HTTP"
+	if h.grpcPort > 0 {
+		protocol = "OTLP/HTTP + gRPC"
+	}
+	payload := map[string]any{
+		"status":   "ok",
+		"service":  "midbox-otlp",
+		"protocol": protocol,
+		"endpoints": []string{
+			"/v1/traces",
+			"/v1/metrics",
+			"/v1/logs",
+			"/api/v1/write",
+			"/prom/api/v1/write",
+			"/loki/api/v1/push",
+		},
+		"grpc_port":    h.grpcPort,
 		"spans":        spans,
 		"traces":       traces,
 		"metrics":      metrics,
 		"logs":         logs,
 		"self_monitor": h.selfMonitor,
-	})
+	}
+	if h.grpcAddr != "" {
+		payload["grpc_addr"] = h.grpcAddr
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func (h *httpHandler) handleTraces(w http.ResponseWriter, r *http.Request) {

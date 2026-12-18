@@ -571,6 +571,7 @@ export default function OtlpWorkbench({
         <QuickStartTab
           host={service.host}
           port={service.port}
+          grpcPort={typeof service.options?.grpc_port === "number" ? service.options.grpc_port : 4317}
           endpoint={endpoint}
           summary={summary}
           snippetLang={snippetLang}

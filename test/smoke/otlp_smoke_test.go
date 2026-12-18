@@ -3,6 +3,8 @@ package smoke
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/snappy"
 )
 
 func smokePBVarint(b []byte, v uint64) []byte {
@@ -151,7 +155,9 @@ func otlpPost(t *testing.T, client *http.Client, url, contentType string, body [
 func TestSmokeOTLP(t *testing.T) {
 	env := startEnv(t)
 
+	grpcPort := allocFreePort(t)
 	addr := env.startService(t, "otlp", map[string]any{
+		"grpc_port":           grpcPort,
 		"self_monitor":        true,
 		"scrape_interval_sec": 1,
 		"max_spans":           5000,
@@ -160,12 +166,16 @@ func TestSmokeOTLP(t *testing.T) {
 		"persist":             true,
 	})
 	base := "http://" + addr
+	grpcAddr := fmt.Sprintf("127.0.0.1:%d", grpcPort)
+	waitTCPReady(t, grpcAddr)
 	client := &http.Client{Timeout: 10 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 
 	jsonTraceID := "11111111111111111111111111111111"
 	pbTraceID := "22222222222222222222222222222222"
 	pbSpanID := "2222222222222222"
+	grpcTraceID := "33333333333333333333333333333333"
+	grpcTLSTraceID := "44444444444444444444444444444444"
 
 	t.Run("protocol/json_gzip_protobuf", func(t *testing.T) {
 		// GET /health and GET /
@@ -275,6 +285,190 @@ func TestSmokeOTLP(t *testing.T) {
 		st, hdr, _ = otlpPost(t, client, base+"/v1/logs", "application/x-protobuf", pbLog, false)
 		if st != http.StatusOK || !strings.Contains(hdr.Get("Content-Type"), "application/x-protobuf") {
 			t.Fatalf("protobuf /v1/logs failed: %d ct=%s", st, hdr.Get("Content-Type"))
+		}
+	})
+
+	t.Run("protocol/grpc_h2c_and_tls", func(t *testing.T) {
+		// Fetch Dev Root CA for TLS HTTP/2 verification on the same gRPC port.
+		caResp, err := env.httpClient.Get(env.consoleURL + "/api/tls/ca.crt")
+		if err != nil {
+			t.Fatalf("GET /api/tls/ca.crt: %v", err)
+		}
+		caPEM, _ := io.ReadAll(caResp.Body)
+		caResp.Body.Close()
+		caPool := x509.NewCertPool()
+		if !caPool.AppendCertsFromPEM(caPEM) {
+			t.Fatalf("parse dev ca pem")
+		}
+
+		h2cProtos := new(http.Protocols)
+		h2cProtos.SetUnencryptedHTTP2(true)
+		h2cClient := &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{Protocols: h2cProtos},
+		}
+		t.Cleanup(h2cClient.CloseIdleConnections)
+
+		h2TLSProtos := new(http.Protocols)
+		h2TLSProtos.SetHTTP2(true)
+		h2TLSClient := &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				Protocols: h2TLSProtos,
+				TLSClientConfig: &tls.Config{
+					RootCAs:    caPool,
+					ServerName: "127.0.0.1",
+					MinVersion: tls.VersionTLS12,
+				},
+			},
+		}
+		t.Cleanup(h2TLSClient.CloseIdleConnections)
+
+		sendGRPC := func(c *http.Client, url string, pb []byte, useGzip bool) (*http.Response, []byte) {
+			t.Helper()
+			var flag byte
+			body := pb
+			if useGzip {
+				flag = 1
+				var buf bytes.Buffer
+				gw := gzip.NewWriter(&buf)
+				_, _ = gw.Write(pb)
+				_ = gw.Close()
+				body = buf.Bytes()
+			}
+			frame := make([]byte, 5+len(body))
+			frame[0] = flag
+			binary.BigEndian.PutUint32(frame[1:5], uint32(len(body)))
+			copy(frame[5:], body)
+
+			req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(frame))
+			if err != nil {
+				t.Fatalf("new grpc req: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/grpc")
+			req.Header.Set("TE", "trailers")
+			if useGzip {
+				req.Header.Set("Grpc-Encoding", "gzip")
+			}
+			resp, err := c.Do(req)
+			if err != nil {
+				t.Fatalf("do grpc %s: %v", url, err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			return resp, raw
+		}
+
+		now := uint64(time.Now().UnixNano())
+		// Plaintext h2c: Traces, Metrics (gzip), Logs
+		r, body := sendGRPC(h2cClient, "http://"+grpcAddr+"/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+			smokeBuildTracePB(grpcTraceID, "3333333333333333", "smoke-grpc-svc", "GRPC h2c.Export", now, now+18_000_000), false)
+		if r.ProtoMajor != 2 || r.StatusCode != http.StatusOK || r.Trailer.Get("Grpc-Status") != "0" || !bytes.Equal(body, []byte{0, 0, 0, 0, 0}) {
+			t.Fatalf("h2c trace failed: proto=%d status=%d trailer=%v body=%x", r.ProtoMajor, r.StatusCode, r.Trailer, body)
+		}
+		r, _ = sendGRPC(h2cClient, "http://"+grpcAddr+"/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+			smokeBuildMetricPB("smoke-grpc-svc", "smoke.grpc.latency", 21.5, now), true)
+		if r.Trailer.Get("Grpc-Status") != "0" {
+			t.Fatalf("h2c gzip metric failed: trailer=%v", r.Trailer)
+		}
+		r, _ = sendGRPC(h2cClient, "http://"+grpcAddr+"/opentelemetry.proto.collector.logs.v1.LogsService/Export",
+			smokeBuildLogPB("smoke-grpc-svc", grpcTraceID, "3333333333333333", "smoke grpc h2c log", now), false)
+		if r.Trailer.Get("Grpc-Status") != "0" {
+			t.Fatalf("h2c log failed: trailer=%v", r.Trailer)
+		}
+
+		// TLS HTTP/2 (h2 ALPN) on the same gRPC port
+		r, body = sendGRPC(h2TLSClient, "https://"+grpcAddr+"/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+			smokeBuildTracePB(grpcTLSTraceID, "4444444444444444", "smoke-grpc-tls-svc", "GRPC tls.Export", now, now+9_000_000), true)
+		if r.ProtoMajor != 2 || r.TLS == nil || r.TLS.NegotiatedProtocol != "h2" || r.Trailer.Get("Grpc-Status") != "0" || !bytes.Equal(body, []byte{0, 0, 0, 0, 0}) {
+			t.Fatalf("tls h2 trace failed: proto=%d tls=%v trailer=%v body=%x", r.ProtoMajor, r.TLS, r.Trailer, body)
+		}
+
+		// Verify gRPC data is queryable via Inspector
+		detail := env.inspect(t, "otlp", "trace", map[string]any{"trace_id": grpcTraceID})
+		if int(detail["span_count"].(float64)) != 1 {
+			t.Fatalf("expected grpc h2c trace, got %+v", detail)
+		}
+		tlsDetail := env.inspect(t, "otlp", "trace", map[string]any{"trace_id": grpcTLSTraceID})
+		if int(tlsDetail["span_count"].(float64)) != 1 {
+			t.Fatalf("expected grpc tls trace, got %+v", tlsDetail)
+		}
+		mPts := env.inspect(t, "otlp", "metrics", map[string]any{"name": "smoke.grpc.latency"})
+		if len(mPts["points"].([]any)) != 1 {
+			t.Fatalf("expected grpc metric point, got %+v", mPts)
+		}
+	})
+
+	t.Run("protocol/prometheus_remote_write_and_loki_push", func(t *testing.T) {
+		nowMs := time.Now().UnixMilli()
+		// 1. Prometheus Remote Write (Snappy protobuf) -> POST /api/v1/write
+		var lbl1, lbl2, lbl3, smp, ts, wr []byte
+		lbl1 = smokePBString(smokePBString(nil, 1, "__name__"), 2, "smoke_prom_requests_total")
+		lbl2 = smokePBString(smokePBString(nil, 1, "service_name"), 2, "smoke-prom-svc")
+		lbl3 = smokePBString(smokePBString(nil, 1, "method"), 2, "POST")
+		smp = smokePBFixed64(nil, 1, math.Float64bits(314.0))
+		smp = smokePBTag(smp, 2, 0)
+		smp = smokePBVarint(smp, uint64(nowMs))
+		ts = smokePBBytes(ts, 1, lbl1)
+		ts = smokePBBytes(ts, 1, lbl2)
+		ts = smokePBBytes(ts, 1, lbl3)
+		ts = smokePBBytes(ts, 2, smp)
+		wr = smokePBBytes(nil, 1, ts)
+
+		promReq, _ := http.NewRequest(http.MethodPost, base+"/api/v1/write", bytes.NewReader(snappy.Encode(nil, wr)))
+		promReq.Header.Set("Content-Type", "application/x-protobuf")
+		promReq.Header.Set("Content-Encoding", "snappy")
+		promResp, err := client.Do(promReq)
+		if err != nil {
+			t.Fatalf("POST /api/v1/write: %v", err)
+		}
+		promResp.Body.Close()
+		if promResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("expected 204 for /api/v1/write, got %d", promResp.StatusCode)
+		}
+
+		promPts := env.inspect(t, "otlp", "metrics", map[string]any{"name": "smoke_prom_requests_total"})
+		pts := promPts["points"].([]any)
+		if len(pts) != 1 || pts[0].(map[string]any)["service"] != "smoke-prom-svc" || pts[0].(map[string]any)["value"].(float64) != 314.0 {
+			t.Fatalf("unexpected prom metric points: %+v", promPts)
+		}
+
+		// 2. Loki Push JSON -> POST /loki/api/v1/push
+		lokiJSON := fmt.Sprintf(`{"streams":[{"stream":{"service_name":"smoke-loki-json","level":"error"},"values":[["%d","loki json smoke error"]]}]}`, time.Now().UnixNano())
+		st, _, raw := otlpPost(t, client, base+"/loki/api/v1/push", "application/json", []byte(lokiJSON), true)
+		if st != http.StatusNoContent {
+			t.Fatalf("gzip loki json push failed: status=%d body=%s", st, raw)
+		}
+
+		// 3. Loki Push Snappy Protobuf (Promtail/Alloy format) -> POST /loki/api/v1/push
+		var pbTS, pbEntry, pbStream, pbPush []byte
+		pbTS = smokePBVarint(smokePBTag(pbTS, 1, 0), uint64(time.Now().Unix()))
+		pbTS = smokePBVarint(smokePBTag(pbTS, 2, 0), 500000000)
+		pbEntry = smokePBBytes(pbEntry, 1, pbTS)
+		pbEntry = smokePBString(pbEntry, 2, "loki snappy protobuf smoke warn")
+		pbStream = smokePBString(pbStream, 1, `{app="smoke-loki-pb", level="warn"}`)
+		pbStream = smokePBBytes(pbStream, 2, pbEntry)
+		pbPush = smokePBBytes(pbPush, 1, pbStream)
+
+		lokiPBReq, _ := http.NewRequest(http.MethodPost, base+"/loki/api/v1/push", bytes.NewReader(snappy.Encode(nil, pbPush)))
+		lokiPBReq.Header.Set("Content-Type", "application/x-protobuf")
+		lokiPBResp, err := client.Do(lokiPBReq)
+		if err != nil {
+			t.Fatalf("POST /loki/api/v1/push snappy pb: %v", err)
+		}
+		lokiPBResp.Body.Close()
+		if lokiPBResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("expected 204 for loki snappy pb, got %d", lokiPBResp.StatusCode)
+		}
+
+		lokiJSONLogs := env.inspect(t, "otlp", "logs", map[string]any{"service": "smoke-loki-json"})
+		if len(lokiJSONLogs["logs"].([]any)) != 1 {
+			t.Fatalf("expected 1 loki json log, got %+v", lokiJSONLogs)
+		}
+		lokiPBLogs := env.inspect(t, "otlp", "logs", map[string]any{"service": "smoke-loki-pb"})
+		pbLogs := lokiPBLogs["logs"].([]any)
+		if len(pbLogs) != 1 || pbLogs[0].(map[string]any)["severity_text"] != "WARN" {
+			t.Fatalf("expected 1 WARN loki protobuf log, got %+v", lokiPBLogs)
 		}
 	})
 
@@ -502,15 +696,29 @@ func TestSmokeOTLP(t *testing.T) {
 		if len(lRes["logs"].([]any)) != 1 {
 			t.Fatalf("gzip log lost after restart: %+v", lRes)
 		}
+		grpcDetail := env.inspect(t, "otlp", "trace", map[string]any{"trace_id": grpcTraceID})
+		if int(grpcDetail["span_count"].(float64)) != 1 {
+			t.Fatalf("grpc trace lost after restart: %+v", grpcDetail)
+		}
+		promPts := env.inspect(t, "otlp", "metrics", map[string]any{"name": "smoke_prom_requests_total"})
+		if len(promPts["points"].([]any)) != 1 {
+			t.Fatalf("prometheus remote write metric lost after restart: %+v", promPts)
+		}
+		lokiLogs := env.inspect(t, "otlp", "logs", map[string]any{"service": "smoke-loki-pb"})
+		if len(lokiLogs["logs"].([]any)) != 1 {
+			t.Fatalf("loki push log lost after restart: %+v", lokiLogs)
+		}
 
-		// Verify health endpoint responds cleanly after restart
+		// Verify health endpoint responds cleanly after restart and reports grpc_port
 		resp, err := client.Get(base + "/health")
 		if err != nil {
 			t.Fatalf("post-restart GET /health: %v", err)
 		}
+		var health map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&health)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("post-restart health status=%d", resp.StatusCode)
+		if resp.StatusCode != http.StatusOK || int(health["grpc_port"].(float64)) != grpcPort {
+			t.Fatalf("post-restart health unexpected: status=%d body=%+v", resp.StatusCode, health)
 		}
 	})
 }

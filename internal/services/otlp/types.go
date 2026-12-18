@@ -84,6 +84,8 @@ type SummaryResult struct {
 	RetentionHours    int      `json:"retention_hours"`
 	Persist           bool     `json:"persist"`
 	StorageBytes      int64    `json:"storage_bytes"`
+	GRPCPort          int      `json:"grpc_port"`
+	GRPCAddr          string   `json:"grpc_addr,omitempty"`
 }
 
 // TraceSummary represents a grouped trace row in the Traces list view.
@@ -212,6 +214,7 @@ type SelfDashboardResult struct {
 	RetentionHours    int                            `json:"retention_hours"`
 	Window            string                         `json:"window"`
 	OtlpAddr          string                         `json:"otlp_addr"`
+	GRPCAddr          string                         `json:"grpc_addr,omitempty"`
 	Process           map[string]SelfDashboardSeries `json:"process"`
 	Services          []SelfDashboardService         `json:"services"`
 	RecentTraces      []TraceSummary                 `json:"recent_traces"`

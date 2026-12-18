@@ -13,8 +13,9 @@ import (
 	"github.com/leo/midbox/internal/core"
 )
 
-// Service implements an embedded OTLP/HTTP telemetry receiver (traces, metrics, logs)
-// with bounded ring stores, JSONL WAL persistence, and MidBox self-monitoring integration.
+// Service implements an embedded OTLP/HTTP & OTLP/gRPC telemetry receiver (traces, metrics, logs)
+// with Prometheus Remote Write, Loki Push compatibility, bounded ring stores, JSONL WAL persistence,
+// and MidBox self-monitoring integration.
 type Service struct {
 	mu                sync.Mutex
 	opts              core.StartOptions
@@ -22,6 +23,12 @@ type Service struct {
 	handler           *httpHandler
 	server            *http.Server
 	listener          net.Listener
+	grpcHandler       *grpcHandler
+	grpcServer        *http.Server
+	grpcListener      net.Listener
+	grpcPortOpt       int
+	grpcPort          int
+	grpcAddr          string
 	selfMonitor       bool
 	scrapeIntervalSec int
 	maxSpans          int
@@ -59,12 +66,19 @@ func (s *Service) Meta() core.ServiceMeta {
 		DisplayName: "OTLP Telemetry",
 		Category:    "observability",
 		Engine:      "Ring Store + JSONL WAL",
-		Protocol:    "OTLP/HTTP",
+		Protocol:    "OTLP/HTTP + gRPC",
 		DefaultHost: "127.0.0.1",
 		DefaultPort: 4318,
 		Workbench:   "observability",
-		Description: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
+		Description: "Embedded OpenTelemetry OTLP/HTTP & OTLP/gRPC receiver (JSON & Protobuf) with Prometheus Remote Write, Loki Push, and MidBox self-monitoring.",
 		Options: []core.OptionSpec{
+			{
+				Key:         "grpc_port",
+				Label:       "OTLP/gRPC Port",
+				Type:        "int",
+				Default:     DefaultGRPCPort,
+				Description: "TCP port for OTLP/gRPC (HTTP/2 h2c & TLS) receiver (default 4317; 0 disables gRPC).",
+			},
 			{
 				Key:         "self_monitor",
 				Label:       "MidBox Self-Monitoring",
@@ -126,6 +140,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
+	s.grpcPortOpt = clampInt(optInt(opts.Options, "grpc_port", DefaultGRPCPort), 0, 65535)
 	s.selfMonitor = optBool(opts.Options, "self_monitor", true)
 	s.scrapeIntervalSec = clampInt(optInt(opts.Options, "scrape_interval_sec", 5), 1, 300)
 	s.maxSpans = clampInt(optInt(opts.Options, "max_spans", 50000), 100, 500000)
@@ -147,6 +162,66 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 	store.SetLogger(opts.Logger)
 
+	host := opts.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	addr := fmt.Sprintf("%s:%d", host, opts.Port)
+	rawLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = store.Close()
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	actualHTTPPort := opts.Port
+	if ta, ok := rawLn.Addr().(*net.TCPAddr); ok {
+		actualHTTPPort = ta.Port
+	}
+	ln := core.WrapAutoTLSListener(rawLn, core.ResolveServerTLSConfig(opts.TLSConfig, "http/1.1"))
+
+	connState := func(_ net.Conn, st http.ConnState) {
+		switch st {
+		case http.StateNew:
+			s.conns.Add(1)
+		case http.StateHijacked, http.StateClosed:
+			s.conns.Add(-1)
+		}
+	}
+
+	var (
+		grpcH    *grpcHandler
+		grpcLn   net.Listener
+		grpcSrv  *http.Server
+		grpcPort int
+		grpcAddr string
+	)
+	if s.grpcPortOpt > 0 {
+		rawGRPCLn, boundPort, err := listenGRPC(host, s.grpcPortOpt, actualHTTPPort, opts.Logger)
+		if err != nil {
+			_ = rawLn.Close()
+			_ = store.Close()
+			return err
+		}
+		grpcPort = boundPort
+		grpcAddr = fmt.Sprintf("%s:%d", host, boundPort)
+		grpcLn = core.WrapAutoTLSListener(rawGRPCLn, core.ResolveServerTLSConfig(opts.TLSConfig, "h2", "http/1.1"))
+		grpcH = newGRPCHandler(
+			store,
+			opts.Logger,
+			func() { s.totalOps.Add(1) },
+			func() { s.errorCount.Add(1) },
+		)
+		grpcProtos := new(http.Protocols)
+		grpcProtos.SetHTTP1(true)
+		grpcProtos.SetHTTP2(true)
+		grpcProtos.SetUnencryptedHTTP2(true)
+		grpcSrv = &http.Server{
+			Handler:           grpcH,
+			Protocols:         grpcProtos,
+			ReadHeaderTimeout: 10 * time.Second,
+			ConnState:         connState,
+		}
+	}
+
 	handler := newHTTPHandler(
 		store,
 		s.selfMonitor,
@@ -154,32 +229,24 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		func() { s.errorCount.Add(1) },
 	)
 	handler.logger = opts.Logger
-
-	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
-	rawLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		_ = store.Close()
-		return fmt.Errorf("listen %s: %w", addr, err)
-	}
-	ln := core.WrapAutoTLSListener(rawLn, core.ResolveServerTLSConfig(opts.TLSConfig, "http/1.1"))
+	handler.grpcPort = grpcPort
+	handler.grpcAddr = grpcAddr
 
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ConnState: func(_ net.Conn, st http.ConnState) {
-			switch st {
-			case http.StateNew:
-				s.conns.Add(1)
-			case http.StateHijacked, http.StateClosed:
-				s.conns.Add(-1)
-			}
-		},
+		ConnState:         connState,
 	}
 
 	s.store = store
 	s.handler = handler
 	s.listener = ln
 	s.server = srv
+	s.grpcHandler = grpcH
+	s.grpcListener = grpcLn
+	s.grpcServer = grpcSrv
+	s.grpcPort = grpcPort
+	s.grpcAddr = grpcAddr
 	s.startedAt = time.Now()
 	s.conns.Store(0)
 	stopCh := make(chan struct{})
@@ -193,6 +260,15 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 			s.errorCount.Add(1)
 		}
 	}()
+	if grpcSrv != nil && grpcLn != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			if err := grpcSrv.Serve(grpcLn); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				s.errorCount.Add(1)
+			}
+		}()
+	}
 	go s.opsMeterLoop(stopCh)
 	go s.retentionSweeperLoop(stopCh, store)
 
@@ -207,18 +283,41 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	close(s.stopCh)
 	srv := s.server
+	grpcSrv := s.grpcServer
 	store := s.store
 	s.server = nil
 	s.listener = nil
 	s.handler = nil
+	s.grpcServer = nil
+	s.grpcListener = nil
+	s.grpcHandler = nil
+	s.grpcPort = 0
+	s.grpcAddr = ""
 	s.store = nil
 	s.mu.Unlock()
 
+	shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	var shutWG sync.WaitGroup
 	if srv != nil {
-		shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = srv.Shutdown(shutCtx)
-		cancel()
+		shutWG.Add(1)
+		go func() {
+			defer shutWG.Done()
+			if err := srv.Shutdown(shutCtx); err != nil {
+				_ = srv.Close()
+			}
+		}()
 	}
+	if grpcSrv != nil {
+		shutWG.Add(1)
+		go func() {
+			defer shutWG.Done()
+			if err := grpcSrv.Shutdown(shutCtx); err != nil {
+				_ = grpcSrv.Close()
+			}
+		}()
+	}
+	shutWG.Wait()
+	cancel()
 
 	done := make(chan struct{})
 	go func() {
@@ -290,6 +389,8 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	scrapeSec := s.scrapeIntervalSec
 	retentionHours := s.retentionHours
 	persist := s.persist
+	grpcPort := s.grpcPort
+	grpcAddr := s.grpcAddr
 	running := s.running.Load()
 	s.mu.Unlock()
 
@@ -315,12 +416,41 @@ func (s *Service) Metrics() core.ServiceMetrics {
 			"traces":              traces,
 			"metrics":             metricsCount,
 			"logs":                logs,
+			"grpc_port":           grpcPort,
+			"grpc_addr":           grpcAddr,
 			"self_monitor":        selfMon,
 			"scrape_interval_sec": scrapeSec,
 			"retention_hours":     retentionHours,
 			"persist":             persist,
 		},
 	}
+}
+
+// Addr returns the bound OTLP/HTTP TCP address.
+func (s *Service) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener != nil {
+		return s.listener.Addr().String()
+	}
+	return fmt.Sprintf("%s:%d", s.opts.Host, s.opts.Port)
+}
+
+// GRPCAddr returns the bound OTLP/gRPC TCP address, or empty string if gRPC is disabled.
+func (s *Service) GRPCAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grpcListener != nil {
+		return s.grpcListener.Addr().String()
+	}
+	return s.grpcAddr
+}
+
+// GRPCPort returns the bound OTLP/gRPC TCP port, or 0 if gRPC is disabled.
+func (s *Service) GRPCPort() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.grpcPort
 }
 
 func (s *Service) acquireStore() (*Store, func()) {

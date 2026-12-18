@@ -26,6 +26,8 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	scrapeSec := s.scrapeIntervalSec
 	host := s.opts.Host
 	port := s.opts.Port
+	grpcPort := s.grpcPort
+	grpcAddr := s.grpcAddr
 	logger := s.opts.Logger
 	var listenerAddr string
 	if s.listener != nil {
@@ -45,7 +47,10 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "", "summary":
-		return store.Summary(selfMon, scrapeSec), nil
+		sum := store.Summary(selfMon, scrapeSec)
+		sum.GRPCPort = grpcPort
+		sum.GRPCAddr = grpcAddr
+		return sum, nil
 
 	case "self_dashboard":
 		limit := optInt(params, "limit", 120)
@@ -55,7 +60,9 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		if err != nil {
 			return nil, err
 		}
-		return store.QuerySelfDashboard(selfMon, scrapeSec, otlpAddr, project, window, limit, recentLimit, sinceNs), nil
+		dash := store.QuerySelfDashboard(selfMon, scrapeSec, otlpAddr, project, window, limit, recentLimit, sinceNs)
+		dash.GRPCAddr = grpcAddr
+		return dash, nil
 
 	case "traces":
 		service := optString(params, "service", "")

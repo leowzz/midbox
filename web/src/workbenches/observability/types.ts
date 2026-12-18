@@ -11,6 +11,8 @@ export interface OtlpSummary {
   retention_hours?: number;
   persist: boolean;
   storage_bytes: number;
+  grpc_port?: number;
+  grpc_addr?: string;
 }
 
 export interface OtlpTraceSummary {
