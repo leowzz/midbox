@@ -137,13 +137,14 @@ midbox config set postgres --set binary_dir=/opt/homebrew/opt/postgresql@18/bin 
 
 ```text
 <data_dir>/<namespace>/postgres/
-├── active/                 # 当前正在运行的 PGDATA（0700 权限）
-├── tls/                    # 从 MidBox Dev Root CA 导出的 server.crt / server.key (0600)
-└── snapshots/
-    ├── meta.json           # 原子持久化的快照索引（名称、时间、体积、clone_mode、当前激活标记）
-    ├── clean/              # 首次 initdb + 默认库就绪后自动拍摄的系统基线快照
-    ├── _last/              # 每次执行回滚前自动保存的保护快照
-    └── <your-snapshot>/    # 用户/脚本创建的命名快照
+└── v18/                        # 按主版本统一隔离（v18 / v17 / v16）
+    ├── active/                 # 当前正在运行的 PGDATA（0700 权限）
+    ├── tls/                    # 从 MidBox Dev Root CA 导出的 server.crt / server.key (0600)
+    └── snapshots/
+        ├── meta.json           # 原子持久化的快照索引（名称、时间、体积、clone_mode、当前激活标记）
+        ├── clean/              # 首次 initdb + 默认库就绪后自动拍摄的系统基线快照
+        ├── _last/              # 每次执行回滚前自动保存的保护快照
+        └── <your-snapshot>/    # 用户/脚本创建的命名快照（含切换版本前的 pre-v* 自动快照）
 ```
 
 **跨平台克隆策略**：
@@ -209,7 +210,7 @@ midbox snapshot delete postgres seeded-v1
 | `shared_buffers` | string | `32MB` | 开发态共享缓冲区大小 |
 | `max_connections` | int (`5-1000`) | `50` | 最大并发连接数 |
 
-> **跨大版本切换提示**：PostgreSQL 的 `PGDATA` 磁盘格式不跨大版本兼容（例如不能直接用 PG 18 启动 PG 16 初始化出来的 `active/`）。如需在同一实例下验证多个主版本，建议为不同版本新建独立命名空间（如 `midbox ns create pg16`）。
+> **跨大版本切换说明**：每个主版本的数据与快照统一独立存放在 `<data_dir>/<ns>/postgres/v<major>/`（如 `v18/`、`v17/`、`v16/`），切版本前还会自动为原版本拍摄 `pre-v<target>-<timestamp>` 保护快照，切换或切回原版本时数据和快照互不覆盖。
 
 ### 6.2 Inspector 动作清单（`midbox inspect postgres <action>`）
 

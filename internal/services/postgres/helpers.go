@@ -133,23 +133,56 @@ func majorVersionToken(version string) string {
 	return v
 }
 
-// resolveVersionDataDir keeps backward compatibility with an existing baseDataDir/active
-// when its PG_VERSION matches targetVersion, and isolates incompatible major versions into
-// baseDataDir/v<major> so switching PostgreSQL 18 <-> 17 <-> 16 works seamlessly without
-// colliding PGDATA formats or losing earlier snapshots.
+// resolveVersionDataDir stores each PostgreSQL major version under baseDataDir/v<major>
+// (e.g. v18, v17, v16) so every version has a symmetric, isolated active/ + snapshots/
+// layout. If a legacy root layout (baseDataDir/active/PG_VERSION) exists from an earlier
+// release and is not currently running, it is migrated atomically into baseDataDir/v<legacyMajor>.
 func resolveVersionDataDir(baseDataDir, targetVersion string) string {
 	targetMajor := majorVersionToken(targetVersion)
 	if targetMajor == "" {
 		return baseDataDir
 	}
-	raw, err := os.ReadFile(filepath.Join(baseDataDir, "active", "PG_VERSION"))
-	if err != nil {
-		// Base directory has not been initialized yet; let the first chosen version use it directly.
-		return baseDataDir
-	}
-	existingMajor := majorVersionToken(string(raw))
-	if existingMajor == "" || existingMajor == targetMajor {
-		return baseDataDir
-	}
+	migrateLegacyRootDataDir(baseDataDir)
 	return filepath.Join(baseDataDir, "v"+targetMajor)
+}
+
+func migrateLegacyRootDataDir(baseDataDir string) {
+	legacyActive := filepath.Join(baseDataDir, "active")
+	raw, err := os.ReadFile(filepath.Join(legacyActive, "PG_VERSION"))
+	if err != nil {
+		return
+	}
+	legacyMajor := majorVersionToken(string(raw))
+	if legacyMajor == "" {
+		return
+	}
+	// Do not move a live cluster's active directory while postmaster.pid points to an active process.
+	if pidData, err := os.ReadFile(filepath.Join(legacyActive, "postmaster.pid")); err == nil {
+		firstLine := strings.TrimSpace(strings.SplitN(string(pidData), "\n", 2)[0])
+		if pid, parseErr := strconv.Atoi(firstLine); parseErr == nil && pid > 0 {
+			info := inspectExistingPID(pid, legacyActive)
+			if info.alive && info.isSamePostgres {
+				return
+			}
+		}
+	}
+
+	destDir := filepath.Join(baseDataDir, "v"+legacyMajor)
+	if _, err := os.Stat(filepath.Join(destDir, "active", "PG_VERSION")); err == nil {
+		return
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return
+	}
+	for _, sub := range []string{"active", "snapshots", "tls"} {
+		src := filepath.Join(baseDataDir, sub)
+		dst := filepath.Join(destDir, sub)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		_ = os.Rename(src, dst)
+	}
 }

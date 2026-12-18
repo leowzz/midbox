@@ -230,34 +230,51 @@ func TestCleanStalePostmasterPIDReusedPID(t *testing.T) {
 func TestResolveVersionDataDir(t *testing.T) {
 	base := t.TempDir()
 
-	// Uninitialized base dir -> uses base dir directly.
-	if got := resolveVersionDataDir(base, "18"); got != base {
-		t.Fatalf("expected %q for uninitialized dir, got %q", base, got)
+	// Fresh base dir -> always uses explicit v<major> subdirectory.
+	want18 := filepath.Join(base, "v18")
+	if got := resolveVersionDataDir(base, "18"); got != want18 {
+		t.Fatalf("expected %q for fresh v18 dir, got %q", want18, got)
 	}
-
-	// Simulate PG 18 already initialized in base/active.
-	activeDir := filepath.Join(base, "active")
-	if err := os.MkdirAll(activeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(activeDir, "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Same major version -> reuses base dir.
-	if got := resolveVersionDataDir(base, "18.7.0"); got != base {
-		t.Fatalf("expected %q for matching major 18, got %q", base, got)
-	}
-	// Different major version -> isolates into base/v16.
 	want16 := filepath.Join(base, "v16")
 	if got := resolveVersionDataDir(base, "16.16.0"); got != want16 {
-		t.Fatalf("expected %q for switched major 16, got %q", want16, got)
+		t.Fatalf("expected %q for v16 dir, got %q", want16, got)
+	}
+
+	// Simulate legacy root layout (base/active + base/snapshots initialized with PG 18).
+	legacyActive := filepath.Join(base, "active")
+	legacySnaps := filepath.Join(base, "snapshots")
+	if err := os.MkdirAll(legacyActive, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacySnaps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyActive, "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacySnaps, "meta.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resolving should migrate legacy root dirs cleanly into base/v18/.
+	if got := resolveVersionDataDir(base, "18.7.0"); got != want18 {
+		t.Fatalf("expected %q after legacy migration, got %q", want18, got)
+	}
+	if _, err := os.Stat(filepath.Join(want18, "active", "PG_VERSION")); err != nil {
+		t.Fatalf("expected migrated PG_VERSION in v18/active: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(want18, "snapshots", "meta.json")); err != nil {
+		t.Fatalf("expected migrated meta.json in v18/snapshots: %v", err)
+	}
+	if _, err := os.Stat(legacyActive); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy base/active to be moved, stat err=%v", err)
 	}
 }
 
 func TestPrepareConfigUpdateAutoSnapshotOnVersionSwitch(t *testing.T) {
 	base := t.TempDir()
-	activeDir := filepath.Join(base, "active")
+	v18Dir := filepath.Join(base, "v18")
+	activeDir := filepath.Join(v18Dir, "active")
 	if err := os.MkdirAll(activeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +291,7 @@ func TestPrepareConfigUpdateAutoSnapshotOnVersionSwitch(t *testing.T) {
 	if err := svc.PrepareConfigUpdate(context.Background(), base, map[string]any{"version": "18"}, map[string]any{"version": "18"}); err != nil {
 		t.Fatalf("same version PrepareConfigUpdate failed: %v", err)
 	}
-	snapMgr := snapshot.NewManager(base)
+	snapMgr := snapshot.NewManager(v18Dir)
 	list, _, err := snapMgr.List()
 	if err != nil {
 		t.Fatal(err)
