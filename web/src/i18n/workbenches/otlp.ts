@@ -33,12 +33,15 @@ const zh = {
 
   // Shared filters & retention
   "filter.allServices": "全部服务",
+  "filter.allComponents": "全部组件",
   "filter.midboxSelf": "midbox（自监控）",
   "filter.allTime": "全部时间",
   "retention.unlimited": "不限",
 
   // Table columns
   "col.service": "服务",
+  "col.component": "组件",
+  "col.event": "事件",
   "col.rootOperation": "根操作",
   "col.status": "状态",
   "col.spans": "Span 数",
@@ -46,6 +49,7 @@ const zh = {
   "col.timestamp": "时间戳",
   "col.distribution": "分布",
   "col.attributes": "属性",
+  "col.keyAttributes": "关键属性",
   "col.severity": "级别",
   "col.message": "消息",
   "col.traceId": "Trace ID",
@@ -106,6 +110,7 @@ const zh = {
   "logs.searchPlaceholder": "搜索日志消息、属性、Trace ID...",
   "logs.countSummary": "{count} 条记录",
   "logs.filterServiceAria": "按服务过滤日志",
+  "logs.filterComponentAria": "按组件过滤日志",
   "logs.filterSeverityAria": "按日志级别过滤",
   "logs.filterWindowAria": "按时间窗口过滤日志",
   "logs.allLevels": "全部级别",
@@ -184,12 +189,15 @@ const en: Record<Key, string> = {
 
   // Shared filters & retention
   "filter.allServices": "All services",
+  "filter.allComponents": "All components",
   "filter.midboxSelf": "midbox (self)",
   "filter.allTime": "All time",
   "retention.unlimited": "Unlimited",
 
   // Table columns
   "col.service": "Service",
+  "col.component": "Component",
+  "col.event": "Event",
   "col.rootOperation": "Root Operation",
   "col.status": "Status",
   "col.spans": "Spans",
@@ -197,6 +205,7 @@ const en: Record<Key, string> = {
   "col.timestamp": "Timestamp",
   "col.distribution": "Distribution",
   "col.attributes": "Attributes",
+  "col.keyAttributes": "Attributes",
   "col.severity": "Severity",
   "col.message": "Message",
   "col.traceId": "Trace ID",
@@ -259,6 +268,7 @@ const en: Record<Key, string> = {
   "logs.searchPlaceholder": "Search log message, attr, trace...",
   "logs.countSummary": "{count} records",
   "logs.filterServiceAria": "Filter logs by service",
+  "logs.filterComponentAria": "Filter logs by component",
   "logs.filterSeverityAria": "Filter logs by severity",
   "logs.filterWindowAria": "Filter logs by time window",
   "logs.allLevels": "All levels",
