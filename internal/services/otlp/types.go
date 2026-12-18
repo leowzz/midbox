@@ -31,6 +31,8 @@ type SpanRecord struct {
 	Attributes         map[string]any `json:"attributes,omitempty"`
 	ResourceAttributes map[string]any `json:"resource_attributes,omitempty"`
 	Events             []SpanEvent    `json:"events,omitempty"`
+
+	resEntry *resourceEntry // unexported ref-counted handle for shared ResourceAttributes
 }
 
 // MetricRecord is the normalized persisted representation of an OTLP metric data point.
@@ -64,6 +66,8 @@ type LogRecord struct {
 	SpanID               string         `json:"span_id,omitempty"`
 	Attributes           map[string]any `json:"attributes,omitempty"`
 	ResourceAttributes   map[string]any `json:"resource_attributes,omitempty"`
+
+	resEntry *resourceEntry // unexported ref-counted handle for shared ResourceAttributes
 }
 
 // SummaryResult is returned by the `summary` inspector action.
@@ -380,7 +384,7 @@ func spanFromInternal(s core.TelemetrySpan) SpanRecord {
 		StatusCode:         normalizeStatusCode(s.StatusCode),
 		StatusMessage:      s.StatusMessage,
 		Attributes:         cloneMap(s.Attributes),
-		ResourceAttributes: cloneMap(s.ResourceAttributes),
+		ResourceAttributes: s.ResourceAttributes,
 		Events:             events,
 	}
 }
@@ -406,8 +410,8 @@ func metricFromInternal(m core.TelemetryMetric) MetricRecord {
 		Sum:                m.Sum,
 		BucketCounts:       append([]uint64(nil), m.BucketCounts...),
 		ExplicitBounds:     append([]float64(nil), m.ExplicitBounds...),
-		Attributes:         cloneMap(m.Attributes),
-		ResourceAttributes: cloneMap(m.ResourceAttributes),
+		Attributes:         m.Attributes,
+		ResourceAttributes: m.ResourceAttributes,
 	}
 }
 
@@ -427,7 +431,7 @@ func logFromInternal(l core.TelemetryLog) LogRecord {
 		TraceID:              strings.ToLower(l.TraceID),
 		SpanID:               strings.ToLower(l.SpanID),
 		Attributes:           cloneMap(l.Attributes),
-		ResourceAttributes:   cloneMap(l.ResourceAttributes),
+		ResourceAttributes:   l.ResourceAttributes,
 	}
 }
 

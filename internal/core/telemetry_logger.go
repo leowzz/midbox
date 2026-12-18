@@ -23,11 +23,12 @@ type logRateBucket struct {
 // self-monitoring TelemetryHub with a nil-safe, zero-allocation fast path when
 // self-monitoring is inactive and per-event token-bucket rate limiting for noisy events.
 type ServiceLogger struct {
-	hub     *TelemetryHub
-	project string
-	service string
-	version string
-	nowFn   func() time.Time
+	hub      *TelemetryHub
+	project  string
+	service  string
+	version  string
+	resAttrs map[string]any
+	nowFn    func() time.Time
 
 	mu       sync.Mutex
 	limiters map[string]*logRateBucket
@@ -40,6 +41,7 @@ func NewServiceLogger(hub *TelemetryHub, project, service, version string) *Serv
 		project:  project,
 		service:  service,
 		version:  version,
+		resAttrs: midboxResourceAttrs(version),
 		limiters: make(map[string]*logRateBucket),
 	}
 }
@@ -155,6 +157,10 @@ func (l *ServiceLogger) emit(sevNum int, sevText, event, body string, attrs map[
 		merged["midbox.suppressed_count"] = suppressed
 	}
 
+	resAttrs := l.resAttrs
+	if resAttrs == nil {
+		resAttrs = midboxResourceAttrs(l.version)
+	}
 	ts := now.UnixNano()
 	l.hub.EmitLogs(TelemetryLog{
 		TimeUnixNano:         ts,
@@ -164,7 +170,7 @@ func (l *ServiceLogger) emit(sevNum int, sevText, event, body string, attrs map[
 		Body:                 body,
 		Service:              "midbox",
 		Attributes:           merged,
-		ResourceAttributes:   midboxResourceAttrs(l.version),
+		ResourceAttributes:   resAttrs,
 	})
 }
 

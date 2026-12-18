@@ -42,12 +42,13 @@ func (s *Store) AppendSpans(spans []SpanRecord) {
 	}
 	s.maybeExpireLocked(nowNs)
 	if s.persist && !s.tracesWAL.compacting && s.tracesWAL.lines > s.maxSpans*2 {
-		startAsyncCompactionLocked(s, &s.tracesWAL, s.spans.Snapshot())
+		startAsyncCompactionLocked(s, &s.tracesWAL, s.spans.Snapshot(), jsonWALCompactor[*SpanRecord]())
 	}
 }
 
 func (s *Store) addSpanMem(sp SpanRecord) *SpanRecord {
 	rec := sp
+	s.internSpanMetadataLocked(&rec)
 	ptr := &rec
 	ts := spanTimeNs(ptr)
 	if s.spans.Len() > 0 && ts < s.spansLastTs {
@@ -84,6 +85,7 @@ func (s *Store) removeSpanIndexesLocked(old *SpanRecord) {
 			delete(s.spansByTrace, old.TraceID)
 		}
 	}
+	s.releaseSpanResourcesLocked(old)
 }
 
 // AppendMetrics stores metric points in the O(1) bounded ring and appends them to metrics.jsonl when enabled.
@@ -97,6 +99,13 @@ func (s *Store) AppendMetrics(metrics []MetricRecord) {
 		return
 	}
 	var nowNs int64
+	persistNow := s.persist && s.metricsWAL.file != nil
+	if persistNow {
+		s.walBuf = s.walBuf[:0]
+	}
+	batchLines := 0
+	var batchNewSeries map[uint32]struct{}
+
 	for _, m := range metrics {
 		if m.Name == "" {
 			continue
@@ -107,57 +116,92 @@ func (s *Store) AppendMetrics(metrics []MetricRecord) {
 			}
 			normalizeMetricTimestamp(&m, nowNs)
 		}
-		ptr := s.addMetricMem(m)
-		if s.persist && s.metricsWAL.file != nil {
-			if b, err := json.Marshal(ptr); err == nil {
-				b = append(b, '\n')
-				if n, err := s.metricsWAL.file.Write(b); err == nil {
-					s.metricsWAL.bytes += int64(n)
-					s.metricsWAL.lines++
+		pt := s.addMetricMem(m)
+		if persistNow {
+			if _, written := s.metricsWrittenSeries[pt.meta.ID]; !written {
+				if batchNewSeries == nil {
+					batchNewSeries = make(map[uint32]struct{}, 4)
+				}
+				if _, queued := batchNewSeries[pt.meta.ID]; !queued {
+					if buf, err := appendMetricSeriesWALLine(s.walBuf, pt.meta); err == nil {
+						s.walBuf = buf
+						batchLines++
+						batchNewSeries[pt.meta.ID] = struct{}{}
+					}
 				}
 			}
-			if s.metricsWAL.compacting {
-				s.metricsWAL.delta = append(s.metricsWAL.delta, ptr)
+			if buf, err := appendMetricPointWALLine(s.walBuf, pt); err == nil {
+				s.walBuf = buf
+				batchLines++
 			}
+			if s.metricsWAL.compacting {
+				s.metricsWAL.delta = append(s.metricsWAL.delta, pt)
+			}
+		}
+	}
+	if persistNow && len(s.walBuf) > 0 {
+		if n, err := s.metricsWAL.file.Write(s.walBuf); err == nil {
+			s.metricsWAL.bytes += int64(n)
+			s.metricsWAL.lines += batchLines
+			for id := range batchNewSeries {
+				if _, live := s.seriesByID[id]; live {
+					s.metricsWrittenSeries[id] = struct{}{}
+				}
+			}
+		}
+		if cap(s.walBuf) > 1<<20 {
+			s.walBuf = nil
 		}
 	}
 	s.maybeExpireLocked(nowNs)
 	if s.persist && !s.metricsWAL.compacting && s.metricsWAL.lines > s.maxMetrics*2 {
-		startAsyncCompactionLocked(s, &s.metricsWAL, s.metrics.Snapshot())
+		startAsyncCompactionLocked(s, &s.metricsWAL, s.metrics.Snapshot(), s.newMetricsWALCompactor())
 	}
 }
 
-func (s *Store) addMetricMem(m MetricRecord) *MetricRecord {
-	rec := m
-	ptr := &rec
-	if s.metrics.Len() > 0 && rec.TimeUnixNano < s.metricsLastTs {
+func (s *Store) addMetricMem(m MetricRecord) metricPoint {
+	meta := s.internSeriesLocked(m)
+	pt := metricPoint{
+		meta:         meta,
+		hist:         newMetricHistogram(m),
+		timeUnixNano: m.TimeUnixNano,
+		value:        m.Value,
+	}
+	s.pushMetricPointLocked(pt)
+	return pt
+}
+
+func (s *Store) pushMetricPointLocked(pt metricPoint) {
+	if s.metrics.Len() > 0 && pt.timeUnixNano < s.metricsLastTs {
 		s.metricsOutOfOrder = true
 	} else {
-		s.metricsLastTs = rec.TimeUnixNano
+		s.metricsLastTs = pt.timeUnixNano
 	}
 
-	if old, evicted := s.metrics.Push(ptr); evicted {
+	if old, evicted := s.metrics.Push(pt); evicted {
 		s.removeMetricIndexesLocked(old)
 	}
-	q := s.metricsByName[rec.Name]
+	q := s.metricsByName[pt.meta.Name]
 	if q == nil {
-		q = &ptrQueue[*MetricRecord]{}
-		s.metricsByName[rec.Name] = q
+		q = &ringQueue[metricPoint]{}
+		s.metricsByName[pt.meta.Name] = q
 	}
-	q.Push(ptr)
-	return ptr
+	q.Push(pt)
 }
 
-func (s *Store) removeMetricIndexesLocked(old *MetricRecord) {
-	if old == nil {
+func (s *Store) removeMetricIndexesLocked(old metricPoint) {
+	if old.meta == nil {
 		return
 	}
-	if q := s.metricsByName[old.Name]; q != nil {
-		q.Remove(old)
+	if q := s.metricsByName[old.meta.Name]; q != nil {
+		q.RemoveMatch(func(p metricPoint) bool {
+			return metricPointsEqual(p, old)
+		})
 		if q.Len() == 0 {
-			delete(s.metricsByName, old.Name)
+			delete(s.metricsByName, old.meta.Name)
 		}
 	}
+	s.releaseSeriesLocked(old.meta)
 }
 
 // AppendLogs stores log records in the O(1) bounded ring and appends them to logs.jsonl when enabled.
@@ -194,12 +238,13 @@ func (s *Store) AppendLogs(logs []LogRecord) {
 	}
 	s.maybeExpireLocked(nowNs)
 	if s.persist && !s.logsWAL.compacting && s.logsWAL.lines > s.maxLogs*2 {
-		startAsyncCompactionLocked(s, &s.logsWAL, s.logs.Snapshot())
+		startAsyncCompactionLocked(s, &s.logsWAL, s.logs.Snapshot(), jsonWALCompactor[*LogRecord]())
 	}
 }
 
 func (s *Store) addLogMem(l LogRecord) *LogRecord {
 	rec := l
+	s.internLogMetadataLocked(&rec)
 	ptr := &rec
 	ts := logTimeNs(ptr)
 	if s.logs.Len() > 0 && ts < s.logsLastTs {
@@ -207,7 +252,9 @@ func (s *Store) addLogMem(l LogRecord) *LogRecord {
 	} else {
 		s.logsLastTs = ts
 	}
-	s.logs.Push(ptr)
+	if old, evicted := s.logs.Push(ptr); evicted {
+		s.releaseLogResourcesLocked(old)
+	}
 	return ptr
 }
 
@@ -312,7 +359,7 @@ func (s *Store) expireBeforeLocked(cutoffUnixNano int64, triggerCompact bool) (e
 	}
 
 	// Metrics
-	for s.metrics.Len() > 0 && s.metrics.At(0).TimeUnixNano < cutoffUnixNano {
+	for s.metrics.Len() > 0 && s.metrics.At(0).timeUnixNano < cutoffUnixNano {
 		old, _ := s.metrics.PopFront()
 		s.removeMetricIndexesLocked(old)
 		expiredMetrics++
@@ -320,22 +367,22 @@ func (s *Store) expireBeforeLocked(cutoffUnixNano int64, triggerCompact bool) (e
 	if s.metricsOutOfOrder && s.metrics.Len() > 0 {
 		var prevTs int64
 		stillOOO := false
-		removed := s.metrics.Compact(func(m *MetricRecord) bool {
-			if m.TimeUnixNano < cutoffUnixNano {
+		removed := s.metrics.Compact(func(pt metricPoint) bool {
+			if pt.timeUnixNano < cutoffUnixNano {
 				return false
 			}
-			if prevTs > 0 && m.TimeUnixNano < prevTs {
+			if prevTs > 0 && pt.timeUnixNano < prevTs {
 				stillOOO = true
 			}
-			prevTs = m.TimeUnixNano
+			prevTs = pt.timeUnixNano
 			return true
-		}, func(old *MetricRecord) {
+		}, func(old metricPoint) {
 			s.removeMetricIndexesLocked(old)
 		})
 		expiredMetrics += removed
 		s.metricsOutOfOrder = stillOOO
 		if s.metrics.Len() > 0 {
-			s.metricsLastTs = s.metrics.At(s.metrics.Len() - 1).TimeUnixNano
+			s.metricsLastTs = s.metrics.At(s.metrics.Len() - 1).timeUnixNano
 		}
 	}
 	if s.metrics.Len() == 0 {
@@ -345,7 +392,8 @@ func (s *Store) expireBeforeLocked(cutoffUnixNano int64, triggerCompact bool) (e
 
 	// Logs
 	for s.logs.Len() > 0 && logTimeNs(s.logs.At(0)) < cutoffUnixNano {
-		_, _ = s.logs.PopFront()
+		old, _ := s.logs.PopFront()
+		s.releaseLogResourcesLocked(old)
 		expiredLogs++
 	}
 	if s.logsOutOfOrder && s.logs.Len() > 0 {
@@ -361,7 +409,9 @@ func (s *Store) expireBeforeLocked(cutoffUnixNano int64, triggerCompact bool) (e
 			}
 			prevTs = ts
 			return true
-		}, nil)
+		}, func(old *LogRecord) {
+			s.releaseLogResourcesLocked(old)
+		})
 		expiredLogs += removed
 		s.logsOutOfOrder = stillOOO
 		if s.logs.Len() > 0 {
@@ -375,13 +425,13 @@ func (s *Store) expireBeforeLocked(cutoffUnixNano int64, triggerCompact bool) (e
 
 	if triggerCompact && s.persist && !s.closed {
 		if expiredSpans > 0 && !s.tracesWAL.compacting && shouldCompactAfterExpiry(s.tracesWAL.lines, s.spans.Len()) {
-			startAsyncCompactionLocked(s, &s.tracesWAL, s.spans.Snapshot())
+			startAsyncCompactionLocked(s, &s.tracesWAL, s.spans.Snapshot(), jsonWALCompactor[*SpanRecord]())
 		}
 		if expiredMetrics > 0 && !s.metricsWAL.compacting && shouldCompactAfterExpiry(s.metricsWAL.lines, s.metrics.Len()) {
-			startAsyncCompactionLocked(s, &s.metricsWAL, s.metrics.Snapshot())
+			startAsyncCompactionLocked(s, &s.metricsWAL, s.metrics.Snapshot(), s.newMetricsWALCompactor())
 		}
 		if expiredLogs > 0 && !s.logsWAL.compacting && shouldCompactAfterExpiry(s.logsWAL.lines, s.logs.Len()) {
-			startAsyncCompactionLocked(s, &s.logsWAL, s.logs.Snapshot())
+			startAsyncCompactionLocked(s, &s.logsWAL, s.logs.Snapshot(), jsonWALCompactor[*LogRecord]())
 		}
 	}
 	return expiredSpans, expiredMetrics, expiredLogs

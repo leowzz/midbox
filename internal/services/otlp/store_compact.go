@@ -7,9 +7,43 @@ import (
 	"path/filepath"
 )
 
+// walCompactor encapsulates format-specific WAL serialization and post-swap commit
+// hooks so generic Snapshot + Delta compaction works uniformly for flat JSONL streams
+// (traces, logs) and stateful dictionary-encoded streams (metrics).
+type walCompactor[T any] struct {
+	writeSnapshot  func(bw *bufio.Writer, snapshot []T) (lines int, nbytes int64, err error)
+	writeDelta     func(bw *bufio.Writer, delta []T) (lines int, nbytes int64, err error)
+	onCommitLocked func()
+}
+
+func jsonWALCompactor[T any]() walCompactor[T] {
+	writeBatch := func(bw *bufio.Writer, recs []T) (int, int64, error) {
+		lines := 0
+		var totalBytes int64
+		for _, rec := range recs {
+			b, err := json.Marshal(rec)
+			if err != nil {
+				continue
+			}
+			b = append(b, '\n')
+			n, err := bw.Write(b)
+			if err != nil {
+				return lines, totalBytes, err
+			}
+			totalBytes += int64(n)
+			lines++
+		}
+		return lines, totalBytes, nil
+	}
+	return walCompactor[T]{
+		writeSnapshot: writeBatch,
+		writeDelta:    writeBatch,
+	}
+}
+
 // --- Lock-Minimized Snapshot + Delta WAL Compaction ---
 
-func startAsyncCompactionLocked[T any](s *Store, w *walStream[T], snapshot []T) bool {
+func startAsyncCompactionLocked[T any](s *Store, w *walStream[T], snapshot []T, comp walCompactor[T]) bool {
 	if !s.persist || s.dataDir == "" || s.closed || w.compacting {
 		return false
 	}
@@ -19,11 +53,11 @@ func startAsyncCompactionLocked[T any](s *Store, w *walStream[T], snapshot []T) 
 	w.compactDone = done
 	gen := w.compactGen
 	s.compactWG.Add(1)
-	go runAsyncCompaction(s, w, snapshot, gen, done)
+	go runAsyncCompaction(s, w, snapshot, comp, gen, done)
 	return true
 }
 
-func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint64, done chan struct{}) {
+func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, comp walCompactor[T], gen uint64, done chan struct{}) {
 	defer s.compactWG.Done()
 	defer close(done)
 
@@ -46,25 +80,11 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 	totalLines := 0
 	var totalBytes int64
 
-	writeBatch := func(recs []T) error {
-		for _, rec := range recs {
-			b, err := json.Marshal(rec)
-			if err != nil {
-				continue
-			}
-			b = append(b, '\n')
-			n, err := bw.Write(b)
-			if err != nil {
-				return err
-			}
-			totalBytes += int64(n)
-			totalLines++
-		}
-		return nil
-	}
-
 	// Phase 1 (unlocked): serialize full ring snapshot to temp file.
-	if err := writeBatch(snapshot); err != nil {
+	l, n, err := comp.writeSnapshot(bw, snapshot)
+	totalLines += l
+	totalBytes += n
+	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		clearCompacting()
@@ -84,7 +104,7 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 			return
 		}
 		if len(w.delta) <= smallDeltaThreshold {
-			ok := finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
+			ok := finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, comp)
 			lines, nbytes := w.lines, w.bytes
 			s.mu.Unlock()
 			if ok {
@@ -96,7 +116,10 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 		w.delta = nil
 		s.mu.Unlock()
 
-		if err := writeBatch(batch); err != nil {
+		dl, dn, derr := comp.writeDelta(bw, batch)
+		totalLines += dl
+		totalBytes += dn
+		if derr != nil {
 			_ = f.Close()
 			_ = os.Remove(tmp)
 			clearCompacting()
@@ -113,7 +136,7 @@ func runAsyncCompaction[T any](s *Store, w *walStream[T], snapshot []T, gen uint
 		clearCompacting()
 		return
 	}
-	ok := finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, writeBatch)
+	ok := finalizeCompactionLocked(w, path, tmp, f, bw, &totalLines, &totalBytes, comp)
 	lines, nbytes := w.lines, w.bytes
 	s.mu.Unlock()
 	if ok {
@@ -128,12 +151,15 @@ func finalizeCompactionLocked[T any](
 	bw *bufio.Writer,
 	totalLines *int,
 	totalBytes *int64,
-	writeBatch func([]T) error,
+	comp walCompactor[T],
 ) bool {
 	delta := w.delta
 	w.delta = nil
 	if len(delta) > 0 {
-		if err := writeBatch(delta); err != nil {
+		dl, dn, err := comp.writeDelta(bw, delta)
+		*totalLines += dl
+		*totalBytes += dn
+		if err != nil {
 			_ = f.Close()
 			_ = os.Remove(tmp)
 			w.compacting = false
@@ -170,6 +196,9 @@ func finalizeCompactionLocked[T any](
 		w.compacting = false
 		return false
 	}
+	if comp.onCommitLocked != nil {
+		comp.onCommitLocked()
+	}
 	if nf, sz, err := openAppendFile(path); err == nil {
 		w.file = nf
 		w.bytes = sz
@@ -204,7 +233,7 @@ func waitCompactionLocked[T any](s *Store, w *walStream[T], abort bool) bool {
 	return true
 }
 
-func compactStreamSyncLocked[T any](s *Store, w *walStream[T], snapshot []T) error {
+func compactStreamSyncLocked[T any](s *Store, w *walStream[T], snapshot []T, comp walCompactor[T]) error {
 	if !s.persist || s.dataDir == "" {
 		return nil
 	}
@@ -214,7 +243,7 @@ func compactStreamSyncLocked[T any](s *Store, w *walStream[T], snapshot []T) err
 		_ = w.file.Close()
 		w.file = nil
 	}
-	lines, bytesWritten, err := writeAtomicJSONL(path, len(snapshot), func(i int) any { return snapshot[i] })
+	lines, bytesWritten, err := writeAtomicWAL(path, snapshot, comp)
 	if err != nil {
 		if hadOpenFile {
 			if nf, sz, rerr := openAppendFile(path); rerr == nil {
@@ -223,6 +252,9 @@ func compactStreamSyncLocked[T any](s *Store, w *walStream[T], snapshot []T) err
 			}
 		}
 		return err
+	}
+	if comp.onCommitLocked != nil {
+		comp.onCommitLocked()
 	}
 	w.lines = lines
 	w.bytes = bytesWritten
@@ -234,29 +266,18 @@ func compactStreamSyncLocked[T any](s *Store, w *walStream[T], snapshot []T) err
 	return err
 }
 
-func writeAtomicJSONL(path string, count int, at func(int) any) (int, int64, error) {
+func writeAtomicWAL[T any](path string, snapshot []T, comp walCompactor[T]) (int, int64, error) {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return 0, 0, err
 	}
 	bw := bufio.NewWriterSize(f, 64*1024)
-	lines := 0
-	var totalBytes int64
-	for i := 0; i < count; i++ {
-		b, err := json.Marshal(at(i))
-		if err != nil {
-			continue
-		}
-		b = append(b, '\n')
-		n, err := bw.Write(b)
-		if err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-			return 0, 0, err
-		}
-		totalBytes += int64(n)
-		lines++
+	lines, totalBytes, err := comp.writeSnapshot(bw, snapshot)
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return 0, 0, err
 	}
 	if err := bw.Flush(); err != nil {
 		_ = f.Close()

@@ -262,3 +262,135 @@ func (q *ptrQueue[T]) maybeCompact() {
 		q.head = 0
 	}
 }
+
+// ringQueue is a growable circular FIFO queue for secondary indexes (e.g. metricsByName).
+// Unlike a linear head-tracked slice, wrap-around avoids 2x slack and copy-compaction
+// overhead under steady-state ring evictions.
+type ringQueue[T any] struct {
+	buf   []T
+	head  int
+	count int
+}
+
+// Len returns the number of active elements in the queue.
+func (q *ringQueue[T]) Len() int {
+	if q == nil {
+		return 0
+	}
+	return q.count
+}
+
+// Push appends v to the tail of the circular queue.
+func (q *ringQueue[T]) Push(v T) {
+	if q.count == len(q.buf) {
+		q.grow()
+	}
+	idx := q.head + q.count
+	if idx >= len(q.buf) {
+		idx -= len(q.buf)
+	}
+	q.buf[idx] = v
+	q.count++
+}
+
+func (q *ringQueue[T]) grow() {
+	newCap := len(q.buf) * 2
+	if newCap == 0 {
+		newCap = 8
+	}
+	nb := make([]T, newCap)
+	if q.count > 0 {
+		first := min(q.count, len(q.buf)-q.head)
+		copy(nb, q.buf[q.head:q.head+first])
+		if first < q.count {
+			copy(nb[first:], q.buf[:q.count-first])
+		}
+	}
+	q.buf = nb
+	q.head = 0
+}
+
+// Segments returns up to two contiguous slices covering all active elements in FIFO order.
+func (q *ringQueue[T]) Segments() (first, second []T) {
+	if q == nil || q.count == 0 {
+		return nil, nil
+	}
+	n := min(q.count, len(q.buf)-q.head)
+	first = q.buf[q.head : q.head+n]
+	if n < q.count {
+		second = q.buf[:q.count-n]
+	}
+	return first, second
+}
+
+// RemoveMatch deletes the first element satisfying eq. Fast path is O(1) with zero
+// copies when the target is at the head (the common ring-eviction case).
+func (q *ringQueue[T]) RemoveMatch(eq func(T) bool) bool {
+	if q == nil || q.count == 0 {
+		return false
+	}
+	n := len(q.buf)
+	if eq(q.buf[q.head]) {
+		var zero T
+		q.buf[q.head] = zero
+		q.head++
+		if q.head == n {
+			q.head = 0
+		}
+		q.count--
+		if q.count == 0 {
+			q.head = 0
+		} else {
+			q.maybeShrink()
+		}
+		return true
+	}
+	for i := 1; i < q.count; i++ {
+		idx := q.head + i
+		if idx >= n {
+			idx -= n
+		}
+		if eq(q.buf[idx]) {
+			// Shift logical [i+1 .. count-1] down by 1 to preserve FIFO order.
+			for j := i; j < q.count-1; j++ {
+				dst := q.head + j
+				if dst >= n {
+					dst -= n
+				}
+				src := dst + 1
+				if src == n {
+					src = 0
+				}
+				q.buf[dst] = q.buf[src]
+			}
+			tail := q.head + q.count - 1
+			if tail >= n {
+				tail -= n
+			}
+			var zero T
+			q.buf[tail] = zero
+			q.count--
+			q.maybeShrink()
+			return true
+		}
+	}
+	return false
+}
+
+func (q *ringQueue[T]) maybeShrink() {
+	if len(q.buf) < 256 || q.count*4 > len(q.buf) {
+		return
+	}
+	newCap := len(q.buf) / 2
+	if newCap < 64 {
+		newCap = 64
+	}
+	nb := make([]T, newCap)
+	first := min(q.count, len(q.buf)-q.head)
+	copy(nb, q.buf[q.head:q.head+first])
+	if first < q.count {
+		copy(nb[first:], q.buf[:q.count-first])
+	}
+	q.buf = nb
+	q.head = 0
+}

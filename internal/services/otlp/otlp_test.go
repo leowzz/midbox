@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1017,15 +1018,21 @@ func TestRetentionTTLExpiryStartupAndLive(t *testing.T) {
 	if sp != 2 || tr != 2 || me != 2 || lg != 2 {
 		t.Fatalf("expected 2 remaining records per signal (newest + zero-ts stamped), got spans=%d traces=%d metrics=%d logs=%d", sp, tr, me, lg)
 	}
-	// Verify WAL on disk was actually compacted down to 2 lines per file.
-	for _, fn := range []string{tracesFileName, metricsFileName, logsFileName} {
+	// Verify WAL on disk was actually compacted down to minimal lines per file.
+	// traces.jsonl and logs.jsonl have 2 flat lines; metrics.jsonl has 2 series defs + 2 compact points = 4 lines.
+	wantLines := map[string]int{
+		tracesFileName:  2,
+		metricsFileName: 4,
+		logsFileName:    2,
+	}
+	for fn, want := range wantLines {
 		raw, err := os.ReadFile(filepath.Join(dir, fn))
 		if err != nil {
 			t.Fatalf("read %s: %v", fn, err)
 		}
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		if len(lines) != 2 {
-			t.Fatalf("expected %s to have 2 compacted lines on disk, got %d", fn, len(lines))
+		if len(lines) != want {
+			t.Fatalf("expected %s to have %d compacted lines on disk, got %d", fn, want, len(lines))
 		}
 	}
 }
@@ -1259,6 +1266,14 @@ func TestConcurrentAppendClearCompactSync(t *testing.T) {
 		EndTimeUnixNano:   markerTs + 1000,
 		StatusCode:        "OK",
 	}})
+	st.AppendMetrics([]MetricRecord{{
+		Name:         "post.stress.metric",
+		Type:         "gauge",
+		Service:      "stress-svc",
+		TimeUnixNano: markerTs,
+		Value:        987.65,
+		Attributes:   map[string]any{"phase": "post-stress"},
+	}})
 	if err := st.CompactSync(); err != nil {
 		t.Fatalf("final CompactSync: %v", err)
 	}
@@ -1286,6 +1301,10 @@ func TestConcurrentAppendClearCompactSync(t *testing.T) {
 
 	if _, ok := st2.GetTrace("feedfacefeedfacefeedfacefeedface"); !ok {
 		t.Fatalf("expected post-stress marker span to survive reopen")
+	}
+	mRes := st2.QueryMetrics("post.stress.metric", "", "", 10, 0)
+	if len(mRes.Points) != 1 || mRes.Points[0].Value != 987.65 || mRes.Points[0].Attributes["phase"] != "post-stress" {
+		t.Fatalf("expected post-stress marker metric to survive reopen, got %+v", mRes)
 	}
 }
 
@@ -1716,5 +1735,476 @@ func BenchmarkStoreAppendSpansAtCap50k(b *testing.B) {
 		rec[0].StartTimeUnixNano = baseTs + int64(capSize+i+1)
 		rec[0].EndTimeUnixNano = rec[0].StartTimeUnixNano + 1000
 		st.AppendSpans(rec)
+	}
+}
+
+func buildSelfMonitorMetricBatch(services []string, resAttrs map[string]any, ts int64, tick int) []MetricRecord {
+	recs := make([]MetricRecord, 0, 3+len(services)*6)
+	recs = append(recs,
+		MetricRecord{
+			Name:               "midbox.process.memory_mb",
+			Description:        "MidBox Go heap allocation in megabytes",
+			Unit:               "MB",
+			Type:               "gauge",
+			Service:            "midbox",
+			TimeUnixNano:       ts,
+			Value:              24.5 + float64(tick%20)*0.25,
+			ResourceAttributes: resAttrs,
+		},
+		MetricRecord{
+			Name:               "midbox.process.goroutines",
+			Description:        "Active goroutines in MidBox process",
+			Unit:               "1",
+			Type:               "gauge",
+			Service:            "midbox",
+			TimeUnixNano:       ts,
+			Value:              float64(64 + tick%16),
+			ResourceAttributes: resAttrs,
+		},
+		MetricRecord{
+			Name:               "midbox.services.running",
+			Description:        "Number of running middleware instances across MidBox namespaces",
+			Unit:               "1",
+			Type:               "gauge",
+			Service:            "midbox",
+			TimeUnixNano:       ts,
+			Value:              float64(len(services)),
+			ResourceAttributes: resAttrs,
+		},
+	)
+	for si, svc := range services {
+		attrs := map[string]any{
+			"midbox.project": "default",
+			"midbox.service": svc,
+		}
+		recs = append(recs,
+			MetricRecord{
+				Name:               "midbox.service.ops_total",
+				Description:        "Total operations processed by middleware instance",
+				Unit:               "1",
+				Type:               "sum",
+				Service:            "midbox",
+				TimeUnixNano:       ts,
+				Value:              float64((tick+1)*100 + si),
+				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+			MetricRecord{
+				Name:               "midbox.service.ops_per_sec",
+				Description:        "Operations per second of middleware instance across the scrape interval",
+				Unit:               "ops/s",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       ts,
+				Value:              float64(10 + (tick+si)%50),
+				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+			MetricRecord{
+				Name:               "midbox.service.connections",
+				Description:        "Active client connections to middleware instance",
+				Unit:               "1",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       ts,
+				Value:              float64(2 + si%5),
+				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+			MetricRecord{
+				Name:               "midbox.service.errors_total",
+				Description:        "Total error count recorded by middleware instance",
+				Unit:               "1",
+				Type:               "sum",
+				Service:            "midbox",
+				TimeUnixNano:       ts,
+				Value:              float64(tick / 100),
+				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+			MetricRecord{
+				Name:               "midbox.service.storage_bytes",
+				Description:        "Disk or memory storage footprint in bytes",
+				Unit:               "By",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       ts,
+				Value:              float64(4096 * (si + 1)),
+				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+			MetricRecord{
+				Name:               "midbox.service.items",
+				Description:        "Stored item/key/record count in middleware instance",
+				Unit:               "1",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       ts,
+				Value:              float64(500 + tick + si),
+				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+		)
+	}
+	return recs
+}
+
+func TestMetricsSeriesInterningMemoryAndDisk(t *testing.T) {
+	dir := t.TempDir()
+	const capSize = 50_000
+	services := []string{"redis", "kafka", "es", "mongo", "s3", "mqtt", "smtp", "rabbitmq", "nats", "otlp"}
+	resAttrs := map[string]any{
+		"service.name":    "midbox",
+		"service.version": "0.1.0",
+		"host.os":         runtime.GOOS,
+		"host.arch":       runtime.GOARCH,
+	}
+
+	// Establish clean baseline heap before allocating the 50k-metric store.
+	runtime.GC()
+	runtime.GC()
+	var beforeMem runtime.MemStats
+	runtime.ReadMemStats(&beforeMem)
+
+	st, err := OpenStoreWithRetention(dir, true, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+
+	baseTs := time.Now().Add(-2 * time.Hour).UnixNano()
+	const batchSize = 63 // 3 process + 10 services * 6 metrics = 63 series
+	ticks := capSize/batchSize + 2
+	for tick := 0; tick < ticks; tick++ {
+		ts := baseTs + int64(tick)*int64(5*time.Second)
+		st.AppendMetrics(buildSelfMonitorMetricBatch(services, resAttrs, ts, tick))
+	}
+	if err := st.CompactSync(); err != nil {
+		t.Fatalf("CompactSync: %v", err)
+	}
+
+	runtime.GC()
+	runtime.GC()
+	var afterMem runtime.MemStats
+	runtime.ReadMemStats(&afterMem)
+
+	var heapDeltaBytes int64
+	if afterMem.HeapAlloc > beforeMem.HeapAlloc {
+		heapDeltaBytes = int64(afterMem.HeapAlloc - beforeMem.HeapAlloc)
+	}
+	heapDeltaMB := float64(heapDeltaBytes) / (1024 * 1024)
+
+	info, err := os.Stat(filepath.Join(dir, metricsFileName))
+	if err != nil {
+		t.Fatalf("stat metrics.jsonl: %v", err)
+	}
+	diskBytes := info.Size()
+	diskMB := float64(diskBytes) / (1024 * 1024)
+
+	t.Logf("50k metrics (63 series): live heap delta = %.2f MiB (%d bytes), metrics.jsonl = %.2f MiB (%d bytes)",
+		heapDeltaMB, heapDeltaBytes, diskMB, diskBytes)
+
+	if diskBytes >= 4*1024*1024 {
+		t.Fatalf("metrics.jsonl too large: %d bytes (%.2f MiB), want < 4 MiB", diskBytes, diskMB)
+	}
+	if heapDeltaBytes >= 10*1024*1024 {
+		t.Fatalf("live heap delta too large: %d bytes (%.2f MiB), want < 10 MiB", heapDeltaBytes, heapDeltaMB)
+	}
+
+	st.mu.RLock()
+	seriesCount := len(st.seriesByKey)
+	seriesIDCount := len(st.seriesByID)
+	resCount := st.resources.len()
+	st.mu.RUnlock()
+	if seriesCount != 63 || seriesIDCount != 63 {
+		t.Fatalf("expected 63 interned series, got byKey=%d byID=%d", seriesCount, seriesIDCount)
+	}
+	if resCount != 1 {
+		t.Fatalf("expected 1 interned resource entry, got %d", resCount)
+	}
+
+	dashBefore := st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", "all", 120, 15, 0)
+	catBefore := st.QueryMetrics("", "", "", 100, 0)
+	opsBefore := st.QueryMetrics("midbox.service.ops_total", "midbox", "", 50, 0)
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen from compact WAL and verify 100% identical recovery of all 50,000 points.
+	st2, err := OpenStoreWithRetention(dir, true, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer st2.Close()
+
+	_, _, me, _ := st2.Counts()
+	if me != capSize {
+		t.Fatalf("reopened metrics count = %d, want %d", me, capSize)
+	}
+
+	dashAfter := st2.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", "all", 120, 15, 0)
+	catAfter := st2.QueryMetrics("", "", "", 100, 0)
+	opsAfter := st2.QueryMetrics("midbox.service.ops_total", "midbox", "", 50, 0)
+
+	b1, _ := json.Marshal(dashBefore)
+	b2, _ := json.Marshal(dashAfter)
+	if !bytes.Equal(b1, b2) {
+		t.Fatalf("SelfDashboard mismatch after compact WAL reload")
+	}
+	c1, _ := json.Marshal(catBefore)
+	c2, _ := json.Marshal(catAfter)
+	if !bytes.Equal(c1, c2) {
+		t.Fatalf("QueryMetrics catalog mismatch after compact WAL reload")
+	}
+	o1, _ := json.Marshal(opsBefore)
+	o2, _ := json.Marshal(opsAfter)
+	if !bytes.Equal(o1, o2) {
+		t.Fatalf("QueryMetrics points mismatch after compact WAL reload")
+	}
+	runtime.KeepAlive(st)
+}
+
+func TestMetricsLegacyWALBackwardsCompatAndUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UnixNano()
+	resAttrs := map[string]any{
+		"service.name":    "midbox",
+		"service.version": "0.1.0",
+		"host.os":         runtime.GOOS,
+		"host.arch":       runtime.GOARCH,
+	}
+
+	// Write 200 legacy flat MetricRecord JSONL lines (gauge, sum, and histogram).
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for i := 0; i < 190; i++ {
+		rec := MetricRecord{
+			Name:               "midbox.service.ops_total",
+			Description:        "Total operations processed by middleware instance",
+			Unit:               "1",
+			Type:               "sum",
+			Service:            "midbox",
+			TimeUnixNano:       now - int64(200-i)*int64(time.Second),
+			Value:              float64(i * 10),
+			Attributes:         map[string]any{"midbox.project": "default", "midbox.service": "redis"},
+			ResourceAttributes: resAttrs,
+		}
+		if err := enc.Encode(rec); err != nil {
+			t.Fatalf("encode legacy gauge/sum: %v", err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		rec := MetricRecord{
+			Name:               "http.server.duration",
+			Description:        "HTTP request latency histogram",
+			Unit:               "ms",
+			Type:               "histogram",
+			Service:            "api-gateway",
+			ScopeName:          "otelhttp",
+			TimeUnixNano:       now - int64(10-i)*int64(time.Second),
+			Value:              float64(25 + i),
+			Count:              10,
+			Sum:                float64((25 + i) * 10),
+			BucketCounts:       []uint64{2, 5, 3},
+			ExplicitBounds:     []float64{10, 50},
+			Attributes:         map[string]any{"http.route": "/checkout"},
+			ResourceAttributes: map[string]any{"service.name": "api-gateway"},
+		}
+		if err := enc.Encode(rec); err != nil {
+			t.Fatalf("encode legacy histogram: %v", err)
+		}
+	}
+
+	walPath := filepath.Join(dir, metricsFileName)
+	if err := os.WriteFile(walPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write legacy metrics.jsonl: %v", err)
+	}
+	legacySize := int64(buf.Len())
+
+	// Opening the Store must recover 100% of records AND auto-compact into compact WAL format.
+	st, err := OpenStoreWithRetention(dir, true, 1000, 1000, 1000, DefaultRetention)
+	if err != nil {
+		t.Fatalf("OpenStore on legacy WAL: %v", err)
+	}
+
+	_, _, me, _ := st.Counts()
+	if me != 200 {
+		t.Fatalf("expected 200 recovered legacy metrics, got %d", me)
+	}
+	histRes := st.QueryMetrics("http.server.duration", "api-gateway", "", 20, 0)
+	if len(histRes.Points) != 10 {
+		t.Fatalf("expected 10 histogram points, got %d", len(histRes.Points))
+	}
+	hp := histRes.Points[9]
+	if hp.Count != 10 || hp.Sum != 340 || len(hp.BucketCounts) != 3 || hp.BucketCounts[1] != 5 || len(hp.ExplicitBounds) != 2 || hp.Attributes["http.route"] != "/checkout" {
+		t.Fatalf("histogram point mismatch after legacy load: %+v", hp)
+	}
+
+	upgradedRaw, err := os.ReadFile(walPath)
+	if err != nil {
+		t.Fatalf("read upgraded metrics.jsonl: %v", err)
+	}
+	upgradedSize := int64(len(upgradedRaw))
+	t.Logf("legacy WAL upgrade: %d bytes -> %d bytes (%.1fx smaller)", legacySize, upgradedSize, float64(legacySize)/float64(upgradedSize))
+	if upgradedSize >= legacySize/2 {
+		t.Fatalf("expected upgraded compact WAL to shrink by >2x: legacy=%d upgraded=%d", legacySize, upgradedSize)
+	}
+	if !bytes.Contains(upgradedRaw, []byte(`"_t":"s"`)) || !bytes.Contains(upgradedRaw, []byte(`"_t":"p"`)) {
+		t.Fatalf("expected upgraded WAL to contain compact _t:s and _t:p records")
+	}
+
+	// Append a new point after upgrade, close, reopen, and verify both old + new survive cleanly.
+	st.AppendMetrics([]MetricRecord{{
+		Name:               "midbox.service.ops_total",
+		Description:        "Total operations processed by middleware instance",
+		Unit:               "1",
+		Type:               "sum",
+		Service:            "midbox",
+		TimeUnixNano:       now + int64(time.Second),
+		Value:              9999,
+		Attributes:         map[string]any{"midbox.project": "default", "midbox.service": "redis"},
+		ResourceAttributes: resAttrs,
+	}})
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st2, err := OpenStoreWithRetention(dir, true, 1000, 1000, 1000, DefaultRetention)
+	if err != nil {
+		t.Fatalf("reopen upgraded store: %v", err)
+	}
+	defer st2.Close()
+
+	_, _, me2, _ := st2.Counts()
+	if me2 != 201 {
+		t.Fatalf("expected 201 metrics after reopen, got %d", me2)
+	}
+	opsRes := st2.QueryMetrics("midbox.service.ops_total", "midbox", "", 5, 0)
+	if len(opsRes.Points) != 5 || opsRes.Points[4].Value != 9999 {
+		t.Fatalf("expected newly appended metric after upgrade to survive reopen, got %+v", opsRes.Points)
+	}
+}
+
+func TestMetricsHighCardinalityRefCountPruning(t *testing.T) {
+	dir := t.TempDir()
+	const maxCap = 200
+	st, err := OpenStoreWithRetention(dir, true, maxCap, maxCap, maxCap, DefaultRetention)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	baseTs := time.Now().UnixNano()
+	for i := 0; i < 2000; i++ {
+		st.AppendMetrics([]MetricRecord{{
+			Name:         "ephemeral.metric",
+			Type:         "gauge",
+			Service:      "card-svc",
+			TimeUnixNano: baseTs + int64(i),
+			Value:        float64(i),
+			Attributes:   map[string]any{"req.id": fmt.Sprintf("req-%d", i)},
+			ResourceAttributes: map[string]any{
+				"service.name": "card-svc",
+				"instance.id":  fmt.Sprintf("inst-%d", i),
+			},
+		}})
+	}
+	st.WaitCompaction()
+
+	st.mu.RLock()
+	byKey := len(st.seriesByKey)
+	byID := len(st.seriesByID)
+	written := len(st.metricsWrittenSeries)
+	resLen := st.resources.len()
+	st.mu.RUnlock()
+
+	if byKey > maxCap || byID > maxCap || written > maxCap || resLen > maxCap {
+		t.Fatalf("cardinality leak: byKey=%d byID=%d written=%d resources=%d (all must be <= %d)",
+			byKey, byID, written, resLen, maxCap)
+	}
+	if byKey != maxCap || byID != maxCap {
+		t.Fatalf("expected exactly %d live unique series, got byKey=%d byID=%d", maxCap, byKey, byID)
+	}
+
+	// Expire everything and verify ref-counted maps drain completely to 0.
+	_, expMe, _ := st.ExpireBefore(baseTs + 10_000)
+	if expMe != maxCap {
+		t.Fatalf("expected %d expired metrics, got %d", maxCap, expMe)
+	}
+	st.WaitCompaction()
+	st.mu.RLock()
+	if len(st.seriesByKey) != 0 || len(st.seriesByID) != 0 || len(st.metricsWrittenSeries) != 0 || st.resources.len() != 0 {
+		t.Fatalf("expected 0 interned entries after expiry, got byKey=%d byID=%d written=%d res=%d",
+			len(st.seriesByKey), len(st.seriesByID), len(st.metricsWrittenSeries), st.resources.len())
+	}
+	st.mu.RUnlock()
+
+	// Also verify span & log resourceInterner pruning under eviction and Clear.
+	for i := 0; i < 500; i++ {
+		st.AppendSpans([]SpanRecord{{
+			TraceID:            fmt.Sprintf("%032x", i+1),
+			SpanID:             fmt.Sprintf("%016x", i+1),
+			Name:               "span",
+			Service:            "s",
+			StartTimeUnixNano:  baseTs + int64(i),
+			EndTimeUnixNano:    baseTs + int64(i) + 10,
+			StatusCode:         "OK",
+			ResourceAttributes: map[string]any{"pod": fmt.Sprintf("pod-span-%d", i)},
+		}})
+		st.AppendLogs([]LogRecord{{
+			TimeUnixNano:       baseTs + int64(i),
+			SeverityNumber:     9,
+			SeverityText:       "INFO",
+			Body:               "msg",
+			Service:            "s",
+			ResourceAttributes: map[string]any{"pod": fmt.Sprintf("pod-log-%d", i)},
+		}})
+	}
+	st.WaitCompaction()
+	st.mu.RLock()
+	if got := st.resources.len(); got > maxCap*2 {
+		t.Fatalf("span/log resource interner leak: got %d, want <= %d", got, maxCap*2)
+	}
+	st.mu.RUnlock()
+
+	if err := st.Clear("all"); err != nil {
+		t.Fatalf("Clear(all): %v", err)
+	}
+	st.mu.RLock()
+	if st.resources.len() != 0 {
+		t.Fatalf("expected 0 resource entries after Clear(all), got %d", st.resources.len())
+	}
+	st.mu.RUnlock()
+}
+
+func BenchmarkSelfDashboard50k(b *testing.B) {
+	const capSize = 50_000
+	st, err := OpenStoreWithRetention(b.TempDir(), false, capSize, capSize, capSize, DefaultRetention)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+
+	services := []string{"redis", "kafka", "es", "mongo", "s3", "mqtt", "smtp", "rabbitmq", "nats", "otlp"}
+	resAttrs := map[string]any{
+		"service.name":    "midbox",
+		"service.version": "0.1.0",
+		"host.os":         runtime.GOOS,
+		"host.arch":       runtime.GOARCH,
+	}
+	baseTs := time.Now().Add(-2 * time.Hour).UnixNano()
+	ticks := capSize/63 + 2
+	for tick := 0; tick < ticks; tick++ {
+		ts := baseTs + int64(tick)*int64(5*time.Second)
+		st.AppendMetrics(buildSelfMonitorMetricBatch(services, resAttrs, ts, tick))
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", "all", 120, 15, 0)
+		if len(res.Services) != len(services) {
+			b.Fatalf("unexpected services count: %d", len(res.Services))
+		}
 	}
 }

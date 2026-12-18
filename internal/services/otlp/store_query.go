@@ -165,6 +165,7 @@ func (s *Store) GetTrace(traceID string) (*TraceDetail, bool) {
 
 	for i, sp := range raw {
 		copied[i] = *sp
+		copied[i].resEntry = nil
 		byID[sp.SpanID] = i
 		if i == 0 || sp.StartTimeUnixNano < minStart {
 			minStart = sp.StartTimeUnixNano
@@ -277,22 +278,25 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 		if limit > 5000 {
 			limit = 5000
 		}
-		list := s.metricsByName[name].Items()
-		pts := make([]MetricRecord, 0, len(list))
-		for _, m := range list {
-			if sinceNs > 0 && m.TimeUnixNano < sinceNs {
-				continue
+		q := s.metricsByName[name]
+		pts := make([]metricPoint, 0, q.Len())
+		first, second := q.Segments()
+		for _, seg := range [2][]metricPoint{first, second} {
+			for _, pt := range seg {
+				if sinceNs > 0 && pt.timeUnixNano < sinceNs {
+					continue
+				}
+				if service != "" && pt.meta.Service != service {
+					continue
+				}
+				pts = append(pts, pt)
 			}
-			if service != "" && m.Service != service {
-				continue
-			}
-			pts = append(pts, *m)
 		}
 		sort.Slice(pts, func(i, j int) bool {
-			if pts[i].TimeUnixNano != pts[j].TimeUnixNano {
-				return pts[i].TimeUnixNano < pts[j].TimeUnixNano
+			if pts[i].timeUnixNano != pts[j].timeUnixNano {
+				return pts[i].timeUnixNano < pts[j].timeUnixNano
 			}
-			return metricAttrSignature(pts[i].Attributes) < metricAttrSignature(pts[j].Attributes)
+			return pts[i].meta.AttrSignature < pts[j].meta.AttrSignature
 		})
 		total := len(pts)
 		if len(pts) > limit {
@@ -303,25 +307,38 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 			sm := summarizeMetricPoints(pts)
 			meta = &sm
 		}
+		recs := make([]MetricRecord, len(pts))
+		for i, pt := range pts {
+			recs[i] = pt.toRecord()
+		}
 		return MetricsResult{
 			Total:    total,
 			Services: services,
 			Metric:   meta,
-			Points:   pts,
+			Points:   recs,
 		}
 	}
 
-	// Catalog mode: group by (service, name).
+	// Catalog mode: group by (service, name) using streaming accumulators without copying points.
 	type seriesKey struct {
 		service string
 		name    string
 	}
-	grouped := make(map[seriesKey][]MetricRecord)
+	type seriesAcc struct {
+		latest   metricPoint
+		minVal   float64
+		maxVal   float64
+		sum      float64
+		count    int
+		attrSigs map[string]struct{}
+	}
+	grouped := make(map[seriesKey]*seriesAcc, len(s.metricsByName))
 	for i := 0; i < s.metrics.Len(); i++ {
-		m := s.metrics.At(i)
-		if sinceNs > 0 && m.TimeUnixNano < sinceNs {
+		pt := s.metrics.At(i)
+		if sinceNs > 0 && pt.timeUnixNano < sinceNs {
 			continue
 		}
+		m := pt.meta
 		if service != "" && m.Service != service {
 			continue
 		}
@@ -332,12 +349,52 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 			continue
 		}
 		k := seriesKey{service: m.Service, name: m.Name}
-		grouped[k] = append(grouped[k], *m)
+		acc := grouped[k]
+		if acc == nil {
+			acc = &seriesAcc{
+				latest:   pt,
+				minVal:   pt.value,
+				maxVal:   pt.value,
+				sum:      pt.value,
+				count:    1,
+				attrSigs: map[string]struct{}{m.AttrSignature: {}},
+			}
+			grouped[k] = acc
+			continue
+		}
+		acc.attrSigs[m.AttrSignature] = struct{}{}
+		if pt.timeUnixNano > acc.latest.timeUnixNano ||
+			(pt.timeUnixNano == acc.latest.timeUnixNano && m.AttrSignature < acc.latest.meta.AttrSignature) {
+			acc.latest = pt
+		}
+		if pt.value < acc.minVal {
+			acc.minVal = pt.value
+		}
+		if pt.value > acc.maxVal {
+			acc.maxVal = pt.value
+		}
+		acc.sum += pt.value
+		acc.count++
 	}
 
 	series := make([]MetricSeriesSummary, 0, len(grouped))
-	for _, pts := range grouped {
-		series = append(series, summarizeMetricPoints(pts))
+	for _, acc := range grouped {
+		lm := acc.latest.meta
+		series = append(series, MetricSeriesSummary{
+			Name:               lm.Name,
+			Service:            lm.Service,
+			Type:               lm.Type,
+			Unit:               lm.Unit,
+			Description:        lm.Description,
+			LatestValue:        acc.latest.value,
+			LatestTimeUnixNano: acc.latest.timeUnixNano,
+			MinValue:           acc.minVal,
+			MaxValue:           acc.maxVal,
+			AvgValue:           acc.sum / float64(acc.count),
+			PointCount:         acc.count,
+			SeriesCount:        len(acc.attrSigs),
+			SelfMonitor:        strings.HasPrefix(lm.Name, "midbox."),
+		})
 	}
 	sort.Slice(series, func(i, j int) bool {
 		if series[i].SelfMonitor != series[j].SelfMonitor {
@@ -381,40 +438,41 @@ func metricAttrSignature(attrs map[string]any) string {
 	return b.String()
 }
 
-func summarizeMetricPoints(pts []MetricRecord) MetricSeriesSummary {
+func summarizeMetricPoints(pts []metricPoint) MetricSeriesSummary {
 	latest := pts[0]
-	minVal := pts[0].Value
-	maxVal := pts[0].Value
+	minVal := pts[0].value
+	maxVal := pts[0].value
 	sum := 0.0
 	seriesSet := make(map[string]struct{})
 	for _, p := range pts {
-		seriesSet[metricAttrSignature(p.Attributes)] = struct{}{}
-		if p.TimeUnixNano > latest.TimeUnixNano ||
-			(p.TimeUnixNano == latest.TimeUnixNano && metricAttrSignature(p.Attributes) < metricAttrSignature(latest.Attributes)) {
+		seriesSet[p.meta.AttrSignature] = struct{}{}
+		if p.timeUnixNano > latest.timeUnixNano ||
+			(p.timeUnixNano == latest.timeUnixNano && p.meta.AttrSignature < latest.meta.AttrSignature) {
 			latest = p
 		}
-		if p.Value < minVal {
-			minVal = p.Value
+		if p.value < minVal {
+			minVal = p.value
 		}
-		if p.Value > maxVal {
-			maxVal = p.Value
+		if p.value > maxVal {
+			maxVal = p.value
 		}
-		sum += p.Value
+		sum += p.value
 	}
+	lm := latest.meta
 	return MetricSeriesSummary{
-		Name:               latest.Name,
-		Service:            latest.Service,
-		Type:               latest.Type,
-		Unit:               latest.Unit,
-		Description:        latest.Description,
-		LatestValue:        latest.Value,
-		LatestTimeUnixNano: latest.TimeUnixNano,
+		Name:               lm.Name,
+		Service:            lm.Service,
+		Type:               lm.Type,
+		Unit:               lm.Unit,
+		Description:        lm.Description,
+		LatestValue:        latest.value,
+		LatestTimeUnixNano: latest.timeUnixNano,
 		MinValue:           minVal,
 		MaxValue:           maxVal,
 		AvgValue:           sum / float64(len(pts)),
 		PointCount:         len(pts),
 		SeriesCount:        len(seriesSet),
-		SelfMonitor:        strings.HasPrefix(latest.Name, "midbox."),
+		SelfMonitor:        strings.HasPrefix(lm.Name, "midbox."),
 	}
 }
 
@@ -468,7 +526,9 @@ func (s *Store) QueryLogs(service, component, severity, traceID, q string, limit
 		}
 		total++
 		if len(out) < limit {
-			out = append(out, *l)
+			cp := *l
+			cp.resEntry = nil
+			out = append(out, cp)
 		}
 	}
 

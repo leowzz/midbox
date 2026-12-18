@@ -48,29 +48,69 @@ func (s *Store) QuerySelfDashboard(selfMonitor bool, scrapeIntervalSec int, otlp
 
 	process := make(map[string]SelfDashboardSeries, len(processDefs))
 	for _, def := range processDefs {
-		raw := s.metricsByName[def.name].Items()
-		pts := make([]SelfDashboardPoint, 0, len(raw))
+		q := s.metricsByName[def.name]
+		pts := make([]SelfDashboardPoint, 0, min(q.Len(), limit))
 		unit := def.unit
-		for _, m := range raw {
-			if m.Service != "midbox" {
-				continue
+		first, second := q.Segments()
+		if !s.metricsOutOfOrder {
+			unitFound := false
+			done := false
+			for _, seg := range [2][]metricPoint{second, first} {
+				for i := len(seg) - 1; i >= 0; i-- {
+					pt := seg[i]
+					if pt.meta.Service != "midbox" {
+						continue
+					}
+					if !unitFound && pt.meta.Unit != "" {
+						unit = pt.meta.Unit
+						unitFound = true
+					}
+					if sinceNs > 0 && pt.timeUnixNano < sinceNs {
+						done = true
+						break
+					}
+					pts = append(pts, SelfDashboardPoint{
+						TimestampNs: pt.timeUnixNano,
+						Value:       pt.value,
+					})
+					if len(pts) >= limit {
+						done = true
+						break
+					}
+				}
+				if done {
+					break
+				}
 			}
-			if m.Unit != "" {
-				unit = m.Unit
+			for l, r := 0, len(pts)-1; l < r; l, r = l+1, r-1 {
+				pts[l], pts[r] = pts[r], pts[l]
 			}
-			if sinceNs > 0 && m.TimeUnixNano < sinceNs {
-				continue
+		} else {
+			for _, seg := range [2][]metricPoint{first, second} {
+				for _, pt := range seg {
+					if pt.meta.Service != "midbox" {
+						continue
+					}
+					if pt.meta.Unit != "" {
+						unit = pt.meta.Unit
+					}
+					if sinceNs > 0 && pt.timeUnixNano < sinceNs {
+						continue
+					}
+					pts = append(pts, SelfDashboardPoint{
+						TimestampNs: pt.timeUnixNano,
+						Value:       pt.value,
+					})
+				}
 			}
-			pts = append(pts, SelfDashboardPoint{
-				TimestampNs: m.TimeUnixNano,
-				Value:       m.Value,
-			})
-		}
-		sort.Slice(pts, func(i, j int) bool {
-			return pts[i].TimestampNs < pts[j].TimestampNs
-		})
-		if len(pts) > limit {
-			pts = pts[len(pts)-limit:]
+			if len(pts) > 1 {
+				sort.Slice(pts, func(i, j int) bool {
+					return pts[i].TimestampNs < pts[j].TimestampNs
+				})
+			}
+			if len(pts) > limit {
+				pts = pts[len(pts)-limit:]
+			}
 		}
 		series := SelfDashboardSeries{
 			Name:   def.name,
@@ -112,33 +152,124 @@ func (s *Store) QuerySelfDashboard(selfMonitor bool, scrapeIntervalSec int, otlp
 	}
 	svcBuckets := make(map[svcKey]map[string][]SelfDashboardPoint)
 
-	for _, sm := range serviceMetricMap {
-		raw := s.metricsByName[sm.metricName].Items()
-		for _, m := range raw {
-			if m.Service != "midbox" {
+	if !s.metricsOutOfOrder {
+		// Discover all monitored (project, service) pairs and per-metric counts from O(series)
+		// metadata so backward scans can stop as soon as every series reaches limit or sinceNs.
+		svcMetricField := map[string]string{
+			"midbox.service.ops_per_sec":   "ops_per_sec",
+			"midbox.service.ops_total":     "ops_total",
+			"midbox.service.connections":   "connections",
+			"midbox.service.errors_total":  "errors_total",
+			"midbox.service.storage_bytes": "storage_bytes",
+			"midbox.service.items":         "items",
+		}
+		targetByField := make(map[string]map[svcKey]struct{}, len(serviceMetricMap))
+		for _, meta := range s.seriesByID {
+			if meta.Service != "midbox" || meta.MidboxService == "" {
 				continue
 			}
-			svcName := attrString(m.Attributes, "midbox.service")
-			if svcName == "" {
+			fieldKey, ok := svcMetricField[meta.Name]
+			if !ok {
 				continue
 			}
-			projName := attrString(m.Attributes, "midbox.project")
-			if projectFilter != "" && projName != projectFilter {
+			if projectFilter != "" && meta.MidboxProject != projectFilter {
 				continue
 			}
-			k := svcKey{project: projName, service: svcName}
-			seriesByField, exists := svcBuckets[k]
-			if !exists {
-				seriesByField = make(map[string][]SelfDashboardPoint, len(serviceMetricMap))
-				svcBuckets[k] = seriesByField
+			k := svcKey{project: meta.MidboxProject, service: meta.MidboxService}
+			if _, exists := svcBuckets[k]; !exists {
+				svcBuckets[k] = make(map[string][]SelfDashboardPoint, len(serviceMetricMap))
 			}
-			if sinceNs > 0 && m.TimeUnixNano < sinceNs {
+			set := targetByField[fieldKey]
+			if set == nil {
+				set = make(map[svcKey]struct{})
+				targetByField[fieldKey] = set
+			}
+			set[k] = struct{}{}
+		}
+
+		for _, sm := range serviceMetricMap {
+			targetCount := len(targetByField[sm.fieldKey])
+			if targetCount == 0 {
 				continue
 			}
-			seriesByField[sm.fieldKey] = append(seriesByField[sm.fieldKey], SelfDashboardPoint{
-				TimestampNs: m.TimeUnixNano,
-				Value:       m.Value,
-			})
+			q := s.metricsByName[sm.metricName]
+			first, second := q.Segments()
+			fullCount := 0
+			done := false
+			for _, seg := range [2][]metricPoint{second, first} {
+				for i := len(seg) - 1; i >= 0; i-- {
+					pt := seg[i]
+					if sinceNs > 0 && pt.timeUnixNano < sinceNs {
+						done = true
+						break
+					}
+					meta := pt.meta
+					if meta.Service != "midbox" || meta.MidboxService == "" {
+						continue
+					}
+					if projectFilter != "" && meta.MidboxProject != projectFilter {
+						continue
+					}
+					k := svcKey{project: meta.MidboxProject, service: meta.MidboxService}
+					seriesByField := svcBuckets[k]
+					pts := seriesByField[sm.fieldKey]
+					if len(pts) >= limit {
+						continue
+					}
+					if pts == nil {
+						pts = make([]SelfDashboardPoint, 0, min(limit, 128))
+					}
+					pts = append(pts, SelfDashboardPoint{
+						TimestampNs: pt.timeUnixNano,
+						Value:       pt.value,
+					})
+					seriesByField[sm.fieldKey] = pts
+					if len(pts) == limit {
+						fullCount++
+						if fullCount >= targetCount {
+							done = true
+							break
+						}
+					}
+				}
+				if done {
+					break
+				}
+			}
+		}
+	} else {
+		for _, sm := range serviceMetricMap {
+			q := s.metricsByName[sm.metricName]
+			first, second := q.Segments()
+			for _, seg := range [2][]metricPoint{first, second} {
+				for _, pt := range seg {
+					meta := pt.meta
+					if meta.Service != "midbox" {
+						continue
+					}
+					svcName := meta.MidboxService
+					if svcName == "" {
+						continue
+					}
+					projName := meta.MidboxProject
+					if projectFilter != "" && projName != projectFilter {
+						continue
+					}
+					k := svcKey{project: projName, service: svcName}
+					seriesByField, exists := svcBuckets[k]
+					if !exists {
+						seriesByField = make(map[string][]SelfDashboardPoint, len(serviceMetricMap))
+						svcBuckets[k] = seriesByField
+					}
+					if sinceNs > 0 && pt.timeUnixNano < sinceNs {
+						continue
+					}
+					seriesByField[sm.fieldKey] = append(seriesByField[sm.fieldKey], SelfDashboardPoint{
+						TimestampNs: pt.timeUnixNano,
+						Value:       pt.value,
+					})
+				}
+			}
 		}
 	}
 
@@ -156,11 +287,19 @@ func (s *Store) QuerySelfDashboard(selfMonitor bool, scrapeIntervalSec int, otlp
 				entry.Series[sm.fieldKey] = []SelfDashboardPoint{}
 				continue
 			}
-			sort.Slice(pts, func(i, j int) bool {
-				return pts[i].TimestampNs < pts[j].TimestampNs
-			})
-			if len(pts) > limit {
-				pts = pts[len(pts)-limit:]
+			if !s.metricsOutOfOrder {
+				for l, r := 0, len(pts)-1; l < r; l, r = l+1, r-1 {
+					pts[l], pts[r] = pts[r], pts[l]
+				}
+			} else {
+				if len(pts) > 1 {
+					sort.Slice(pts, func(i, j int) bool {
+						return pts[i].TimestampNs < pts[j].TimestampNs
+					})
+				}
+				if len(pts) > limit {
+					pts = pts[len(pts)-limit:]
+				}
 			}
 			entry.Series[sm.fieldKey] = pts
 			last := pts[len(pts)-1]
@@ -253,7 +392,9 @@ func (s *Store) QuerySelfDashboard(selfMonitor bool, scrapeIntervalSec int, otlp
 		}
 		totals.MidboxLogs++
 		if len(recentLogs) < recentLimit {
-			recentLogs = append(recentLogs, *l)
+			cp := *l
+			cp.resEntry = nil
+			recentLogs = append(recentLogs, cp)
 		}
 	}
 

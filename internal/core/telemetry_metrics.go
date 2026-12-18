@@ -46,7 +46,10 @@ func (s *Supervisor) EmitTelemetryLog(rec TelemetryLog) {
 }
 
 func (s *Supervisor) selfResourceAttrs() map[string]any {
-	return midboxResourceAttrs(s.version)
+	s.selfResAttrsOnce.Do(func() {
+		s.selfResAttrs = midboxResourceAttrs(s.version)
+	})
+	return s.selfResAttrs
 }
 
 type opsRateSample struct {
@@ -59,19 +62,33 @@ type serviceMetricSample struct {
 	m   ServiceMetrics
 }
 
-func (s *Supervisor) computeIntervalOpsRates(samples []serviceMetricSample, nowTime time.Time) []float64 {
+func (s *Supervisor) computeIntervalOpsRates(samples []serviceMetricSample, nowTime time.Time) ([]float64, []map[string]any) {
 	s.opsSampleMu.Lock()
 	defer s.opsSampleMu.Unlock()
 
 	if s.opsSamples == nil {
 		s.opsSamples = make(map[instanceKey]opsRateSample, len(samples))
 	}
+	if s.serviceMetricAttrs == nil {
+		s.serviceMetricAttrs = make(map[instanceKey]map[string]any, len(samples))
+	}
 
 	activeKeys := make(map[instanceKey]struct{}, len(samples))
 	rates := make([]float64, len(samples))
+	attrsList := make([]map[string]any, len(samples))
 
 	for i, sample := range samples {
 		activeKeys[sample.key] = struct{}{}
+		attrs, ok := s.serviceMetricAttrs[sample.key]
+		if !ok {
+			attrs = map[string]any{
+				"midbox.project": sample.key.project,
+				"midbox.service": sample.key.service,
+			}
+			s.serviceMetricAttrs[sample.key] = attrs
+		}
+		attrsList[i] = attrs
+
 		rate := sample.m.OpsPerSec
 		if prev, ok := s.opsSamples[sample.key]; ok {
 			if dt := nowTime.Sub(prev.at).Seconds(); dt > 0 {
@@ -101,10 +118,11 @@ func (s *Supervisor) computeIntervalOpsRates(samples []serviceMetricSample, nowT
 	for key := range s.opsSamples {
 		if _, ok := activeKeys[key]; !ok {
 			delete(s.opsSamples, key)
+			delete(s.serviceMetricAttrs, key)
 		}
 	}
 
-	return rates
+	return rates, attrsList
 }
 
 func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
@@ -148,7 +166,7 @@ func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryM
 			m:   entry.inst.Metrics(),
 		}
 	}
-	rates := s.computeIntervalOpsRates(samples, nowTime)
+	rates, attrsList := s.computeIntervalOpsRates(samples, nowTime)
 
 	now := nowTime.UnixNano()
 	resAttrs := s.selfResourceAttrs()
@@ -187,12 +205,9 @@ func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryM
 		},
 	)
 
-	for i, entry := range running {
+	for i := range running {
 		m := samples[i].m
-		attrs := map[string]any{
-			"midbox.project": entry.project,
-			"midbox.service": entry.service,
-		}
+		attrs := attrsList[i]
 		metrics = append(metrics,
 			TelemetryMetric{
 				Name:               "midbox.service.ops_total",

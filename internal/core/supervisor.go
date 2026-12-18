@@ -33,17 +33,20 @@ type managedInstance struct {
 
 // Supervisor orchestrates middleware lifecycles across isolated projects.
 type Supervisor struct {
-	mu          sync.RWMutex
-	cfgMgr      *config.Manager
-	registry    *Registry
-	logger      *slog.Logger
-	version     string
-	startedAt   time.Time
-	instances   map[instanceKey]*managedInstance
-	telemetry   *TelemetryHub
-	tlsMgr      *TLSManager
-	opsSampleMu sync.Mutex
-	opsSamples  map[instanceKey]opsRateSample
+	mu                 sync.RWMutex
+	cfgMgr             *config.Manager
+	registry           *Registry
+	logger             *slog.Logger
+	version            string
+	startedAt          time.Time
+	instances          map[instanceKey]*managedInstance
+	telemetry          *TelemetryHub
+	tlsMgr             *TLSManager
+	selfResAttrsOnce   sync.Once
+	selfResAttrs       map[string]any
+	opsSampleMu        sync.Mutex
+	opsSamples         map[instanceKey]opsRateSample
+	serviceMetricAttrs map[instanceKey]map[string]any
 }
 
 // NewSupervisor creates the control plane orchestrator.

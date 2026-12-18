@@ -61,17 +61,25 @@ type Store struct {
 	spansLastTs     int64
 	spansOutOfOrder bool
 
-	metrics           ringBuf[*MetricRecord]
-	metricsByName     map[string]*ptrQueue[*MetricRecord]
-	metricsLastTs     int64
-	metricsOutOfOrder bool
+	metrics              ringBuf[metricPoint]
+	metricsByName        map[string]*ringQueue[metricPoint]
+	seriesByKey          map[string]*metricSeriesMeta
+	seriesByID           map[uint32]*metricSeriesMeta
+	nextSeriesID         uint32
+	metricsWrittenSeries map[uint32]struct{}
+	metricsLastTs        int64
+	metricsOutOfOrder    bool
+
+	resources resourceInterner
+	keyBuf    []byte
+	walBuf    []byte
 
 	logs           ringBuf[*LogRecord]
 	logsLastTs     int64
 	logsOutOfOrder bool
 
 	tracesWAL  walStream[*SpanRecord]
-	metricsWAL walStream[*MetricRecord]
+	metricsWAL walStream[metricPoint]
 	logsWAL    walStream[*LogRecord]
 }
 
@@ -97,21 +105,24 @@ func OpenStoreWithRetention(dataDir string, persist bool, maxSpans, maxMetrics, 
 		retention = 0
 	}
 	st := &Store{
-		dataDir:             dataDir,
-		persist:             persist,
-		maxSpans:            maxSpans,
-		maxMetrics:          maxMetrics,
-		maxLogs:             maxLogs,
-		retention:           retention,
-		lastExpireCheckNano: time.Now().UnixNano(),
-		spans:               newRingBuf[*SpanRecord](maxSpans),
-		spansByTrace:        make(map[string]*ptrQueue[*SpanRecord]),
-		metrics:             newRingBuf[*MetricRecord](maxMetrics),
-		metricsByName:       make(map[string]*ptrQueue[*MetricRecord]),
-		logs:                newRingBuf[*LogRecord](maxLogs),
-		tracesWAL:           walStream[*SpanRecord]{signal: "traces", fileName: tracesFileName},
-		metricsWAL:          walStream[*MetricRecord]{signal: "metrics", fileName: metricsFileName},
-		logsWAL:             walStream[*LogRecord]{signal: "logs", fileName: logsFileName},
+		dataDir:              dataDir,
+		persist:              persist,
+		maxSpans:             maxSpans,
+		maxMetrics:           maxMetrics,
+		maxLogs:              maxLogs,
+		retention:            retention,
+		lastExpireCheckNano:  time.Now().UnixNano(),
+		spans:                newRingBuf[*SpanRecord](maxSpans),
+		spansByTrace:         make(map[string]*ptrQueue[*SpanRecord]),
+		metrics:              newRingBuf[metricPoint](maxMetrics),
+		metricsByName:        make(map[string]*ringQueue[metricPoint]),
+		seriesByKey:          make(map[string]*metricSeriesMeta),
+		seriesByID:           make(map[uint32]*metricSeriesMeta),
+		metricsWrittenSeries: make(map[uint32]struct{}),
+		logs:                 newRingBuf[*LogRecord](maxLogs),
+		tracesWAL:            walStream[*SpanRecord]{signal: "traces", fileName: tracesFileName},
+		metricsWAL:           walStream[metricPoint]{signal: "metrics", fileName: metricsFileName},
+		logsWAL:              walStream[*LogRecord]{signal: "logs", fileName: logsFileName},
 	}
 	if persist && dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -250,7 +261,7 @@ func (s *Store) CompactSync() error {
 		s.mu.Unlock()
 		return nil
 	}
-	if err := compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot()); err != nil {
+	if err := compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot(), jsonWALCompactor[*SpanRecord]()); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -260,7 +271,7 @@ func (s *Store) CompactSync() error {
 		s.mu.Unlock()
 		return nil
 	}
-	if err := compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot()); err != nil {
+	if err := compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot(), s.newMetricsWALCompactor()); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -270,7 +281,7 @@ func (s *Store) CompactSync() error {
 		s.mu.Unlock()
 		return nil
 	}
-	err := compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot())
+	err := compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot(), jsonWALCompactor[*LogRecord]())
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -338,19 +349,8 @@ func (s *Store) loadAll() error {
 		return err
 	}
 
-	expiredMetrics := 0
-	if err := s.loadJSONL(filepath.Join(s.dataDir, metricsFileName), func(line []byte) {
-		var m MetricRecord
-		if err := json.Unmarshal(line, &m); err == nil && m.Name != "" {
-			s.metricsWAL.lines++
-			normalizeMetricTimestamp(&m, nowNs)
-			if cutoff > 0 && m.TimeUnixNano < cutoff {
-				expiredMetrics++
-				return
-			}
-			s.addMetricMem(m)
-		}
-	}); err != nil {
+	expiredMetrics, legacyMetrics, err := s.loadMetricsWALLocked(filepath.Join(s.dataDir, metricsFileName), cutoff, nowNs)
+	if err != nil {
 		return err
 	}
 
@@ -371,13 +371,13 @@ func (s *Store) loadAll() error {
 	}
 
 	if expiredTraces > 0 || s.tracesWAL.lines > s.maxSpans*2 {
-		_ = compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot())
+		_ = compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot(), jsonWALCompactor[*SpanRecord]())
 	}
-	if expiredMetrics > 0 || s.metricsWAL.lines > s.maxMetrics*2 {
-		_ = compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot())
+	if legacyMetrics || expiredMetrics > 0 || s.metricsWAL.lines > s.maxMetrics*2 {
+		_ = compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot(), s.newMetricsWALCompactor())
 	}
 	if expiredLogs > 0 || s.logsWAL.lines > s.maxLogs*2 {
-		_ = compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot())
+		_ = compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot(), jsonWALCompactor[*LogRecord]())
 	}
 	return nil
 }
@@ -472,12 +472,15 @@ func (s *Store) Clear(signal string) error {
 		if !waitCompactionLocked(s, &s.tracesWAL, true) {
 			return nil
 		}
+		for i := 0; i < s.spans.Len(); i++ {
+			s.releaseSpanResourcesLocked(s.spans.At(i))
+		}
 		s.spans.Clear()
 		s.spansByTrace = make(map[string]*ptrQueue[*SpanRecord])
 		s.errorSpans = 0
 		s.spansLastTs = 0
 		s.spansOutOfOrder = false
-		if err := compactStreamSyncLocked(s, &s.tracesWAL, nil); err != nil {
+		if err := compactStreamSyncLocked(s, &s.tracesWAL, nil, jsonWALCompactor[*SpanRecord]()); err != nil {
 			return err
 		}
 	}
@@ -486,11 +489,17 @@ func (s *Store) Clear(signal string) error {
 		if !waitCompactionLocked(s, &s.metricsWAL, true) {
 			return nil
 		}
+		for _, meta := range s.seriesByID {
+			s.resources.release(meta.resEntry)
+		}
 		s.metrics.Clear()
-		s.metricsByName = make(map[string]*ptrQueue[*MetricRecord])
+		s.metricsByName = make(map[string]*ringQueue[metricPoint])
+		s.seriesByKey = make(map[string]*metricSeriesMeta)
+		s.seriesByID = make(map[uint32]*metricSeriesMeta)
+		s.metricsWrittenSeries = make(map[uint32]struct{})
 		s.metricsLastTs = 0
 		s.metricsOutOfOrder = false
-		if err := compactStreamSyncLocked(s, &s.metricsWAL, nil); err != nil {
+		if err := compactStreamSyncLocked(s, &s.metricsWAL, nil, s.newMetricsWALCompactor()); err != nil {
 			return err
 		}
 	}
@@ -499,10 +508,13 @@ func (s *Store) Clear(signal string) error {
 		if !waitCompactionLocked(s, &s.logsWAL, true) {
 			return nil
 		}
+		for i := 0; i < s.logs.Len(); i++ {
+			s.releaseLogResourcesLocked(s.logs.At(i))
+		}
 		s.logs.Clear()
 		s.logsLastTs = 0
 		s.logsOutOfOrder = false
-		if err := compactStreamSyncLocked(s, &s.logsWAL, nil); err != nil {
+		if err := compactStreamSyncLocked(s, &s.logsWAL, nil, jsonWALCompactor[*LogRecord]()); err != nil {
 			return err
 		}
 	}
@@ -530,9 +542,8 @@ func (s *Store) Summary(selfMonitor bool, scrapeIntervalSec int) SummaryResult {
 
 	services := s.discoveredServicesLocked()
 	seriesSet := make(map[string]struct{}, len(s.metricsByName))
-	for i := 0; i < s.metrics.Len(); i++ {
-		m := s.metrics.At(i)
-		seriesSet[m.Service+"\x00"+m.Name] = struct{}{}
+	for _, meta := range s.seriesByID {
+		seriesSet[meta.Service+"\x00"+meta.Name] = struct{}{}
 	}
 	retHours := 0
 	if s.retention > 0 {
@@ -561,9 +572,9 @@ func (s *Store) discoveredServicesLocked() []string {
 			set[svc] = struct{}{}
 		}
 	}
-	for i := 0; i < s.metrics.Len(); i++ {
-		if svc := s.metrics.At(i).Service; svc != "" {
-			set[svc] = struct{}{}
+	for _, meta := range s.seriesByID {
+		if meta.Service != "" {
+			set[meta.Service] = struct{}{}
 		}
 	}
 	for i := 0; i < s.logs.Len(); i++ {
