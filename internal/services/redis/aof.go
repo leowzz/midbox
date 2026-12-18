@@ -17,6 +17,12 @@ const (
 	aofDeltaMaxPasses         = 16
 )
 
+var (
+	errAOFRewriteInProgress = errors.New("Background append only file rewriting already in progress")
+	errAOFClosed            = errors.New("AOF is closed")
+	errAOFUnavailable       = errors.New("AOF file is unavailable")
+)
+
 type aofDeltaEntry struct {
 	db   int
 	args []string
@@ -214,23 +220,38 @@ func (a *aofWriter) ShouldAutoRewrite(minBytes int64, pct int) bool {
 // BeginRewrite atomically transitions the writer into delta-capturing rewrite mode and
 // registers the rewrite with rewriteWG so Close() waits for clean cleanup.
 // Intended to be invoked inside Store.SnapshotForRewrite while Store.mu.RLock() is held.
-func (a *aofWriter) BeginRewrite() bool {
+func (a *aofWriter) BeginRewrite() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.rewriting || a.file == nil {
-		return false
+	if a.closed {
+		return errAOFClosed
+	}
+	if a.rewriting {
+		return errAOFRewriteInProgress
+	}
+	if a.file == nil {
+		return errAOFUnavailable
 	}
 	a.rewriting = true
 	a.rewriteBuf = nil
 	a.rewriteWait = &rewriteWaiter{done: make(chan struct{})}
 	a.rewriteWG.Add(1)
-	return true
+	return nil
 }
 
-func (a *aofWriter) currentRewriteWaiter() (*rewriteWaiter, bool) {
+func (a *aofWriter) currentRewriteWaiter() (*rewriteWaiter, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.rewriteWait, a.closed
+	if a.closed {
+		return nil, errAOFClosed
+	}
+	if a.rewriteWait != nil {
+		return a.rewriteWait, nil
+	}
+	if a.file == nil {
+		return nil, errAOFUnavailable
+	}
+	return nil, nil
 }
 
 // finishRewrite writes snapshot commands and concurrent deltas to a temp file outside locks,

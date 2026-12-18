@@ -419,13 +419,10 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		if s.aof == nil {
 			return SimpleString("OK (AOF disabled)")
 		}
-		if s.StartBackgroundRewrite(nil) {
-			return SimpleString("Background append only file rewriting started")
+		if err := s.StartBackgroundRewrite(nil); err != nil {
+			return ErrorReply("ERR " + err.Error())
 		}
-		if s.aof.IsRewriting() {
-			return ErrorReply("ERR Background append only file rewriting already in progress")
-		}
-		return ErrorReply("ERR AOF is closed")
+		return SimpleString("Background append only file rewriting started")
 	case "SAVE":
 		if s.aof == nil {
 			return SimpleString("OK (AOF disabled)")

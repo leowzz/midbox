@@ -3,6 +3,7 @@ package redis
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -591,7 +592,7 @@ func TestConcurrentWritesDuringAOFRewriteNoDataLoss(t *testing.T) {
 		for !stopRewriter.Load() {
 			iter++
 			if iter%2 == 0 {
-				svc.store.StartBackgroundRewrite(func(err error) {
+				_ = svc.store.StartBackgroundRewrite(func(err error) {
 					if err != nil {
 						rewriteErrs.Lock()
 						recordedErrs = append(recordedErrs, err)
@@ -768,5 +769,53 @@ func TestAOFRewriteAbortsCleanlyOnStop(t *testing.T) {
 		if err := svc2.Stop(context.Background()); err != nil {
 			t.Fatalf("iter %d stop svc2: %v", iter, err)
 		}
+	}
+}
+
+func TestAOFRewriteUnavailableAndInProgressErrors(t *testing.T) {
+	dir := t.TempDir()
+	aof, err := openAOF(filepath.Join(dir, "appendonly.aof"), "no")
+	if err != nil {
+		t.Fatalf("openAOF: %v", err)
+	}
+	store := newStore(4, aof)
+	defer func() {
+		store.Close()
+		_ = aof.Close()
+	}()
+
+	// Hold an active rewrite slot so BGREWRITEAOF deterministically observes in-progress.
+	if err := aof.BeginRewrite(); err != nil {
+		t.Fatalf("BeginRewrite: %v", err)
+	}
+	rep := store.Execute(0, []string{"BGREWRITEAOF"}, false)
+	if rep.Type != ReplyError || !strings.Contains(rep.Str, "already in progress") {
+		t.Fatalf("BGREWRITEAOF while rewriting = %+v, want already in progress error", rep)
+	}
+	// Release the held rewrite slot cleanly.
+	if err := aof.finishRewrite(nil); err != nil {
+		t.Fatalf("finishRewrite: %v", err)
+	}
+
+	// Simulate an unavailable live file (a.file == nil && !a.closed) and verify
+	// RewriteAOFSync and BGREWRITEAOF return errAOFUnavailable immediately (no busy-spin).
+	aof.mu.Lock()
+	origFile := aof.file
+	aof.file = nil
+	aof.mu.Unlock()
+	defer func() {
+		aof.mu.Lock()
+		aof.file = origFile
+		aof.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := store.RewriteAOFSync(ctx); !errors.Is(err, errAOFUnavailable) {
+		t.Fatalf("RewriteAOFSync with nil file = %v, want errAOFUnavailable", err)
+	}
+	rep = store.Execute(0, []string{"BGREWRITEAOF"}, false)
+	if rep.Type != ReplyError || !strings.Contains(rep.Str, "unavailable") {
+		t.Fatalf("BGREWRITEAOF with nil file = %+v, want unavailable error", rep)
 	}
 }

@@ -320,7 +320,7 @@ func (s *Service) maybeTriggerAutoRewrite() {
 	if !s.aof.ShouldAutoRewrite(minBytes, pct) {
 		return
 	}
-	s.store.StartBackgroundRewrite(func(err error) {
+	_ = s.store.StartBackgroundRewrite(func(err error) {
 		if err != nil {
 			s.lastRewriteErrAt.Store(time.Now().UnixNano())
 		}

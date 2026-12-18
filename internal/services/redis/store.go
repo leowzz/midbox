@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -257,32 +258,32 @@ func (s *Store) SnapshotCommands() [][]string {
 // SnapshotForRewrite atomically starts an AOF rewrite under Store.mu.RLock and captures all live
 // commands at that exact boundary. Because every mutating command appends to AOF while holding
 // Store.mu.Lock, no write can slip between the snapshot and the rewrite delta buffer.
-func (s *Store) SnapshotForRewrite(begin func() bool) ([][]string, bool) {
+func (s *Store) SnapshotForRewrite(begin func() error) ([][]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if !begin() {
-		return nil, false
+	if err := begin(); err != nil {
+		return nil, err
 	}
-	return s.snapshotCommandsLocked(), true
+	return s.snapshotCommandsLocked(), nil
 }
 
 // StartBackgroundRewrite initiates a non-blocking Snapshot + Delta AOF rewrite in a background goroutine.
-// Returns false if AOF is disabled, closed, or a rewrite is already in progress.
-func (s *Store) StartBackgroundRewrite(onDone func(error)) bool {
+// Returns a typed error if AOF is disabled, closed, unavailable, or a rewrite is already in progress.
+func (s *Store) StartBackgroundRewrite(onDone func(error)) error {
 	if s.aof == nil {
-		return false
+		return errAOFUnavailable
 	}
-	cmds, ok := s.SnapshotForRewrite(s.aof.BeginRewrite)
-	if !ok {
-		return false
+	cmds, err := s.SnapshotForRewrite(s.aof.BeginRewrite)
+	if err != nil {
+		return err
 	}
 	go func() {
-		err := s.aof.finishRewrite(cmds)
+		rerr := s.aof.finishRewrite(cmds)
 		if onDone != nil {
-			onDone(err)
+			onDone(rerr)
 		}
 	}()
-	return true
+	return nil
 }
 
 // RewriteAOFSync performs a synchronous Snapshot + Delta AOF rewrite. If a background rewrite
@@ -294,12 +295,25 @@ func (s *Store) RewriteAOFSync(ctx context.Context) error {
 		return nil
 	}
 	for {
-		if cmds, ok := s.SnapshotForRewrite(s.aof.BeginRewrite); ok {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cmds, err := s.SnapshotForRewrite(s.aof.BeginRewrite)
+		if err == nil {
 			return s.aof.finishRewrite(cmds)
 		}
-		waiter, closed := s.aof.currentRewriteWaiter()
-		if closed {
+		if errors.Is(err, errAOFClosed) {
 			return nil
+		}
+		if !errors.Is(err, errAOFRewriteInProgress) {
+			return err
+		}
+		waiter, werr := s.aof.currentRewriteWaiter()
+		if errors.Is(werr, errAOFClosed) {
+			return nil
+		}
+		if werr != nil {
+			return werr
 		}
 		if waiter == nil {
 			continue
