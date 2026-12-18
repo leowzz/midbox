@@ -49,10 +49,10 @@ func runtimeError(format string, args ...any) error {
 
 // wantsJSON performs a lightweight pre-parse scan of raw arguments so error output
 // can honor --json even when flag parsing or subcommand dispatch fails.
-// For `redis`, scanning stops at the first non-flag token so Redis arguments like `--json`
-// after the command name do not toggle CLI JSON output.
+// For `redis` and `pg`, scanning stops at the first non-flag token so command/SQL arguments
+// like `--json` after the command/SQL do not toggle CLI JSON output.
 func wantsJSON(cmd string, args []string) bool {
-	stopAtPositional := cmd == "redis"
+	stopAtPositional := cmd == "redis" || cmd == "pg"
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -72,9 +72,9 @@ func wantsJSON(cmd string, args []string) bool {
 			return true
 		}
 		if stopAtPositional && !strings.Contains(a, "=") {
-			// Skip the value token of known value-taking flags on `midbox redis`.
+			// Skip the value token of known value-taking flags on `midbox redis` / `midbox pg`.
 			switch strings.TrimLeft(lower, "-") {
-			case "db", "addr", "ns", "project", "config", "timeout", "i", "instance", "pid":
+			case "db", "limit", "addr", "ns", "project", "config", "timeout", "i", "instance", "pid":
 				i++
 			}
 		}

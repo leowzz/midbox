@@ -94,10 +94,14 @@ Flags:
 }
 
 func seedActionForService(svc string) string {
-	if svc == "redis" {
+	switch svc {
+	case "redis":
 		return "demo"
+	case "postgres":
+		return "seed"
+	default:
+		return "seed_demo"
 	}
-	return "seed_demo"
 }
 
 func cmdSeed(args []string, streams ioStreams) error {
@@ -109,7 +113,7 @@ func cmdSeed(args []string, streams ioStreams) error {
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprint(streams.out, `Usage: midbox seed <service|all> [service2 ...] [flags]
 
-Populate realistic demo data for one or more running middlewares (maps redis->demo, others->seed_demo).
+Populate realistic demo data for one or more running middlewares (maps redis->demo, postgres->seed, others->seed_demo).
 
 Flags:
   --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json

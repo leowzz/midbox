@@ -22,6 +22,7 @@ go test -race -v ./test/smoke -run TestSmokeSMTP
 go test -race -v ./test/smoke -run TestSmokeRabbitMQ
 go test -race -v ./test/smoke -run TestSmokeNATS
 go test -race -v ./test/smoke -run TestSmokeOTLP
+go test -race -v ./test/smoke -run TestSmokePostgres
 
 # 连续运行两次排查偶发抖动（flakiness）
 go test -race -count=2 ./test/smoke/...
@@ -53,10 +54,11 @@ go test -race -count=2 ./test/smoke/...
 | `rabbitmq_smoke_test.go`<br>`TestSmokeRabbitMQ` | 真实 AMQP 0-9-1 TCP：`Connection.Start`/`Tune`/`Open` 与 `403 ACCESS_REFUSED` 鉴权拒绝、`direct`/`fanout`/`topic` 路由、`Basic.Consume` + `Basic.Qos` 预取、`Ack`/`Nack`（`requeue` 与死信队列 DLX）、`Confirm.Select` 发布确认 | `overview`、`exchanges`、`queues`、`bindings`、`publish`、`peek`、`seed_demo` | `restartService` 后校验 `topology.json` 与 `messages.wal`/`messages.snap` 队列拓扑和持久化消息恢复 |
 | `nats_smoke_test.go`<br>`TestSmokeNATS` | 真实 Core NATS TCP：`INFO`/`CONNECT` 与 `auth_token`/`user`/`pass` 认证、`*`/`>` 通配符、Queue Group 负载均衡、`echo:false`、`UNSUB max_msgs`、`HPUB`/`HMSG` 头传递与非 Header 订阅者降级、Request-Reply 与 `503 No Responders` | `messages`、`publish`、`request`、`subscriptions`、`clients`、`kick_client`、`seed_demo` | `restartService` 后校验 `history.jsonl` 历史消息恢复 |
 | `otlp_smoke_test.go`<br>`TestSmokeOTLP` | 真实 OTLP/HTTP：`/health` 与 `/`、JSON + gzip 与手写 Protobuf v1 摄入 `/v1/traces`/`/v1/metrics`/`/v1/logs`、MidBox 自监控（`midbox.*` 宿主与服务指标、控制台 HTTP 与生命周期 Trace/Log，且验证重复查 OTLP 与 `/api/health` 无反馈死循环） | `summary`、`traces`、`trace`（Waterfall 深度）、`metrics`、`logs`、`seed_demo` | `restartService` 后校验 `traces.jsonl`/`metrics.jsonl`/`logs.jsonl` 遥测数据恢复 |
+| `postgres_smoke_test.go`<br>`TestSmokePostgres` | 真实 PG Wire v3 TCP/TLS：同端口 `SSLRequest` TLS 与明文连接、DDL/DML/JSONB 查询、事务 `ROLLBACK`/`COMMIT` 语义、唯一约束冲突标准错误（SQLSTATE `23505`） | `overview`、`databases`、`tables`、`table.schema`（列与外键）、`table.rows`（排序过滤）、`query`、`seed`，以及完整 CoW 快照链路（`clean` 基线 -> `snapshots.create` -> 破坏性 `DROP TABLE` -> `snapshots.apply` 100% 恢复与 `_last` 自动备份 -> `snapshots.delete`） | `restartService` 后校验 PGDATA 写入记录与已保存快照均完整保留 |
 
 ## 扩展新中间件的准入清单
 
-未来接入新中间件（如 MySQL、PostgreSQL、Vector DB / Qdrant 等）时，合并代码前须完成以下同步项：
+未来接入新中间件（如 MySQL、Vector DB / Qdrant 等）时，合并代码前须完成以下同步项：
 
 1. **注册到公共 Harness**：在 `test/smoke/harness_test.go` 的 `buildSmokeRegistry()` 中注册新服务工厂，并同步更新 `TestSmokeConsole` 中 `/api/catalog` 预期数量。
 2. **新增独立冒烟测试文件**：创建 `test/smoke/<svc>_smoke_test.go`，导出 `TestSmoke<Name>(t *testing.T)`，坚持**纯 Go 标准库 + 真实网络协议套接字**，覆盖三类子测试：

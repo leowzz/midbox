@@ -36,6 +36,12 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
     icon: Database,
     primitiveLabel: "QueryStudio + SplitBrowser",
   },
+  sql: {
+    shortCode: "SQ",
+    colorVar: "var(--engine-postgres)",
+    icon: Database,
+    primitiveLabel: "QueryStudio + SplitBrowser",
+  },
   mysql: {
     shortCode: "MY",
     colorVar: "var(--engine-mysql)",

@@ -18,9 +18,10 @@ type LazyWorkbench = LazyExoticComponent<ComponentType<WorkbenchProps>>;
 const FallbackWorkbench = lazy(() => import("./fallback/FallbackWorkbench"));
 
 // Register dedicated lazy-loaded workbenches here as new middlewares land:
-// sql (mysql/postgres), vector (qdrant)...
+// vector (qdrant)...
 const WORKBENCH_REGISTRY: Record<string, LazyWorkbench> = {
   redis: lazy(() => import("./redis/RedisWorkbench")),
+  sql: lazy(() => import("./sql/SqlWorkbench")),
   stream: lazy(() => import("./stream/KafkaWorkbench")),
   search: lazy(() => import("./search/EsWorkbench")),
   document: lazy(() => import("./document/MongoWorkbench")),

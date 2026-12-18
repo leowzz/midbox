@@ -1,8 +1,8 @@
 # MidBox 中间件能力矩阵（与官方横向对比）
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **10 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本机开发、内网 dev 联调与 CI 集成测试场景下快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **11 款中间件** 与对应官方组件进行横向对比，明确标注每一项能力的 **支持 / 部分支持 / 不支持** 状态及未支持时的协议返回行为，便于在本机开发、内网 dev 联调与 CI 集成测试场景下快速评估兼容性。
 
-> **设计规范（内网 Dev 零鉴权模式）**：MidBox 仅面向本机与内网开发环境调试使用，**全部 10 款中间件与 Console 控制面均刻意不做任何鉴权校验**。客户端传入的任意用户名、密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 头或 AMQP vhost 都会被**直接忽略并按协议放行**，替换某开发环境组件时只需把 IP/端口指向 MidBox 即可（无需删改业务侧原有认证配置）。严禁将 MidBox 直接暴露至公网或用于生产环境。
+> **设计规范（内网 Dev 零鉴权模式）**：MidBox 仅面向本机与内网开发环境调试使用，**全部 11 款中间件与 Console 控制面均刻意不做任何鉴权校验**。客户端传入的任意用户名、密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 头或 AMQP vhost 都会被**直接忽略并按协议放行**，替换某开发环境组件时只需把 IP/端口指向 MidBox 即可（无需删改业务侧原有认证配置）。严禁将 MidBox 直接暴露至公网或用于生产环境。
 
 ## 状态图例
 
@@ -28,14 +28,15 @@
 | **RabbitMQ (AMQP)**（`rabbitmq`） | RabbitMQ 3.x（AMQP 0-9-1） | `:5672` | AMQP 0-9-1（二进制帧 + 多路复用 Channel） | `topology.json` + WAL/Snapshot | `amqp091-go`、`pika`、`amqplib`、Spring AMQP | 支持 `direct`/`fanout`/`topic`/`headers` 路由、持久化队列、QoS 预取、`Ack`/`Nack`/`Reject`/多跳 DLX、消息/队列 TTL、`Confirm.Select`、`mandatory` 退回及任意账密/vhost 宽松放行；无 AMQP 1.0、Management HTTP `:15672`、Streams/Quorum/事务 |
 | **NATS Core**（`nats`） | NATS Server 2.x（Core NATS） | `:4222` | NATS Wire 文本/二进制协议 | Subject Trie + `history.jsonl` 环形日志 | `nats` CLI、`nats.go`、`nats.py`、`nats.js` | 支持 `*`/`>` 通配符、Queue Groups 轮询、`PUB`/`HPUB` + `NATS/1.0` Headers、`UNSUB max_msgs`、`echo:false`、Request-Reply、`503 No Responders` 及任意 token/账密/JWT 宽松放行；无 JetStream、集群/Leaf Nodes |
 | **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector（OTLP/HTTP v1） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL | OTel SDK（Go/Python/Node/Java）、`curl` | 支持 `/v1/traces`、`/v1/metrics`（Gauge/Sum/Histogram）、`/v1/logs`（JSON/手写 Protobuf/gzip/CORS）及 MidBox 零开销自监控（进程/服务指标、控制台 Trace 与 slog 镜像）；无 OTLP/gRPC `:4317`、PromQL/TraceQL |
+| **PostgreSQL**（`postgres`） | PostgreSQL 16 / 17 / 18（托管原生进程） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 原生 PGDATA + CoW 目录快照（APFS/reflink） | `psql`、`pgx`、`lib/pq`、`psycopg`、`pg`、JDBC | 100% 原生 PostgreSQL SQL/JSONB/事务/外键/索引 + `trust` 零鉴权 + 同端口 SSL/TLS + 亚秒级 CoW 快照与回滚（自动 `clean` 基线与 `_last` 备份）；单节点开发态，需本地或自动缓存 PG 运行时 |
 
-### 全局通用边界（全部 10 款引擎适用）
+### 全局通用边界（全部 11 款引擎适用）
 
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | 分布式集群 / 主从复制 / HA | 支持分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
-| TLS / SSL 传输 | 原生支持 TLS 端口与双向证书 | **✅ 同端口自动识别** | **明文 + SSL/TLS 同端口共存**：8 款客户端先发包协议（Redis/S3/ES/OTLP/Kafka/MongoDB/MQTT 含 WS/RabbitMQ）与 Console 均自动识别 TLS ClientHello；NATS 宣告 `tls_available: true` 原地升级；SMTP 同端口自动识别隐式 SMTPS 并支持 `STARTTLS`（可选 `--set starttls=true` 在 `EHLO` 宣告）。默认在 `<data_dir>/tls/ca.crt` 持久化本地 Dev Root CA（也可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书；允许自带 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行不校验 |
-| 鉴权 / 认证 / ACL | 密码、Token、SigV4、SASL、RBAC/ACL | **❌ 刻意不做（宽松直通）** | **仅面向本机与内网 dev/测试环境**：全部 10 款中间件与 Console 控制面均不做任何鉴权校验；客户端传入任意认证握手与凭据直接忽略并放行（仅需替换 IP/端口即可接管开发依赖）。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
+| TLS / SSL 传输 | 原生支持 TLS 端口与双向证书 | **✅ 同端口自动识别** | **明文 + SSL/TLS 同端口共存**：8 款客户端先发包协议（Redis/S3/ES/OTLP/Kafka/MongoDB/MQTT 含 WS/RabbitMQ）与 Console 均自动识别 TLS ClientHello；PostgreSQL 通过 PG Wire `SSLRequest` 同端口支持明文与 TLS；NATS 宣告 `tls_available: true` 原地升级；SMTP 同端口自动识别隐式 SMTPS 并支持 `STARTTLS`（可选 `--set starttls=true` 在 `EHLO` 宣告）。默认在 `<data_dir>/tls/ca.crt` 持久化本地 Dev Root CA（也可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书；允许自带 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行不校验 |
+| 鉴权 / 认证 / ACL | 密码、Token、SigV4、SASL、RBAC/ACL | **❌ 刻意不做（宽松直通）** | **仅面向本机与内网 dev/测试环境**：全部 11 款中间件与 Console 控制面均不做任何鉴权校验；客户端传入任意认证握手与凭据直接忽略并放行（仅需替换 IP/端口即可接管开发依赖）。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
 | 数据目录隔离与备份 | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷走目录即可完整备份 |
 
 ---
@@ -241,6 +242,25 @@
 | **MidBox 零开销自监控** | Collector 自监控指标、内部 Trace 与日志 | **✅ 已支持** | ✅ 通过 `core.TelemetryHub`（关闭时 `atomic.Bool` 零开销快路径）自动采集宿主进程指标（`midbox.process.*`）、各运行中间件指标（`midbox.service.*`）、控制台 `/api/*` HTTP Trace、Supervisor 生命周期 Span/Log 与 `slog` 日志镜像；显式排除 `/api/health` 与 `/services/otlp/inspect` 彻底避免自监控反馈死循环 |
 | **持久化与查询能力** | 后端存储（Jaeger/Tempo/Prometheus/Loki）、PromQL/TraceQL/LogQL、导出管线 | **🟡 部分支持** | ✅ O(1) 有界环形内存存储 + 异步无阻塞 Snapshot+Delta JSONL WAL 压缩（`traces.jsonl`/`metrics.jsonl`/`logs.jsonl`）+ 滚动时间保留（默认 7 天 `retention_hours: 168`），支持按服务/Trace/时间窗口（`15m`/`1h`/`6h`/`24h`/`7d`/`all`）/严重级/关键词过滤检索<br>❌ 不支持 PromQL/TraceQL/LogQL、尾部采样、告警规则与外部导出管线 |
 | **未支持报错行为** | 标准 HTTP / OTLP 状态码 | **✅ 对齐** | 非 `POST` 返回 `405`，畸形 JSON/Protobuf/gzip 返回 `400`，未知路径返回 `404`，超请求体上限返回 `413` |
+
+---
+
+## 11. PostgreSQL（`postgres`）— 托管原生 PostgreSQL 16 / 17 / 18
+
+- **默认地址**：`127.0.0.1:5432`（PG Wire v3，同端口支持明文与 SSL/TLS，默认连接串 `postgresql://postgres@127.0.0.1:5432/midbox`）
+- **配置参数（`Options`）**：`version`（`18`/`17`/`16`，默认 `18`）、`database`（string，默认 `midbox`）、`username`（string，默认 `postgres`）、`binary_dir`（string，默认空，显式指定本地 `postgres`/`initdb` 目录）、`auto_download`（bool，默认 `true`）、`shared_buffers`（string，默认 `32MB`）、`max_connections`（int `5-1000`，默认 `50`）
+- **控制台工作台（`sql`）**：Browser（多库切换与建删库、Schema/表列表、分页排序与过滤数据网格、列/索引/外键结构抽屉）、Query（SQL 控制台、`⌘↵` 执行、结果表与 JSON/CSV 导出、查询历史）、Snapshots（CoW 快照创建、一键回滚、`_last` 自动备份与 `clean` 基线重置）。
+
+### 与官方 PostgreSQL 16 / 17 / 18 横向对比
+
+| 能力模块 | 官方 PostgreSQL 能力 | MidBox 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **SQL、数据类型与事务** | 完整 PostgreSQL SQL、JSONB、CTE、窗口函数、ACID 事务、外键、索引、扩展 | **✅ 原生完整支持** | ✅ 直接拉起托管原生 `postgres` 进程执行真实 PostgreSQL 16/17/18 内核，100% 兼容 DDL/DML/JSONB/数组/UUID/CTE/窗口函数/事务隔离/约束与标准 SQLSTATE 错误码；ORM（Prisma/GORM/SQLAlchemy/Hibernate/TypeORM）与全部官方驱动零改造直连 |
+| **线协议与 SSL/TLS** | PG Wire v3（Simple / Extended Query）、`SSLRequest` 协商 | **✅ 已支持** | ✅ 客户端直连原生 `postgres` 端口，完整支持 Simple/Extended Query、COPY 与连接池；自动从 MidBox Dev Root CA 导出服务器证书与私钥（`0600` 权限）启用 `ssl = on`，同端口同时接受 TLS 与明文连接（若本地二进制未编译 OpenSSL 自动回退 `ssl = off`） |
+| **托管运行时管理** | 需手工安装或运行 Docker 镜像 | **✅ 托管自动解析** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`MIDBOX_RUNTIME_DIR` 或 `~/.midbox/runtimes`）-> `system` PATH（按主版本校验 `postgres`/`initdb`）-> 自动下载（Maven Central Zonky 官方二进制包：18.7.0 / 17.12.0 / 16.16.0，覆盖 macOS/Linux/Windows）四级解析；支持 `midbox runtime list\|status\|install\|import\|remove` 离线管理与本地压缩包导入 |
+| **CoW 快照与快速回滚** | 依赖手工 `pg_dump`/LVM/ZFS/容器镜像 | **✅ 一等内置能力** | ✅ 首次 `initdb` 并创建默认库后自动捕获 `clean` 系统基线快照；支持 `midbox snapshot list\|create\|apply\|delete` 与控制台一键操作。macOS APFS 使用 `cp -cRp`、Linux 使用 `cp --reflink=always` 实现零拷贝 CoW 克隆（不支持文件系统自动回退纯 Go 拷贝）；执行快照/回滚时自动 Quiesce 优雅停库 -> 原子目录切换 -> 重启就绪，回滚时自动保存 `_last` 备份，若切换或重启失败自动恢复原 `active/` 目录 |
+| **鉴权与开发态调优** | `scram-sha-256`、`pg_hba.conf`、强落盘刷盘 | **🟡 开发态调优** | ✅ 遵循 MidBox 开发态零鉴权约定：`initdb --auth=trust` 并生成 `trust` 规则 `pg_hba.conf`（任意密码直接放行）；默认开启开发态极速配置（`fsync = off`、`synchronous_commit = off`、`full_page_writes = off`、`shared_buffers = 32MB`）并自动清理残留 `postmaster.pid`<br>❌ 不做密码/角色访问控制与生产级崩溃刷盘保证 |
+| **高可用与多节点** | 流复制、逻辑复制槽集群、Patroni/HA | **❌ 不支持** | 单机单实例开发/CI 定位；线上生产环境请直接使用官方 PostgreSQL 或托管数据库服务 |
 
 ---
 

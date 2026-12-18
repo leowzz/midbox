@@ -112,6 +112,7 @@ func buildFullDescription() fullDescription {
 			"MIDBOX_REGISTRY_DIR": "Override global per-user instance registry directory (default: user cache dir)",
 			"MIDBOX_NS":           "Target namespace (overridden by --ns / --project)",
 			"MIDBOX_CONFIG":       "Path to midbox.json (overridden by --config)",
+			"MIDBOX_RUNTIME_DIR":  "Override local managed runtime cache directory (default: ~/.midbox/runtimes)",
 		},
 		ExitCodes: map[string]string{
 			"0": "success",
@@ -133,6 +134,9 @@ func buildFullDescription() fullDescription {
 			{Name: "inspect", Usage: "midbox inspect <svc> <action> [--param k=v ...] [--data '<json>'|'-'] [--ns ...]", Summary: "Invoke any middleware Inspector action and return JSON"},
 			{Name: "seed", Usage: "midbox seed <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Seed demo data into running middlewares"},
 			{Name: "redis", Usage: "midbox redis [--db N] [--ns ...] [--json] <CMD> [ARGS...]", Summary: "Run a Redis command via Inspector"},
+			{Name: "pg", Usage: "midbox pg [--db <name>] [--limit N] [--ns ...] [--json] <SQL...>", Summary: "Execute SQL against PostgreSQL via Inspector"},
+			{Name: "snapshot", Usage: "midbox snapshot <list|create|apply|delete> [service] [name] [--desc \"...\"] [--overwrite] [--ns ...] [--json]", Summary: "Manage instant CoW snapshots and fast rollback for snapshot-capable services"},
+			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove> [postgres] [--version 18] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes offline (no running daemon required)"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
 			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
@@ -165,6 +169,8 @@ func serviceEnvVarNames(svc string) []string {
 		return []string{"NATS_URL"}
 	case "otlp":
 		return []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL"}
+	case "postgres":
+		return []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "POSTGRES_URL", "DATABASE_URL"}
 	default:
 		return nil
 	}
@@ -178,6 +184,12 @@ func serviceShortcuts(svc string) []string {
 		return []string{"midbox mail [list|get <id>|otp|send|clear]"}
 	case "otlp":
 		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
+	case "postgres":
+		return []string{
+			"midbox pg [--db <name>] [--limit N] <SQL...>",
+			"midbox snapshot <list|create|apply|delete> postgres [name]",
+			"midbox runtime <list|status|install|import|remove> postgres [--version 18]",
+		}
 	default:
 		return nil
 	}
@@ -306,6 +318,23 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "clear", Params: []string{"signal"}, Summary: "Clear traces, metrics, logs, or all"},
 			{Action: "seed_demo", Summary: "Seed demo traces, metrics, and logs"},
 		}
+	case "postgres":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "PostgreSQL version, runtime source, TLS status, snapshot summary, and connection info"},
+			{Action: "databases", Summary: "List databases with sizes and table counts"},
+			{Action: "database.create", Params: []string{"name"}, Summary: "Create a database"},
+			{Action: "database.drop", Params: []string{"name"}, Summary: "Drop a non-system database"},
+			{Action: "tables", Params: []string{"database", "schema"}, Summary: "List schemas and tables with row estimates and sizes"},
+			{Action: "table.schema", Params: []string{"database", "schema", "table"}, Summary: "Inspect columns, indexes, and foreign keys for a table"},
+			{Action: "table.rows", Params: []string{"database", "schema", "table", "limit", "offset", "order_by", "order_dir", "filter"}, Summary: "Browse paginated table rows with sorting and filtering"},
+			{Action: "query", Params: []string{"database", "sql", "limit"}, Summary: "Execute SQL query and return columns, rows, command tag, and timing"},
+			{Action: "snapshots.list", Summary: "List CoW snapshots and active baseline"},
+			{Action: "snapshots.create", Params: []string{"name", "description", "overwrite"}, Summary: "Quiesce PostgreSQL and create a named CoW snapshot"},
+			{Action: "snapshots.apply", Params: []string{"name"}, Summary: "Roll back PostgreSQL data directory to a snapshot (auto-backs up _last)"},
+			{Action: "snapshots.delete", Params: []string{"name"}, Summary: "Delete a stored snapshot"},
+			{Action: "runtime.status", Summary: "Show resolved and cached managed PostgreSQL runtimes"},
+			{Action: "seed", Params: []string{"database"}, Summary: "Seed realistic demo users and orders tables"},
+		}
 	default:
 		return nil
 	}
@@ -319,6 +348,7 @@ func printFullDescriptionText(streams ioStreams, d fullDescription) {
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_REGISTRY_DIR  Override global per-user instance registry directory")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_NS            Target namespace (overridden by --ns / --project)")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG        Path to midbox.json (overridden by --config)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_RUNTIME_DIR   Override local managed runtime cache directory (default: ~/.midbox/runtimes)")
 	_, _ = fmt.Fprintln(streams.out, "\nCross-Instance Targeting (no -i needed):")
 	_, _ = fmt.Fprintln(streams.out, "  midbox ps|status|health|env <pid|dir|name|addr> [flags]")
 	_, _ = fmt.Fprintln(streams.out, "  midbox down <target1> [target2 ...] [flags]")

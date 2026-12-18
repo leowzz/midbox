@@ -1,0 +1,209 @@
+package postgres
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leo/midbox/internal/core"
+)
+
+func TestRenderPostgresConfAndPGHBA(t *testing.T) {
+	conf := renderPostgresConf(pgConfParams{
+		Host:           "0.0.0.0",
+		Port:           5439,
+		SharedBuffers:  "64MB",
+		MaxConnections: 80,
+		SSLEnabled:     true,
+	})
+
+	expectedSnippets := []string{
+		"listen_addresses = '*'",
+		"port = 5439",
+		"unix_socket_directories = ''",
+		"shared_buffers = '64MB'",
+		"max_connections = 80",
+		"fsync = off",
+		"synchronous_commit = off",
+		"full_page_writes = off",
+		"logging_collector = off",
+		"ssl = on",
+		"ssl_cert_file = 'server.crt'",
+		"ssl_key_file = 'server.key'",
+	}
+	for _, want := range expectedSnippets {
+		if !strings.Contains(conf, want) {
+			t.Errorf("postgresql.conf missing %q:\n%s", want, conf)
+		}
+	}
+
+	hba := renderPGHBA()
+	for _, want := range []string{"local", "127.0.0.1/32", "::1/128", "0.0.0.0/0", "::/0", "trust"} {
+		if !strings.Contains(hba, want) {
+			t.Errorf("pg_hba.conf missing %q:\n%s", want, hba)
+		}
+	}
+}
+
+func TestWriteConfigFilesExportsTLS(t *testing.T) {
+	dir := t.TempDir()
+	tlsMgr, err := core.NewTLSManager(t.TempDir(), "", "")
+	if err != nil {
+		t.Fatalf("NewTLSManager: %v", err)
+	}
+
+	sslEnabled, err := writeConfigFiles(dir, pgConfParams{
+		Host:           "127.0.0.1",
+		Port:           5432,
+		SharedBuffers:  "32MB",
+		MaxConnections: 50,
+	}, tlsMgr.ServerTLSConfig())
+	if err != nil {
+		t.Fatalf("writeConfigFiles: %v", err)
+	}
+	if !sslEnabled {
+		t.Fatal("expected sslEnabled = true")
+	}
+
+	certBytes, err := os.ReadFile(filepath.Join(dir, "server.crt"))
+	if err != nil || !strings.Contains(string(certBytes), "BEGIN CERTIFICATE") {
+		t.Fatalf("expected PEM server.crt, err=%v", err)
+	}
+	keyPath := filepath.Join(dir, "server.key")
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat server.key: %v", err)
+	}
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected server.key perm 0600, got %o", keyInfo.Mode().Perm())
+	}
+
+	confBytes, err := os.ReadFile(filepath.Join(dir, "postgresql.conf"))
+	if err != nil || !strings.Contains(string(confBytes), "ssl = on") {
+		t.Fatalf("expected ssl = on in postgresql.conf, err=%v", err)
+	}
+}
+
+func TestSQLQuotingAndValidation(t *testing.T) {
+	if got := quoteIdent(`my"table`); got != `"my""table"` {
+		t.Fatalf("quoteIdent unexpected: %s", got)
+	}
+	if got := quoteLiteral(`O'Reilly`); got != `'O''Reilly'` {
+		t.Fatalf("quoteLiteral unexpected: %s", got)
+	}
+	if got := escapeLikePattern(`100%_done\ok`); got != `100\%\_done\\ok` {
+		t.Fatalf("escapeLikePattern unexpected: %s", got)
+	}
+
+	validNames := []string{"midbox", "app_db_1", "staging-v2", "_internal"}
+	for _, name := range validNames {
+		if err := validatePGIdentName(name); err != nil {
+			t.Errorf("expected %q to be valid, got %v", name, err)
+		}
+	}
+	invalidNames := []string{"", "1starts_with_digit", "has space", "drop;table", "../escape", "a\"b"}
+	for _, name := range invalidNames {
+		if err := validatePGIdentName(name); err == nil {
+			t.Errorf("expected %q to be invalid", name)
+		}
+	}
+
+	if normalizeOrderDir("desc") != "DESC" || normalizeOrderDir("DESC") != "DESC" {
+		t.Fatal("expected DESC")
+	}
+	if normalizeOrderDir("asc; DROP TABLE users") != "ASC" {
+		t.Fatal("expected ASC fallback for injection attempt")
+	}
+
+	// Plain keyword filter -> safe multi-column ILIKE
+	whereKeyword, err := buildFilterWhereClause("alice", []string{"email", "full_name"})
+	if err != nil || !strings.Contains(whereKeyword, `CAST("email" AS text) ILIKE '%alice%'`) {
+		t.Fatalf("unexpected keyword filter: %q err=%v", whereKeyword, err)
+	}
+	// SQL predicate filter -> direct WHERE (...)
+	wherePred, err := buildFilterWhereClause("status = 'paid' AND amount > 100", []string{"status", "amount"})
+	if err != nil || wherePred != " WHERE (status = 'paid' AND amount > 100)" {
+		t.Fatalf("unexpected predicate filter: %q err=%v", wherePred, err)
+	}
+	// Semicolon inside string literal is allowed; unquoted semicolon/comment is rejected
+	if _, err := buildFilterWhereClause("note = 'a;b'", []string{"note"}); err != nil {
+		t.Fatalf("expected quoted semicolon to be allowed, got %v", err)
+	}
+	if _, err := buildFilterWhereClause("status = 'paid'; DROP TABLE users", []string{"status"}); err == nil {
+		t.Fatal("expected unquoted semicolon to be rejected")
+	}
+	if _, err := buildFilterWhereClause("status = 'paid' -- comment", []string{"status"}); err == nil {
+		t.Fatal("expected SQL line comment to be rejected")
+	}
+}
+
+func TestCleanPGEnvDeduplicatesLibPath(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("library path env deduplication applies to darwin/linux")
+	}
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	libDir := filepath.Join(root, "lib")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	envKey := "LD_LIBRARY_PATH"
+	if runtime.GOOS == "darwin" {
+		envKey = "DYLD_LIBRARY_PATH"
+	}
+	t.Setenv(envKey, "/existing/lib")
+
+	env := cleanPGEnv(binDir)
+	count := 0
+	var gotVal string
+	prefix := envKey + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			count++
+			gotVal = strings.TrimPrefix(kv, prefix)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 %s entry, got %d", envKey, count)
+	}
+	if gotVal != libDir+":/existing/lib" {
+		t.Fatalf("unexpected %s value: %q", envKey, gotVal)
+	}
+}
+
+func TestWaitForUnquiesced(t *testing.T) {
+	svc := &Service{}
+	svc.beginQuiesce()
+
+	// Context cancellation should unblock immediately.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := svc.waitForUnquiesced(shortCtx); err == nil {
+		t.Fatal("expected timeout waiting while quiesced")
+	}
+
+	// Normal waiter should unblock once endQuiesce() is called.
+	done := make(chan error, 1)
+	go func() {
+		done <- svc.waitForUnquiesced(context.Background())
+	}()
+	time.Sleep(20 * time.Millisecond)
+	svc.endQuiesce()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("waitForUnquiesced returned error: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("waitForUnquiesced did not unblock after endQuiesce")
+	}
+}

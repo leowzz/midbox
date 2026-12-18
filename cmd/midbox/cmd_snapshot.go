@@ -1,0 +1,320 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+)
+
+// --- Snapshot Management (CoW / Fast Rollback) ---
+
+func cmdSnapshot(args []string, streams ioStreams) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "list", "ls":
+		return cmdSnapshotList(rest, streams)
+	case "create":
+		return cmdSnapshotCreate(rest, streams)
+	case "apply", "rollback", "restore":
+		return cmdSnapshotApply(rest, streams)
+	case "delete", "rm":
+		return cmdSnapshotDelete(rest, streams)
+	default:
+		return usageError("unknown snapshot subcommand %q (expected: list, create, apply, delete)", sub)
+	}
+}
+
+func printSnapshotHelp(w io.Writer) {
+	_, _ = fmt.Fprint(w, `Usage: midbox snapshot <list|create|apply|delete> [service] [name] [flags]
+
+Manage instant CoW data snapshots and fast rollback for snapshot-capable middlewares (default service: postgres).
+
+Subcommands:
+  list [service]                              List snapshots and show active baseline
+  create [service] <name> [--desc "..."] [--overwrite]
+                                              Quiesce service and capture a named snapshot
+  apply [service] <name>                      Roll back service data to a snapshot (auto-backs up _last)
+  delete [service] <name>                     Delete a stored snapshot
+
+Examples:
+  midbox snapshot list postgres
+  midbox snapshot create postgres before-migration --desc "Baseline after seed"
+  midbox snapshot apply postgres before-migration
+  midbox snapshot delete postgres before-migration
+
+Common flags: --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json
+`)
+}
+
+type snapshotMetaView struct {
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Engine      string    `json:"engine,omitempty"`
+	Version     string    `json:"version,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	SizeBytes   int64     `json:"size_bytes"`
+	CloneMode   string    `json:"clone_mode"`
+	System      bool      `json:"system,omitempty"`
+	Active      bool      `json:"active,omitempty"`
+}
+
+func resolveSnapshotTarget(pos []string, usage string) (svc, name string, err error) {
+	switch len(pos) {
+	case 1:
+		return "postgres", strings.TrimSpace(pos[0]), nil
+	case 2:
+		return strings.TrimSpace(pos[0]), strings.TrimSpace(pos[1]), nil
+	default:
+		return "", "", usageError("%s", usage)
+	}
+}
+
+func cmdSnapshotList(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("snapshot list", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) > 1 {
+		return usageError("usage: midbox snapshot list [service] [flags]")
+	}
+	svc := "postgres"
+	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
+		svc = strings.TrimSpace(pos[0])
+	}
+
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	raw, err := api.Inspect(context.Background(), cf.resolveNS(), svc, "snapshots.list", nil)
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writeRawPrettyJSON(streams.out, raw)
+	}
+
+	var resp struct {
+		ActiveSnapshot string             `json:"active_snapshot"`
+		Snapshots      []snapshotMetaView `json:"snapshots"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return runtimeError("decode snapshot list: %v", err)
+	}
+	if len(resp.Snapshots) == 0 {
+		_, _ = fmt.Fprintf(streams.out, "(no snapshots for %s)\n", svc)
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(streams.out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NAME\tACTIVE\tMODE\tSIZE\tCREATED\tDESCRIPTION")
+	for _, s := range resp.Snapshots {
+		active := "-"
+		if s.Active || (resp.ActiveSnapshot != "" && s.Name == resp.ActiveSnapshot) {
+			active = "*"
+		}
+		mode := s.CloneMode
+		if mode == "" {
+			mode = "-"
+		}
+		created := "-"
+		if !s.CreatedAt.IsZero() {
+			created = s.CreatedAt.UTC().Format(time.RFC3339)
+		}
+		desc := s.Description
+		if desc == "" {
+			desc = "-"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			s.Name, active, mode, formatHumanBytes(s.SizeBytes), created, desc)
+	}
+	return tw.Flush()
+}
+
+func cmdSnapshotCreate(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("snapshot create", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	var desc string
+	fs.StringVar(&desc, "desc", "", "Snapshot description")
+	fs.StringVar(&desc, "description", "", "Alias for --desc")
+	overwrite := fs.Bool("overwrite", false, "Overwrite an existing snapshot with the same name")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot create [service] <name> [--desc \"...\"] [--overwrite] [flags]")
+	if err != nil {
+		return err
+	}
+	if svc == "" || name == "" {
+		return usageError("usage: midbox snapshot create [service] <name> [--desc \"...\"] [--overwrite] [flags]")
+	}
+
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	params := map[string]any{
+		"name":        name,
+		"description": desc,
+		"overwrite":   *overwrite,
+	}
+	raw, err := api.Inspect(context.Background(), cf.resolveNS(), svc, "snapshots.create", params)
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writeRawPrettyJSON(streams.out, raw)
+	}
+
+	var resp struct {
+		Snapshot   snapshotMetaView `json:"snapshot"`
+		DurationMs float64          `json:"duration_ms"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return runtimeError("decode snapshot create response: %v", err)
+	}
+	mode := resp.Snapshot.CloneMode
+	if mode == "" {
+		mode = "copy"
+	}
+	_, _ = fmt.Fprintf(streams.out, "created snapshot %s for %s (mode=%s, size=%s, %.2fms)\n",
+		resp.Snapshot.Name, svc, mode, formatHumanBytes(resp.Snapshot.SizeBytes), resp.DurationMs)
+	return nil
+}
+
+func cmdSnapshotApply(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("snapshot apply", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot apply [service] <name> [flags]")
+	if err != nil {
+		return err
+	}
+	if svc == "" || name == "" {
+		return usageError("usage: midbox snapshot apply [service] <name> [flags]")
+	}
+
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	raw, err := api.Inspect(context.Background(), cf.resolveNS(), svc, "snapshots.apply", map[string]any{
+		"name": name,
+	})
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writeRawPrettyJSON(streams.out, raw)
+	}
+
+	var resp struct {
+		ActiveSnapshot string  `json:"active_snapshot"`
+		DurationMs     float64 `json:"duration_ms"`
+		BackupName     string  `json:"backup_name"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return runtimeError("decode snapshot apply response: %v", err)
+	}
+	if resp.BackupName != "" {
+		_, _ = fmt.Fprintf(streams.out, "applied snapshot %s to %s (backup=%s, %.2fms)\n",
+			name, svc, resp.BackupName, resp.DurationMs)
+		return nil
+	}
+	_, _ = fmt.Fprintf(streams.out, "applied snapshot %s to %s (%.2fms)\n", name, svc, resp.DurationMs)
+	return nil
+}
+
+func cmdSnapshotDelete(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("snapshot delete", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot delete [service] <name> [flags]")
+	if err != nil {
+		return err
+	}
+	if svc == "" || name == "" {
+		return usageError("usage: midbox snapshot delete [service] <name> [flags]")
+	}
+
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	raw, err := api.Inspect(context.Background(), cf.resolveNS(), svc, "snapshots.delete", map[string]any{
+		"name": name,
+	})
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writeRawPrettyJSON(streams.out, raw)
+	}
+	_, _ = fmt.Fprintf(streams.out, "deleted snapshot %s from %s\n", name, svc)
+	return nil
+}
+
+func formatHumanBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const (
+		kib = 1024
+		mib = 1024 * kib
+		gib = 1024 * mib
+	)
+	switch {
+	case n >= gib:
+		return fmt.Sprintf("%.2f GiB", float64(n)/float64(gib))
+	case n >= mib:
+		return fmt.Sprintf("%.1f MiB", float64(n)/float64(mib))
+	case n >= kib:
+		return fmt.Sprintf("%.1f KiB", float64(n)/float64(kib))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}

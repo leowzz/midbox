@@ -38,9 +38,10 @@
 | **RabbitMQ (AMQP)**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish & Activity |
 | **NATS Core**（`nats`） | `:4222` | Core NATS Wire（`*`/`>`、Queue Group、`HPUB`/`HMSG`） | Subject Trie 路由 + 历史环形日志 `history.jsonl` | Live Stream / Subscriptions / Clients |
 | **OTLP Telemetry**（`otlp`） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL + 自监控 | Traces Waterfall / Metrics / Logs |
+| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 托管原生 PG 16/17/18 + CoW 快照与秒级回滚 | Browser / Query / Snapshots |
 
 - **详细能力与边界**：各引擎支持的命令/API/查询聚合操作符、配置参数以及明确不支持的特性，详见 [**中间件功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)。
-- **规划扩展**：MySQL / PostgreSQL（SQLite WAL + Group Commit）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
+- **规划扩展**：MySQL（SQLite WAL + Group Commit）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
 
 ## 快速开始
 
@@ -52,7 +53,7 @@ make build
 ./dist/midbox serve
 
 # 指定启动多个中间件
-./dist/midbox serve --enable redis,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp
+./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp
 
 # 仅启动控制面，按需在控制台手动开启中间件
 ./dist/midbox serve --no-autostart
@@ -61,7 +62,7 @@ make build
 ./dist/midbox list
 ```
 
-任何官方 SDK / CLI（`redis-cli`、`aws s3` / `minio-go`、`kcat` / `franz-go`、`mosquitto` / `paho`、`curl` / ES SDK、`mongosh` / Mongo Driver、`swaks` / `net/smtp`、`amqp091-go` / `pika`、`nats` CLI / `nats.go`、OpenTelemetry OTLP/HTTP SDK）直接连对应端口即可使用。
+任何官方 SDK / CLI（`redis-cli`、`psql` / `pgx` / `psycopg`、`aws s3` / `minio-go`、`kcat` / `franz-go`、`mosquitto` / `paho`、`curl` / ES SDK、`mongosh` / Mongo Driver、`swaks` / `net/smtp`、`amqp091-go` / `pika`、`nats` CLI / `nats.go`、OpenTelemetry OTLP/HTTP SDK）直接连对应端口即可使用。
 
 ## CLI 命令与 Agent 自动化集成
 
@@ -94,9 +95,13 @@ eval "$(./dist/midbox env --format export)"
 ./dist/midbox ns create ci-e2e --enable redis,smtp --activate
 ./dist/midbox seed all --json
 
-# 5. 通用 Inspector 与高频 Agent 快捷命令
+# 5. 通用 Inspector、PostgreSQL 快照/运行时与高频 Agent 快捷命令
 ./dist/midbox inspect kafka topics --ns default
 ./dist/midbox redis SET session:agent "ready"
+./dist/midbox pg "SELECT id, email FROM users LIMIT 5"
+./dist/midbox snapshot create postgres before-mig --desc "Seeded baseline"
+./dist/midbox snapshot apply postgres before-mig  # 亚秒级 CoW 回滚（自动备份 _last）
+./dist/midbox runtime status postgres --version 18
 ./dist/midbox mail otp                            # 直接提取最近邮件里的登录验证码
 ./dist/midbox otlp traces --status error --json   # 排查报错链路与日志
 
@@ -115,7 +120,10 @@ cmd/midbox/                 CLI 入口与插件注册
 internal/config/            多项目配置模型与原子持久化 (midbox.json)
 internal/core/              控制面接口 (Service / Inspector / Registry / Supervisor / TelemetryHub)
 internal/console/           控制面 REST API + embed.FS 统一 Web 控制台
+internal/runtime/           托管原生运行时管理 (PG 16/17/18 本地探测、离线导入与自动缓存)
+internal/snapshot/          跨平台 CoW 目录快照与原子回滚引擎 (APFS / Linux reflink / 兜底拷贝)
 internal/services/redis/    嵌入式 Redis (RESP2 / SkipList ZSet / Store / AOF / Lua 5.1)
+internal/services/postgres/ 托管原生 PostgreSQL (PG 16/17/18 / 纯 Go Wire v3 客户端 / CoW 快照)
 internal/services/s3/       嵌入式 S3 对象存储 (HTTP XML / SigV4 / Local FS Blobs / Versioning)
 internal/services/kafka/    嵌入式 Kafka (Kafka Wire / Segmented Log / Consumer Groups)
 internal/services/mqtt/     嵌入式 MQTT Broker (MQTT v3.1.1 & v5 / Topic Trie / Sessions / WS)
@@ -126,13 +134,13 @@ internal/services/rabbitmq/ 嵌入式 RabbitMQ (AMQP 0-9-1 / Exchange & Queue / 
 internal/services/nats/     嵌入式 Core NATS (Subject Trie / Queue Group / Headers / Request-Reply)
 internal/services/otlp/     嵌入式 OTLP/HTTP 遥测接收器 (JSON & Protobuf / MidBox 自监控)
 web/src/workbenches/        按引擎懒加载的统一 Web 控制台工作台 (React 19 + Vite)
-test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 10 款中间件)
+test/smoke/                 纯标准库端到端冒烟测试套件 (控制面 + 11 款中间件)
 docs/                       功能与兼容边界清单、冒烟测试规范、性能与资源占用基准
 ```
 
 ## 文档
 
-- [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：10 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
+- [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：11 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
 - [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：12.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 10 款引擎微基准及真实协议压测数据（10 引擎全开默认静默仅 14.45 MB RSS、约 13 - 15 ms 启动）。
 - [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。
 

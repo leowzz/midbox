@@ -23,6 +23,7 @@ import (
 	"github.com/leo/midbox/internal/services/mqtt"
 	"github.com/leo/midbox/internal/services/nats"
 	"github.com/leo/midbox/internal/services/otlp"
+	"github.com/leo/midbox/internal/services/postgres"
 	"github.com/leo/midbox/internal/services/rabbitmq"
 	"github.com/leo/midbox/internal/services/redis"
 	"github.com/leo/midbox/internal/services/s3"
@@ -65,10 +66,11 @@ func buildSmokeRegistry() *core.Registry {
 	reg.MustRegister(rabbitmq.New)
 	reg.MustRegister(nats.New)
 	reg.MustRegister(otlp.New)
+	reg.MustRegister(postgres.New)
 	return reg
 }
 
-// startEnv boots a clean Supervisor (all 10 middlewares registered) + Console HTTP server
+// startEnv boots a clean Supervisor (all 11 middlewares registered) + Console HTTP server
 // on ephemeral ports using an isolated t.TempDir().
 func startEnv(t *testing.T) *smokeEnv {
 	t.Helper()
@@ -119,12 +121,12 @@ func startEnv(t *testing.T) *smokeEnv {
 		sup:        sup,
 		srv:        srv,
 		consoleURL: "http://" + consoleAddr,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		httpClient: &http.Client{Timeout: 60 * time.Second},
 		ports:      make(map[string]int),
 	}
 
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 		sup.Shutdown(ctx)

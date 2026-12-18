@@ -13,7 +13,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
     otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
     mysql: "规划中的内置 MySQL 协议兼容关系型数据库，基于 SQLite WAL 引擎。",
-    postgres: "规划中的内置 PostgreSQL v3 协议数据库，用于零 Docker 本地 SQL 开发。",
+    postgres: "零 Docker 原生托管 PostgreSQL（PG 18 / 17 / 16），支持真实 PG Wire v3 协议与 CoW 毫秒级快照回滚。",
     vector: "规划中的内置向量相似度检索引擎，支持 HNSW 索引与 Qdrant HTTP API。",
   },
   en: {
@@ -28,7 +28,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
     otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
     mysql: "Planned embedded MySQL wire-compatible relational database backed by SQLite WAL.",
-    postgres: "Planned embedded PostgreSQL wire v3 database for zero-Docker local SQL development.",
+    postgres: "Zero-Docker managed native PostgreSQL (PG 18 / 17 / 16) with real PG Wire v3 protocol and CoW instant snapshot rollback.",
     vector: "Planned embedded vector similarity search engine with HNSW indexing and Qdrant HTTP API.",
   },
 };
@@ -207,6 +207,36 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "持久化 JSONL WAL",
       description: "将接收到的链路、指标与日志持久化到 DataDir 下的 JSONL 文件，重启后恢复。",
     },
+
+    // PostgreSQL
+    "postgres.version": {
+      label: "PostgreSQL 版本",
+      description: "托管原生 PostgreSQL 主版本（支持 18、17、16）。",
+    },
+    "postgres.database": {
+      label: "默认数据库",
+      description: "启动后自动创建并默认连接的数据库名称。",
+    },
+    "postgres.username": {
+      label: "超级用户名",
+      description: "initdb 初始化与本地免密登录使用的 PostgreSQL 角色名。",
+    },
+    "postgres.binary_dir": {
+      label: "自定义二进制目录",
+      description: "可选，显式指定本地包含 postgres 与 initdb 的 bin 目录路径。",
+    },
+    "postgres.auto_download": {
+      label: "自动下载运行时",
+      description: "当本机未命中缓存或系统 PATH 时，自动下载对应版本的 PostgreSQL 运行时。",
+    },
+    "postgres.shared_buffers": {
+      label: "共享缓冲区（shared_buffers）",
+      description: "PostgreSQL 共享内存缓冲区大小（如 32MB、128MB）。",
+    },
+    "postgres.max_connections": {
+      label: "最大连接数",
+      description: "PostgreSQL 允许的最大并发客户端连接数。",
+    },
   },
   en: {
     "otlp.max_spans": {
@@ -220,6 +250,34 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "otlp.max_logs": {
       label: "Max Logs",
       description: "Maximum log records retained in memory and compacted WAL (100 - 500000).",
+    },
+    "postgres.version": {
+      label: "PostgreSQL Version",
+      description: "Managed native PostgreSQL major version (18, 17, or 16).",
+    },
+    "postgres.database": {
+      label: "Default Database",
+      description: "Database automatically created on boot and selected by default.",
+    },
+    "postgres.username": {
+      label: "Superuser Name",
+      description: "PostgreSQL role initialized via initdb for local trust login.",
+    },
+    "postgres.binary_dir": {
+      label: "Custom Binary Dir",
+      description: "Optional explicit path to a local bin directory containing postgres and initdb.",
+    },
+    "postgres.auto_download": {
+      label: "Auto-download Runtime",
+      description: "Automatically download the requested PostgreSQL runtime if not cached or on PATH.",
+    },
+    "postgres.shared_buffers": {
+      label: "Shared Buffers",
+      description: "PostgreSQL shared_buffers memory allocation (e.g. 32MB, 128MB).",
+    },
+    "postgres.max_connections": {
+      label: "Max Connections",
+      description: "Maximum concurrent client connections allowed by PostgreSQL.",
     },
   },
 };

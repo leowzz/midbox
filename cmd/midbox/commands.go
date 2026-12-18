@@ -540,6 +540,35 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "OTEL_EXPORTER_OTLP_ENDPOINT", Value: "http://" + hostPort},
 			{Key: "OTEL_EXPORTER_OTLP_PROTOCOL", Value: "http/protobuf"},
 		}
+	case "postgres":
+		user := strings.TrimSpace(optStr(svc.Options, "username", "postgres"))
+		if user == "" {
+			user = "postgres"
+		}
+		db := strings.TrimSpace(optStr(svc.Options, "database", "midbox"))
+		if db == "" {
+			db = "midbox"
+		}
+		password := optStr(svc.Options, "password", "")
+		u := url.URL{
+			Scheme: "postgresql",
+			User:   url.User(user),
+			Host:   hostPort,
+			Path:   "/" + db,
+		}
+		if password != "" {
+			u.User = url.UserPassword(user, password)
+		}
+		pgURL := u.String()
+		return []envEntry{
+			{Key: "POSTGRES_HOST", Value: host},
+			{Key: "POSTGRES_PORT", Value: portStr},
+			{Key: "POSTGRES_USER", Value: user},
+			{Key: "POSTGRES_PASSWORD", Value: password},
+			{Key: "POSTGRES_DB", Value: db},
+			{Key: "POSTGRES_URL", Value: pgURL},
+			{Key: "DATABASE_URL", Value: pgURL},
+		}
 	default:
 		return nil
 	}
