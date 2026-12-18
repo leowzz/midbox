@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/leo/midbox/internal/config"
 )
 
 // instanceRecord is the lightweight per-process metadata stored in <registry_dir>/<pid>.json.
@@ -342,7 +344,7 @@ func discoverGlobalInstances(ctx context.Context) []discoveredInstance {
 				}
 			}
 			if rawAddr == "" {
-				rawAddr = "127.0.0.1:8080"
+				rawAddr = config.DefaultConsoleAddr
 			}
 			inst.ConsoleURL, inst.Addr = normalizeBaseURL(rawAddr)
 		}

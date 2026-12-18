@@ -168,7 +168,7 @@ func cmdUp(args []string, streams ioStreams) error {
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
 	nsFlag := fs.String("ns", "", "Activate/create namespace on startup")
 	projectFlag := fs.String("project", "", "Alias for --ns")
-	addrFlag := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:8080)")
+	addrFlag := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:28080)")
 	dataDir := fs.String("data", "", "Override root data directory")
 	enableOnly := fs.String("enable", "", "Comma-separated middlewares to start immediately")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the control plane without auto-starting configured middlewares")
@@ -476,7 +476,7 @@ Start MidBox in the background as a detached daemon and wait until healthy.
 If a healthy MidBox is already running at --addr, ensures --ns / --enable cleanly.
 
 Flags:
-  --addr <host:port>      Override console listen address (default from config or 127.0.0.1:8080)
+  --addr <host:port>      Override console listen address (default from config or 127.0.0.1:28080)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
   --data <dir>            Override root data directory
   --ns, --project <name>  Activate or create namespace on startup

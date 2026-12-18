@@ -58,12 +58,16 @@ type Manager struct {
 	cfg  Config
 }
 
+// DefaultConsoleAddr is MidBox's dedicated default control plane and web console address.
+// Uses port 28080 instead of 8080 to avoid colliding with common local app servers.
+const DefaultConsoleAddr = "127.0.0.1:28080"
+
 // DefaultConfig creates a sensible baseline configuration.
 func DefaultConfig(baseDir string) Config {
 	dataDir := filepath.Join(baseDir, "data")
 	nsDir := filepath.Join(baseDir, "namespaces")
 	return Config{
-		ConsoleAddr:   "127.0.0.1:8080",
+		ConsoleAddr:   DefaultConsoleAddr,
 		DataDir:       dataDir,
 		NamespacesDir: nsDir,
 		ActiveProject: "default",
@@ -215,7 +219,7 @@ func (m *Manager) loadNamespacesLocked(nsDir string) error {
 
 func (m *Manager) normalizeLocked(baseDir string) {
 	if m.cfg.ConsoleAddr == "" {
-		m.cfg.ConsoleAddr = "127.0.0.1:8080"
+		m.cfg.ConsoleAddr = DefaultConsoleAddr
 	}
 	if m.cfg.DataDir == "" {
 		m.cfg.DataDir = filepath.Join(baseDir, "data")

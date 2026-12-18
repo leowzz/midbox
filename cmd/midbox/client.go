@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leo/midbox/internal/config"
 	"github.com/leo/midbox/internal/core"
 )
 
@@ -234,7 +235,7 @@ type commonClientFlags struct {
 
 func (c *commonClientFlags) register(fs *flag.FlagSet) {
 	c.fs = fs
-	fs.StringVar(&c.addr, "addr", "", "Control plane address or URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)")
+	fs.StringVar(&c.addr, "addr", "", "Control plane address or URL (env: MIDBOX_ADDR, default: "+config.DefaultConsoleAddr+")")
 	fs.StringVar(&c.instance, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)")
 	fs.StringVar(&c.instance, "i", "", "Alias for --instance")
 	fs.Var(&pidFlagValue{target: &c.pid}, "pid", "Target MidBox instance by PID")
@@ -290,7 +291,7 @@ func (c *commonClientFlags) visitedTargetFlags() (addrSet, instanceSet, pidSet b
 }
 
 // resolveAddr resolves address with priority:
-// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / ./midbox.json > 127.0.0.1:8080.
+// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / ./midbox.json > 127.0.0.1:28080.
 func resolveConsoleAddr(addrFlag, configFlag string) (baseURL string, displayAddr string) {
 	raw := strings.TrimSpace(addrFlag)
 	if raw == "" {
@@ -306,7 +307,7 @@ func resolveConsoleAddr(addrFlag, configFlag string) (baseURL string, displayAdd
 		}
 	}
 	if raw == "" {
-		raw = "127.0.0.1:8080"
+		raw = config.DefaultConsoleAddr
 	}
 	return normalizeBaseURL(raw)
 }
@@ -324,7 +325,7 @@ func stripURLScheme(raw string) string {
 func normalizeBaseURL(raw string) (baseURL string, displayAddr string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "http://127.0.0.1:8080", "127.0.0.1:8080"
+		return "http://" + config.DefaultConsoleAddr, config.DefaultConsoleAddr
 	}
 	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
 		u, err := url.Parse(raw)

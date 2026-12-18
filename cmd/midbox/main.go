@@ -244,7 +244,7 @@ Other:
   help        Show this help (-h, --help)
 
 Global Client Flags (control-plane commands):
-  --addr <host:port|url>    Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:8080)
+  --addr <host:port|url>    Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:28080)
   --instance, -i <selector> Target another running MidBox by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
   --pid <pid>               Target another running MidBox by PID
   --ns, --project <name>    Target namespace (env: MIDBOX_NS, default: active namespace)
@@ -270,7 +270,7 @@ func cmdServe(args []string, streams ioStreams) error {
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
 	namespaceFlag := fs.String("ns", "", "Activate a specific namespace (creates it if missing) on startup")
 	projectFlag := fs.String("project", "", "Alias for --ns")
-	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:8080)")
+	consoleAddr := fs.String("addr", "", "Override web console listen address (e.g. 127.0.0.1:28080)")
 	dataDir := fs.String("data", "", "Override root data directory")
 	enableOnly := fs.String("enable", "", "Optional comma-separated middlewares to start immediately (e.g. redis,postgres,s3,kafka,es,mongo,mqtt,smtp,rabbitmq,nats,otlp)")
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
@@ -442,7 +442,7 @@ Run the MidBox control plane and embedded middlewares in the foreground.
 
 Flags:
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG, default: ./midbox.json)
-  --addr <host:port>      Override web console listen address (default: 127.0.0.1:8080)
+  --addr <host:port>      Override web console listen address (default: 127.0.0.1:28080)
   --data <dir>            Override root data directory
   --ns, --project <name>  Activate (or create) namespace on startup
   --enable <a,b,...>      Comma-separated middlewares to start immediately

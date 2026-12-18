@@ -1,7 +1,7 @@
 APP := midbox
 VERSION ?= 0.1.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
-DEV_ADDR ?= 127.0.0.1:8080
+DEV_ADDR ?= 127.0.0.1:28080
 DEV_UI_PORT ?= 5173
 DEV_RACE ?= 1
 DEV_ARGS ?=
