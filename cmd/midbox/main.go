@@ -380,8 +380,6 @@ func cmdServe(args []string, streams ioStreams) error {
 				logger.Warn("failed to start requested service", "service", svc, "err", err)
 			}
 		}
-	} else if !*noAutoStart {
-		supervisor.StartEnabled(ctx)
 	}
 
 	var srvOpts []console.ServerOption
@@ -413,6 +411,13 @@ func cmdServe(args []string, streams ioStreams) error {
 			errCh <- err
 		}
 	}()
+
+	if *enableOnly == "" && !*noAutoStart {
+		// Auto-start remembered services asynchronously after the control plane HTTP server
+		// begins listening so slow startups (e.g. downloading a PostgreSQL runtime) never
+		// block /api/health, the Web UI, or `make dev`.
+		go supervisor.StartEnabled(ctx)
+	}
 
 	select {
 	case <-ctx.Done():

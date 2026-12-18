@@ -130,7 +130,9 @@ func (s *Supervisor) StartEnabled(ctx context.Context) {
 	}
 }
 
-// StartProjectEnabled starts all services remembered as enabled=true inside the given namespace.
+// StartProjectEnabled starts all services remembered as enabled=true inside the given namespace
+// concurrently so a slow-starting service (e.g. downloading a native PostgreSQL runtime) never
+// blocks other middlewares in the same namespace.
 func (s *Supervisor) StartProjectEnabled(ctx context.Context, projectName string) {
 	cfg := s.cfgMgr.Snapshot()
 	proj, ok := cfg.Projects[projectName]
@@ -144,15 +146,22 @@ func (s *Supervisor) StartProjectEnabled(ctx context.Context, projectName string
 		}
 	}
 	sort.Strings(svcNames)
+
+	var wg sync.WaitGroup
 	for _, svcType := range svcNames {
 		if _, ok := s.registry.Meta(svcType); !ok {
 			s.logger.Warn("skipping unregistered service in config", "project", projectName, "service", svcType)
 			continue
 		}
-		if err := s.StartService(ctx, projectName, svcType); err != nil {
-			s.logger.Warn("failed to auto-start service", "project", projectName, "service", svcType, "err", err)
-		}
+		wg.Add(1)
+		go func(svc string) {
+			defer wg.Done()
+			if err := s.StartService(ctx, projectName, svc); err != nil {
+				s.logger.Warn("failed to auto-start service", "project", projectName, "service", svc, "err", err)
+			}
+		}(svcType)
 	}
+	wg.Wait()
 }
 
 // Shutdown gracefully stops every running middleware instance.
