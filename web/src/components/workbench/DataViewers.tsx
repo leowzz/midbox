@@ -1,38 +1,53 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { Button } from "@/components/ui";
 import { useI18n } from "@/i18n";
+import {
+  detectCodeLanguage,
+  highlightCode,
+  type CodeLanguage,
+} from "./syntaxHighlight";
+
+export type { CodeLanguage };
 
 export function JsonCodeBlock({
   value,
   label,
+  language,
   onCopy,
   maxHeight,
 }: {
   value: unknown;
   label?: string;
+  language?: CodeLanguage;
   onCopy?: (text: string) => void;
   maxHeight?: string;
 }) {
   const { t } = useI18n();
-  let formatted: string;
-  let isJson = false;
-
-  if (typeof value === "string") {
-    formatted = value;
-    try {
-      const parsed = JSON.parse(value);
-      if (parsed !== null && typeof parsed === "object") {
-        formatted = JSON.stringify(parsed, null, 2);
-        isJson = true;
+  const { formatted, isJson } = useMemo(() => {
+    if (typeof value === "string") {
+      try {
+        const parsed = JSON.parse(value);
+        if (parsed !== null && typeof parsed === "object") {
+          return { formatted: JSON.stringify(parsed, null, 2), isJson: true };
+        }
+      } catch {
+        // plain string or code snippet
       }
-    } catch {
-      // plain string
+      return { formatted: value, isJson: false };
     }
-  } else {
-    formatted = JSON.stringify(value, null, 2) ?? "";
-    isJson = true;
-  }
+    return { formatted: JSON.stringify(value, null, 2) ?? "", isJson: true };
+  }, [value]);
+
+  const resolvedLang = useMemo(
+    () => language ?? detectCodeLanguage(label, formatted, isJson),
+    [language, label, formatted, isJson],
+  );
+
+  const tokens = useMemo(
+    () => highlightCode(formatted, resolvedLang),
+    [formatted, resolvedLang],
+  );
 
   return (
     <div className="bg-code border border-line rounded-[8px] overflow-hidden flex flex-col">
@@ -52,7 +67,17 @@ export function JsonCodeBlock({
           maxHeight ?? ""
         }`}
       >
-        {formatted}
+        {resolvedLang === "plain"
+          ? formatted
+          : tokens.map((tok, idx) =>
+              tok.kind === "plain" ? (
+                tok.text
+              ) : (
+                <span key={idx} className={`syn-${tok.kind}`}>
+                  {tok.text}
+                </span>
+              ),
+            )}
       </pre>
     </div>
   );
