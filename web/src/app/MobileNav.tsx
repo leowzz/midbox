@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { Moon, Search, Sun } from "lucide-react";
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
+import { MidBoxLogo } from "@/components/MidBoxLogo";
 import { IconButton, StatusDot } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
@@ -27,9 +28,7 @@ export function MobileBar({
   return (
     <div className="flex md:hidden items-center justify-between px-4 py-2.5 bg-sidebar border-b border-line gap-2.5 shrink-0">
       <div className="flex items-center gap-2">
-        <div className="w-[22px] h-[22px] rounded-[6px] bg-accent text-accent-fg font-bold text-[12px] grid place-items-center">
-          M
-        </div>
+        <MidBoxLogo size={22} />
         <span className="font-semibold text-[14px] tracking-[-0.02em]">midbox</span>
       </div>
       <div className="flex items-center gap-1.5">

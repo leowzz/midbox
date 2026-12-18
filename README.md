@@ -1,4 +1,4 @@
-# MidBox
+# <img src="./docs/assets/logo.svg" alt="MidBox" width="32" height="32" valign="middle" /> MidBox
 
 **一个单文件 Go 二进制，内置全套真协议中间件与统一控制台——告别本地和 CI 的 Docker 中间件全家桶。**
 

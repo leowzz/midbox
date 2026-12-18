@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
+import { MidBoxLogo } from "@/components/MidBoxLogo";
 import { IconButton, StatusDot } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
@@ -159,9 +160,10 @@ export function Sidebar({
           type="button"
           onClick={() => onSelectView("overview")}
           title={t("nav.brandTitle", { version })}
-          className="w-7 h-7 rounded-[7px] bg-accent text-accent-fg font-bold text-[13px] tracking-[-0.04em] grid place-items-center shrink-0 cursor-pointer border-0"
+          aria-label={t("nav.brandTitle", { version })}
+          className="p-0 bg-transparent border-0 shrink-0 cursor-pointer grid place-items-center"
         >
-          M
+          <MidBoxLogo size={28} />
         </button>
 
         {/* Compact Namespace Popover Trigger */}
@@ -363,9 +365,7 @@ export function Sidebar({
           onClick={() => onSelectView("overview")}
           className="flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer text-ink min-w-0"
         >
-          <div className="w-6 h-6 rounded-[7px] bg-accent text-accent-fg font-bold text-[13px] tracking-[-0.04em] grid place-items-center shrink-0">
-            M
-          </div>
+          <MidBoxLogo size={24} />
           <span className="font-semibold text-[14.5px] tracking-[-0.025em]">midbox</span>
           <span className="text-[10.5px] text-faint font-mono tnum">v{version}</span>
         </button>
