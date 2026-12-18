@@ -12,6 +12,7 @@
   --border-strong: #d2d2ca;
 
   --text: #161615;
+  --text-heading: #2e2e2a;
   --text-muted: #6c6c66;
   --text-subtle: #96968e;
 
@@ -84,6 +85,7 @@
   --border-strong: #34343e;
 
   --text: #f4f4f5;
+  --text-heading: #d4d4df;
   --text-muted: #9494a0;
   --text-subtle: #646470;
 
@@ -155,6 +157,7 @@
   --color-line-strong: var(--border-strong);
 
   --color-ink: var(--text);
+  --color-heading: var(--text-heading);
   --color-muted: var(--text-muted);
   --color-faint: var(--text-subtle);
 

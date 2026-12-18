@@ -8,8 +8,9 @@ import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
 import { DashboardPage } from "./DashboardPage";
 import { NamespaceManagerDrawer, NewWorkspaceModal, ServiceConfigDrawer } from "./Modals";
+import { MobileBar, MobileNav } from "./MobileNav";
 import { OverviewPage } from "./OverviewPage";
-import { MobileBar, MobileNav, Sidebar } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
 
 interface RouteState {
   view: string;

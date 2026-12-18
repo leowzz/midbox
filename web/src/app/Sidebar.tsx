@@ -121,7 +121,14 @@ export function Sidebar({
   const navBtnCls = (active: boolean) =>
     `flex items-center justify-between gap-2 w-full px-2.5 py-[7px] rounded-[7px] text-[13px] font-medium cursor-pointer border transition-colors text-left ${
       active
-        ? "bg-surface text-ink border-line shadow-xs"
+        ? "bg-surface text-ink border-line shadow-xs font-semibold"
+        : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
+    }`;
+
+  const svcBtnCls = (active: boolean) =>
+    `flex items-center justify-between gap-1.5 w-full px-2 py-[6px] rounded-[6px] text-[12.5px] font-medium cursor-pointer border transition-colors text-left ${
+      active
+        ? "bg-surface text-ink border-line shadow-xs font-semibold"
         : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
     }`;
 
@@ -244,11 +251,13 @@ export function Sidebar({
             />
           </button>
 
-          {serviceGroups.map((group, groupIdx) => (
+          {serviceGroups.map((group) => (
             <div
               key={group.id}
-              className={`flex flex-col items-center gap-1.5 ${groupIdx > 0 ? "pt-1.5" : ""}`}
+              title={t(group.labelKey)}
+              className="flex flex-col items-center gap-1.5"
             >
+              <div className="w-6 h-px bg-line my-0.5" />
               {group.services.map((s) => {
                 const active = activeView === s.meta.type;
                 const liveDot =
@@ -386,60 +395,78 @@ export function Sidebar({
         className="flex flex-col gap-0.5 flex-1 overflow-y-auto min-h-0"
         aria-label={t("nav.main")}
       >
-        <button
-          type="button"
-          onClick={() => onSelectView("overview")}
-          className={navBtnCls(activeView === "overview")}
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <LayoutGrid className="w-[15px] h-[15px] shrink-0 opacity-80" />
-            <span>{t("nav.overview")}</span>
-          </span>
-        </button>
+        <div className="flex flex-col gap-0.5 pb-2 mb-1 border-b border-line">
+          <button
+            type="button"
+            onClick={() => onSelectView("overview")}
+            className={navBtnCls(activeView === "overview")}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <LayoutGrid className="w-[15px] h-[15px] shrink-0 opacity-80" />
+              <span>{t("nav.overview")}</span>
+            </span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => onSelectView("dashboard")}
-          className={navBtnCls(activeView === "dashboard")}
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <Activity className="w-[15px] h-[15px] shrink-0 opacity-80" />
-            <span>{t("nav.dashboard")}</span>
-          </span>
-          {selfMonitorLive && <StatusDot state="running" />}
-        </button>
+          <button
+            type="button"
+            onClick={() => onSelectView("dashboard")}
+            className={navBtnCls(activeView === "dashboard")}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Activity className="w-[15px] h-[15px] shrink-0 opacity-80" />
+              <span>{t("nav.dashboard")}</span>
+            </span>
+            {selfMonitorLive && <StatusDot state="running" />}
+          </button>
+        </div>
 
-        {serviceGroups.map((group) => {
+        {serviceGroups.map((group, groupIdx) => {
           const isCollapsed = !!collapsedGroups[group.id];
           const hasActive = group.services.some((s) => s.meta.type === activeView);
           return (
-            <div key={group.id} className="pt-2.5">
+            <div
+              key={group.id}
+              className={groupIdx > 0 ? "mt-2 pt-2 border-t border-line" : "pt-0.5"}
+            >
               <button
                 type="button"
                 onClick={() => toggleGroup(group.id)}
                 aria-expanded={!isCollapsed}
-                className="flex items-center justify-between gap-1.5 w-full px-2 py-1 rounded-[5px] bg-transparent border-0 cursor-pointer text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint hover:text-muted transition-colors"
+                className="flex items-center justify-between gap-1.5 w-full px-1.5 py-1 rounded-[6px] bg-transparent border-0 cursor-pointer text-[11.5px] font-semibold text-heading hover:bg-hover transition-colors"
               >
-                <span className="inline-flex items-center gap-1 min-w-0">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
                   {isCollapsed ? (
-                    <ChevronRight className="w-3 h-3 shrink-0 opacity-75" />
+                    <ChevronRight className="w-3 h-3 shrink-0 opacity-80" />
                   ) : (
-                    <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
                   )}
                   <span className="truncate">{t(group.labelKey)}</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] tnum shrink-0">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold tnum shrink-0">
                   {isCollapsed && hasActive && (
                     <span className="w-1.5 h-1.5 rounded-full bg-accent" />
                   )}
-                  <span className={group.runningCount > 0 ? "text-muted" : "text-faint"}>
-                    {group.runningCount}/{group.services.length}
+                  <span
+                    className={`inline-flex items-center gap-1 ${
+                      group.runningCount > 0 ? "text-ok" : "text-muted"
+                    }`}
+                  >
+                    {group.runningCount > 0 && (
+                      <span className="w-[5px] h-[5px] rounded-full bg-ok-dot shrink-0" />
+                    )}
+                    <span>
+                      {group.runningCount}/{group.services.length}
+                    </span>
                   </span>
                 </span>
               </button>
 
               {!isCollapsed && (
-                <div className="flex flex-col gap-0.5 mt-0.5">
+                <div
+                  className={`flex flex-col gap-0.5 mt-1 ml-[11px] pl-2 border-l-[1.5px] transition-colors ${
+                    hasActive ? "border-muted" : "border-line-strong"
+                  }`}
+                >
                   {group.services.map((s) => {
                     const label = getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name;
                     return (
@@ -448,9 +475,9 @@ export function Sidebar({
                         type="button"
                         onClick={() => onSelectView(s.meta.type)}
                         title={`${s.meta.display_name} (:${s.port})`}
-                        className={navBtnCls(activeView === s.meta.type)}
+                        className={svcBtnCls(activeView === s.meta.type)}
                       >
-                        <span className="flex items-center gap-2 min-w-0">
+                        <span className="flex items-center gap-1.5 min-w-0">
                           <EngineLogo type={s.meta.type} size={15} />
                           <span className="truncate">{label}</span>
                         </span>
@@ -467,19 +494,21 @@ export function Sidebar({
           );
         })}
 
-        <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
-          {t("nav.platform")}
+        <div className="mt-2 pt-2 border-t border-line flex flex-col gap-0.5">
+          <div className="text-[11px] font-semibold text-muted px-1.5 py-0.5">
+            {t("nav.platform")}
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectView("catalog")}
+            className={navBtnCls(activeView === "catalog")}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Box className="w-[15px] h-[15px] shrink-0 opacity-80" />
+              <span>{t("nav.catalog")}</span>
+            </span>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => onSelectView("catalog")}
-          className={navBtnCls(activeView === "catalog")}
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <Box className="w-[15px] h-[15px] shrink-0 opacity-80" />
-            <span>{t("nav.catalog")}</span>
-          </span>
-        </button>
       </nav>
 
       <div className="pt-2.5 border-t border-line flex flex-col gap-2">
@@ -524,140 +553,5 @@ export function Sidebar({
         </div>
       </div>
     </aside>
-  );
-}
-
-export function MobileBar({
-  activeProject,
-  projects,
-  theme,
-  onSelectProject,
-  onOpenPalette,
-  onToggleTheme,
-  onToggleLocale,
-}: {
-  activeProject: string;
-  projects: ProjectSummary[];
-  theme: "light" | "dark";
-  onSelectProject: (name: string) => void;
-  onOpenPalette: () => void;
-  onToggleTheme: () => void;
-  onToggleLocale: () => void;
-}) {
-  const { locale, t } = useI18n();
-  return (
-    <div className="flex md:hidden items-center justify-between px-4 py-2.5 bg-sidebar border-b border-line gap-2.5 shrink-0">
-      <div className="flex items-center gap-2">
-        <div className="w-[22px] h-[22px] rounded-[6px] bg-accent text-accent-fg font-bold text-[12px] grid place-items-center">
-          M
-        </div>
-        <span className="font-semibold text-[14px] tracking-[-0.02em]">midbox</span>
-      </div>
-      <div className="flex items-center gap-1.5">
-        <select
-          aria-label={t("nav.namespace")}
-          value={activeProject}
-          onChange={(e) => onSelectProject(e.target.value)}
-          className="field-input w-[116px] h-[29px] !py-0 !px-2 text-[12px]"
-        >
-          {projects.map((p) => (
-            <option key={p.name} value={p.name}>
-              {p.name} ({p.running_count})
-            </option>
-          ))}
-        </select>
-        <IconButton subtle onClick={onOpenPalette} aria-label={t("nav.quickJump")}>
-          <Search className="w-3.5 h-3.5" />
-        </IconButton>
-        <IconButton
-          subtle
-          onClick={onToggleLocale}
-          title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
-          aria-label={t("lang.toggleTitle")}
-        >
-          <span className="font-mono text-[10.5px] font-semibold leading-none">
-            {t("lang.short")}
-          </span>
-        </IconButton>
-        <IconButton subtle onClick={onToggleTheme} aria-label={t("nav.toggleTheme")}>
-          {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-        </IconButton>
-      </div>
-    </div>
-  );
-}
-
-export function MobileNav({
-  activeView,
-  services,
-  onSelectView,
-}: {
-  activeView: string;
-  services: ServiceSnapshot[];
-  onSelectView: (view: string) => void;
-}) {
-  const { t } = useI18n();
-  const orderedServices = useMemo(
-    () => groupSidebarServices(services).flatMap((g) => g.services),
-    [services],
-  );
-  const otlpSvc = services.find((s) => s.meta.type === "otlp");
-  const selfMonitorLive =
-    otlpSvc?.state === "running" &&
-    otlpSvc.options?.self_monitor !== false &&
-    otlpSvc.metrics?.extra?.self_monitor !== false;
-
-  return (
-    <nav className="flex md:hidden items-center gap-1 px-2.5 py-1.5 bg-surface border-t border-line overflow-x-auto shrink-0">
-      <button
-        type="button"
-        onClick={() => onSelectView("overview")}
-        className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
-          activeView === "overview"
-            ? "bg-hover text-ink font-semibold"
-            : "bg-transparent text-muted font-medium"
-        }`}
-      >
-        {t("nav.overview")}
-      </button>
-      <button
-        type="button"
-        onClick={() => onSelectView("dashboard")}
-        className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
-          activeView === "dashboard"
-            ? "bg-hover text-ink font-semibold"
-            : "bg-transparent text-muted font-medium"
-        }`}
-      >
-        {selfMonitorLive && <StatusDot state="running" />}
-        <span>{t("nav.dashboard")}</span>
-      </button>
-      {orderedServices.map((s) => (
-        <button
-          key={s.meta.type}
-          type="button"
-          onClick={() => onSelectView(s.meta.type)}
-          className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
-            activeView === s.meta.type
-              ? "bg-hover text-ink font-semibold"
-              : "bg-transparent text-muted font-medium"
-          }`}
-        >
-          <StatusDot state={s.state} />
-          <span>{getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name}</span>
-        </button>
-      ))}
-      <button
-        type="button"
-        onClick={() => onSelectView("catalog")}
-        className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
-          activeView === "catalog"
-            ? "bg-hover text-ink font-semibold"
-            : "bg-transparent text-muted font-medium"
-        }`}
-      >
-        {t("nav.catalogShort")}
-      </button>
-    </nav>
   );
 }

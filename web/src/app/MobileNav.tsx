@@ -1,0 +1,142 @@
+import { useMemo } from "react";
+import { Moon, Search, Sun } from "lucide-react";
+import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
+import { IconButton, StatusDot } from "@/components/ui";
+import { useI18n } from "@/i18n";
+import { getEngineVisual } from "@/workbenches/theme";
+import { groupSidebarServices } from "./serviceGroups";
+
+export function MobileBar({
+  activeProject,
+  projects,
+  theme,
+  onSelectProject,
+  onOpenPalette,
+  onToggleTheme,
+  onToggleLocale,
+}: {
+  activeProject: string;
+  projects: ProjectSummary[];
+  theme: "light" | "dark";
+  onSelectProject: (name: string) => void;
+  onOpenPalette: () => void;
+  onToggleTheme: () => void;
+  onToggleLocale: () => void;
+}) {
+  const { locale, t } = useI18n();
+  return (
+    <div className="flex md:hidden items-center justify-between px-4 py-2.5 bg-sidebar border-b border-line gap-2.5 shrink-0">
+      <div className="flex items-center gap-2">
+        <div className="w-[22px] h-[22px] rounded-[6px] bg-accent text-accent-fg font-bold text-[12px] grid place-items-center">
+          M
+        </div>
+        <span className="font-semibold text-[14px] tracking-[-0.02em]">midbox</span>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <select
+          aria-label={t("nav.namespace")}
+          value={activeProject}
+          onChange={(e) => onSelectProject(e.target.value)}
+          className="field-input w-[116px] h-[29px] !py-0 !px-2 text-[12px]"
+        >
+          {projects.map((p) => (
+            <option key={p.name} value={p.name}>
+              {p.name} ({p.running_count})
+            </option>
+          ))}
+        </select>
+        <IconButton subtle onClick={onOpenPalette} aria-label={t("nav.quickJump")}>
+          <Search className="w-3.5 h-3.5" />
+        </IconButton>
+        <IconButton
+          subtle
+          onClick={onToggleLocale}
+          title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
+          aria-label={t("lang.toggleTitle")}
+        >
+          <span className="font-mono text-[10.5px] font-semibold leading-none">
+            {t("lang.short")}
+          </span>
+        </IconButton>
+        <IconButton subtle onClick={onToggleTheme} aria-label={t("nav.toggleTheme")}>
+          {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+        </IconButton>
+      </div>
+    </div>
+  );
+}
+
+export function MobileNav({
+  activeView,
+  services,
+  onSelectView,
+}: {
+  activeView: string;
+  services: ServiceSnapshot[];
+  onSelectView: (view: string) => void;
+}) {
+  const { t } = useI18n();
+  const orderedServices = useMemo(
+    () => groupSidebarServices(services).flatMap((g) => g.services),
+    [services],
+  );
+  const otlpSvc = services.find((s) => s.meta.type === "otlp");
+  const selfMonitorLive =
+    otlpSvc?.state === "running" &&
+    otlpSvc.options?.self_monitor !== false &&
+    otlpSvc.metrics?.extra?.self_monitor !== false;
+
+  return (
+    <nav className="flex md:hidden items-center gap-1 px-2.5 py-1.5 bg-surface border-t border-line overflow-x-auto shrink-0">
+      <button
+        type="button"
+        onClick={() => onSelectView("overview")}
+        className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
+          activeView === "overview"
+            ? "bg-hover text-ink font-semibold"
+            : "bg-transparent text-muted font-medium"
+        }`}
+      >
+        {t("nav.overview")}
+      </button>
+      <button
+        type="button"
+        onClick={() => onSelectView("dashboard")}
+        className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
+          activeView === "dashboard"
+            ? "bg-hover text-ink font-semibold"
+            : "bg-transparent text-muted font-medium"
+        }`}
+      >
+        {selfMonitorLive && <StatusDot state="running" />}
+        <span>{t("nav.dashboard")}</span>
+      </button>
+      {orderedServices.map((s) => (
+        <button
+          key={s.meta.type}
+          type="button"
+          onClick={() => onSelectView(s.meta.type)}
+          className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
+            activeView === s.meta.type
+              ? "bg-hover text-ink font-semibold"
+              : "bg-transparent text-muted font-medium"
+          }`}
+        >
+          <StatusDot state={s.state} />
+          <span>{getEngineVisual(s.meta.type).navLabel ?? s.meta.display_name}</span>
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={() => onSelectView("catalog")}
+        className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
+          activeView === "catalog"
+            ? "bg-hover text-ink font-semibold"
+            : "bg-transparent text-muted font-medium"
+        }`}
+      >
+        {t("nav.catalogShort")}
+      </button>
+    </nav>
+  );
+}
