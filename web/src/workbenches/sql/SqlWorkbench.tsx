@@ -3,11 +3,12 @@ import { Copy, Layers, Loader2, Sparkles, Terminal } from "lucide-react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
-import { useScopedT } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
 import type { WorkbenchProps } from "@/workbenches/registry";
 import { BrowserTab } from "./components/BrowserTab";
 import { QueryTab } from "./components/QueryTab";
+import { QuickStartTab } from "./components/QuickStartTab";
 import { SnapshotsTab } from "./components/SnapshotsTab";
 import type {
   SqlDatabaseEntry,
@@ -38,6 +39,7 @@ export default function SqlWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
   const wt = useScopedT(sqlMessages);
   const running = service.state === "running";
   const defaultDbOpt = String(service.options?.database || "midbox");
@@ -230,9 +232,14 @@ export default function SqlWorkbench({
           label: wt("tab.snapshots"),
           badge: running ? snapshots.length : undefined,
         },
+        {
+          id: "quickstart",
+          label: t("common.quickStart"),
+        },
       ]}
       activeTab={activeTab}
       onTabChange={handleTabChange}
+      allowWhenStopped={activeTab === "quickstart"}
       contextSlot={
         <div className="flex items-center gap-1.5 flex-wrap">
           <span
@@ -354,6 +361,24 @@ export default function SqlWorkbench({
           onRefreshSnapshots={loadSnapshots}
           onAfterSnapshotMutated={refreshAll}
           onToast={onToast}
+        />
+      )}
+
+      {activeTab === "quickstart" && (
+        <QuickStartTab
+          service={service}
+          activeDb={activeDb}
+          databaseCount={databases.length}
+          tableCount={tableCount}
+          snapshotCount={snapshots.length}
+          activeSnapshot={effectiveActiveSnapshot}
+          overview={overview}
+          runtimeStatus={runtimeStatus}
+          running={running}
+          seeding={seeding}
+          onSeed={() => void handleSeed()}
+          onOpenSnapshots={() => handleTabChange("snapshots")}
+          onCopy={onCopy}
         />
       )}
     </WorkbenchShell>

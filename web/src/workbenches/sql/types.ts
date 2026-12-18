@@ -1,4 +1,6 @@
-export type SqlTab = "browser" | "query" | "snapshots";
+export type SqlTab = "browser" | "query" | "snapshots" | "quickstart";
+
+export type SqlSnippetLang = "psql" | "go" | "node" | "python" | "cli";
 
 export type BrowserDetailMode = "data" | "schema";
 

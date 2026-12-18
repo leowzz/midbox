@@ -155,6 +155,22 @@ const zh = {
   "snap.restoredBanner": "已在 {ms} ms 内回滚至「{name}」",
   "snap.restoredBackupNote": "回滚前的现场已自动备份为「{backup}」，可随时切回。",
   "snap.dismiss": "关闭",
+
+  // Quick start tab
+  "qs.metricDatabases": "数据库数",
+  "qs.metricTables": "数据表数",
+  "qs.metricSnapshots": "已存快照",
+  "qs.metricStorage": "PGDATA 体积",
+  "qs.maintTitle": "快速上手与示例数据",
+  "qs.maintDesc1": "一键在目标库创建 ",
+  "qs.maintDesc2": " 与 ",
+  "qs.maintDesc3": " 示例表（目标库：",
+  "qs.maintDesc4": "），或使用 CoW 快照保存/秒级回滚当前状态。",
+  "qs.manageSnapshots": "管理快照",
+  "qs.connectTitle": "使用标准 PostgreSQL 驱动连接",
+  "qs.connectDesc": "本地开发态零鉴权（trust 放行任意密码），同端口支持明文与 SSL/TLS（sslmode=disable 或 require）。",
+  "qs.copyUrl": "复制连接串",
+  "qs.runtimeProp": "运行时属性",
 } as const;
 
 type Key = keyof typeof zh;
@@ -314,6 +330,22 @@ const en: Record<Key, string> = {
   "snap.restoredBanner": 'Restored "{name}" in {ms} ms',
   "snap.restoredBackupNote": 'Previous state was automatically backed up as "{backup}" so you can switch back anytime.',
   "snap.dismiss": "Dismiss",
+
+  // Quick start tab
+  "qs.metricDatabases": "Databases",
+  "qs.metricTables": "Tables",
+  "qs.metricSnapshots": "Snapshots",
+  "qs.metricStorage": "PGDATA Size",
+  "qs.maintTitle": "Quick Start & Demo Data",
+  "qs.maintDesc1": "Seed sample ",
+  "qs.maintDesc2": " and ",
+  "qs.maintDesc3": " tables into ",
+  "qs.maintDesc4": ", or manage instant CoW snapshots and rollbacks.",
+  "qs.manageSnapshots": "Manage Snapshots",
+  "qs.connectTitle": "Connect with Standard PostgreSQL Drivers",
+  "qs.connectDesc": "Zero-auth dev mode (trust accepts any credentials) with plaintext and SSL/TLS on the same port (sslmode=disable or require).",
+  "qs.copyUrl": "Copy URL",
+  "qs.runtimeProp": "Runtime Property",
 };
 
 export const sqlMessages: LocaleMessages<Key> = { zh, en };
