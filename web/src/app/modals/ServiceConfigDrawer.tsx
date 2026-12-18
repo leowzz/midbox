@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { Eye, EyeOff, Info, Loader2 } from "lucide-react";
 import type { ServiceSnapshot } from "@/api/types";
 import { Button, SlideDrawer, StatusPill } from "@/components/ui";
 import { useI18n } from "@/i18n";
@@ -53,10 +53,17 @@ export function ServiceConfigDrawer({
 
   const formId = `svc-config-form-${service.meta.type}`;
   const isRunning = service.state === "running";
-  const isPgVersionChanged =
-    service.meta.type === "postgres" &&
-    String(options.version ?? "") !== String(service.options?.version ?? "");
-  const willRestart = isRunning || isPgVersionChanged;
+  const hasDataDirOptionChanged = (service.meta.options ?? []).some(
+    (opt) =>
+      (opt.affects_data_dir || opt.auto_snapshot_on_change) &&
+      String(options[opt.key] ?? "") !== String(service.options?.[opt.key] ?? opt.default ?? ""),
+  );
+  const hasAutoSnapshotOptionChanged = (service.meta.options ?? []).some(
+    (opt) =>
+      Boolean(opt.auto_snapshot_on_change) &&
+      String(options[opt.key] ?? "") !== String(service.options?.[opt.key] ?? opt.default ?? ""),
+  );
+  const willRestart = isRunning;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,9 +114,21 @@ export function ServiceConfigDrawer({
           <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-[8px] bg-warn-soft/70 border border-line text-[12px] text-ink">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-warn shrink-0 mt-0.5" />
             <span>
-              {isPgVersionChanged
-                ? t("modal.pgVersionSwitchNotice", { version: String(options.version ?? "") })
-                : t("modal.restartingNotice", { name: service.meta.display_name })}
+              {hasAutoSnapshotOptionChanged
+                ? t("modal.switchingDataDirSnapshotNotice", { name: service.meta.display_name })
+                : hasDataDirOptionChanged
+                  ? t("modal.switchingDataDirNotice", { name: service.meta.display_name })
+                  : t("modal.restartingNotice", { name: service.meta.display_name })}
+            </span>
+          </div>
+        )}
+        {hasDataDirOptionChanged && !(saving && willRestart) && (
+          <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-[8px] bg-subtle border border-line text-[12px] text-muted">
+            <Info className="w-3.5 h-3.5 text-ink shrink-0 mt-0.5" />
+            <span>
+              {hasAutoSnapshotOptionChanged
+                ? t("modal.dataDirSnapshotOptionNotice")
+                : t("modal.dataDirOptionNotice")}
             </span>
           </div>
         )}

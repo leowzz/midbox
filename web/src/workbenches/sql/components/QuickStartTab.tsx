@@ -218,7 +218,7 @@ export function QuickStartTab({
               <Sparkles className="w-3.5 h-3.5" />
               <span>{seeding ? wt("top.seeding") : wt("top.seed")}</span>
             </Button>
-            <Button size="sm" disabled={!running} onClick={onOpenSnapshots}>
+            <Button size="sm" onClick={onOpenSnapshots}>
               <Layers className="w-3.5 h-3.5" />
               <span>{wt("qs.manageSnapshots")}</span>
             </Button>

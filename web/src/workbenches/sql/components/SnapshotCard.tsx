@@ -17,34 +17,30 @@ import { formatExactTime, formatSnapshotTime } from "../utils";
 
 interface SnapshotCardProps {
   snap: SqlSnapshotEntry;
+  running: boolean;
   isActive: boolean;
   busy: boolean;
   isApplying: boolean;
   isDeleting: boolean;
   confirmingApply: boolean;
-  confirmingDelete: boolean;
   onStartConfirmApply: () => void;
   onCancelConfirmApply: () => void;
   onConfirmApply: () => void;
-  onStartConfirmDelete: () => void;
-  onCancelConfirmDelete: () => void;
-  onConfirmDelete: () => void;
+  onRequestDelete: () => void;
 }
 
 export function SnapshotCard({
   snap,
+  running,
   isActive,
   busy,
   isApplying,
   isDeleting,
   confirmingApply,
-  confirmingDelete,
   onStartConfirmApply,
   onCancelConfirmApply,
   onConfirmApply,
-  onStartConfirmDelete,
-  onCancelConfirmDelete,
-  onConfirmDelete,
+  onRequestDelete,
 }: SnapshotCardProps) {
   const { t, locale } = useI18n();
   const wt = useScopedT(sqlMessages);
@@ -126,12 +122,12 @@ export function SnapshotCard({
       </div>
 
       <div className="flex items-center gap-2 shrink-0 flex-wrap">
-        {confirmingApply ? (
+        {confirmingApply && running ? (
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-subtle border border-line-strong">
             <span className="text-[11px] text-muted hidden sm:inline">
               {wt("snap.applyHint")}
             </span>
-            <Button size="xs" variant="primary" disabled={busy} onClick={onConfirmApply}>
+            <Button size="xs" variant="primary" disabled={busy || !running} onClick={onConfirmApply}>
               {wt("snap.confirmApply")}
             </Button>
             <Button size="xs" variant="subtle" onClick={onCancelConfirmApply}>
@@ -142,7 +138,8 @@ export function SnapshotCard({
           <Button
             size="sm"
             variant={isActive ? "default" : "primary"}
-            disabled={busy}
+            disabled={busy || !running}
+            title={!running ? wt("snap.requiresRunning") : undefined}
             onClick={onStartConfirmApply}
           >
             {isApplying ? (
@@ -154,31 +151,21 @@ export function SnapshotCard({
           </Button>
         )}
 
-        {!snap.system &&
-          (confirmingDelete ? (
-            <div className="flex items-center gap-1">
-              <Button size="xs" variant="danger" disabled={busy} onClick={onConfirmDelete}>
-                {wt("snap.confirmDelete")}
-              </Button>
-              <Button size="xs" variant="subtle" onClick={onCancelConfirmDelete}>
-                {t("common.cancel")}
-              </Button>
-            </div>
-          ) : (
-            <IconButton
-              subtle
-              disabled={busy}
-              onClick={onStartConfirmDelete}
-              title={t("common.delete")}
-              aria-label={t("common.delete")}
-            >
-              {isDeleting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="w-3.5 h-3.5 text-err" />
-              )}
-            </IconButton>
-          ))}
+        {!snap.system && (
+          <IconButton
+            subtle
+            disabled={busy}
+            onClick={onRequestDelete}
+            title={t("common.delete")}
+            aria-label={t("common.delete")}
+          >
+            {isDeleting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="w-3.5 h-3.5 text-err" />
+            )}
+          </IconButton>
+        )}
       </div>
     </div>
   );

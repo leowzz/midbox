@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +17,25 @@ const (
 	maxQueryLimit     = 5000
 )
 
+// InspectOffline handles read and maintenance inspect actions when the PostgreSQL
+// process is stopped (including before the service has ever been started in this session).
+func (s *Service) InspectOffline(_ context.Context, dataDir string, opts map[string]any, action string, params map[string]any) (any, error) {
+	if params == nil {
+		params = map[string]any{}
+	}
+	version := optString(opts, "version", "")
+	switch action {
+	case "runtime.status":
+		return s.inspectRuntimeStatusFor(version)
+	case "snapshots.list":
+		return s.inspectSnapshotsListFor(dataDir, version)
+	case "snapshots.delete":
+		return s.inspectSnapshotsDeleteFor(dataDir, version, optString(params, "name", ""))
+	default:
+		return nil, fmt.Errorf("postgres service is not running")
+	}
+}
+
 // Inspect handles console workbench and CLI inspection/management actions.
 func (s *Service) Inspect(ctx context.Context, action string, params map[string]any) (any, error) {
 	if params == nil {
@@ -24,11 +44,11 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 
 	switch action {
 	case "runtime.status":
-		return s.inspectRuntimeStatus()
+		return s.inspectRuntimeStatusFor("")
 	case "snapshots.list":
-		return s.inspectSnapshotsList()
+		return s.inspectSnapshotsListFor("", "")
 	case "snapshots.delete":
-		return s.inspectSnapshotsDelete(optString(params, "name", ""))
+		return s.inspectSnapshotsDeleteFor("", "", optString(params, "name", ""))
 	}
 
 	if !s.running.Load() {
@@ -237,11 +257,46 @@ func (s *Service) inspectQuery(ctx context.Context, database, sql string, limit 
 	}, nil
 }
 
-func (s *Service) inspectSnapshotsList() (map[string]any, error) {
+func (s *Service) resolveSnapshotManager(dataDir, overrideVersion string) *snapshot.Manager {
 	s.mu.RLock()
-	snapMgr := s.snapMgr
+	existing := s.snapMgr
+	configuredDir := s.opts.DataDir
+	configuredVer := s.version
 	s.mu.RUnlock()
 
+	if dataDir != "" {
+		ver := overrideVersion
+		if ver == "" {
+			ver = configuredVer
+		}
+		if ver == "" {
+			ver = defaultPGVersion
+		}
+		versionDir := resolveVersionDataDir(dataDir, ver)
+		if existing != nil && filepath.Clean(existing.ActiveDir()) == filepath.Clean(filepath.Join(versionDir, "active")) {
+			return existing
+		}
+		return snapshot.NewManager(versionDir)
+	}
+
+	if existing != nil {
+		return existing
+	}
+	if configuredDir != "" {
+		ver := overrideVersion
+		if ver == "" {
+			ver = configuredVer
+		}
+		if ver == "" {
+			ver = defaultPGVersion
+		}
+		return snapshot.NewManager(resolveVersionDataDir(configuredDir, ver))
+	}
+	return nil
+}
+
+func (s *Service) inspectSnapshotsListFor(dataDir, overrideVersion string) (map[string]any, error) {
+	snapMgr := s.resolveSnapshotManager(dataDir, overrideVersion)
 	if snapMgr == nil {
 		return map[string]any{
 			"active_snapshot": "",
@@ -332,7 +387,7 @@ func (s *Service) inspectSnapshotsApply(ctx context.Context, name string) (map[s
 	}, nil
 }
 
-func (s *Service) inspectSnapshotsDelete(name string) (map[string]any, error) {
+func (s *Service) inspectSnapshotsDeleteFor(dataDir, overrideVersion, name string) (map[string]any, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("snapshot name is required")
@@ -341,10 +396,11 @@ func (s *Service) inspectSnapshotsDelete(name string) (map[string]any, error) {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 
-	if s.snapMgr == nil {
+	snapMgr := s.resolveSnapshotManager(dataDir, overrideVersion)
+	if snapMgr == nil {
 		return nil, fmt.Errorf("snapshot manager not initialized")
 	}
-	if err := s.snapMgr.Delete(name); err != nil {
+	if err := snapMgr.Delete(name); err != nil {
 		s.errorCount.Add(1)
 		return nil, err
 	}
@@ -352,13 +408,17 @@ func (s *Service) inspectSnapshotsDelete(name string) (map[string]any, error) {
 	return map[string]any{"deleted": name}, nil
 }
 
-func (s *Service) inspectRuntimeStatus() (map[string]any, error) {
+func (s *Service) inspectRuntimeStatusFor(overrideVersion string) (map[string]any, error) {
 	s.mu.RLock()
 	rtMgr := s.runtimeMgr
 	version := s.version
 	resolved := s.resolved
 	s.mu.RUnlock()
 
+	if overrideVersion != "" && overrideVersion != version {
+		version = overrideVersion
+		resolved = nil
+	}
 	if rtMgr == nil {
 		rtMgr = pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
 	}

@@ -318,11 +318,12 @@ type stubTCPPostgres struct {
 
 func (s *stubTCPPostgres) Meta() core.ServiceMeta {
 	return core.ServiceMeta{
-		Type:        "postgres",
-		DisplayName: "PostgreSQL",
-		Category:    "database",
-		DefaultHost: "127.0.0.1",
-		DefaultPort: s.defaultPort,
+		Type:                        "postgres",
+		DisplayName:                 "PostgreSQL",
+		Category:                    "database",
+		DefaultHost:                 "127.0.0.1",
+		DefaultPort:                 s.defaultPort,
+		AutoIncrementPortOnConflict: true,
 	}
 }
 
@@ -497,5 +498,87 @@ func TestStartServiceDeduplicatesConcurrentStarting(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("expected Start to be invoked exactly once across concurrent callers, got %d", got)
+	}
+}
+
+type stubOfflineInspectService struct {
+	defaultPort int
+}
+
+func (s *stubOfflineInspectService) Meta() core.ServiceMeta {
+	return core.ServiceMeta{
+		Type:        "offlinesvc",
+		DisplayName: "OfflineSvc",
+		Category:    "database",
+		DefaultHost: "127.0.0.1",
+		DefaultPort: s.defaultPort,
+		Options: []core.OptionSpec{
+			{Key: "version", Label: "Version", Type: "string", Default: "18"},
+		},
+	}
+}
+
+func (s *stubOfflineInspectService) Start(_ context.Context, _ core.StartOptions) error { return nil }
+func (s *stubOfflineInspectService) Stop(_ context.Context) error                       { return nil }
+func (s *stubOfflineInspectService) Metrics() core.ServiceMetrics                       { return core.ServiceMetrics{} }
+func (s *stubOfflineInspectService) Inspect(_ context.Context, action string, _ map[string]any) (any, error) {
+	return map[string]any{"mode": "live", "action": action}, nil
+}
+func (s *stubOfflineInspectService) InspectOffline(_ context.Context, dataDir string, opts map[string]any, action string, _ map[string]any) (any, error) {
+	if action == "runtime.status" {
+		return map[string]any{"mode": "offline", "data_dir": dataDir, "version": opts["version"]}, nil
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestInspectServiceDelegatesOfflineInspectorWhenStopped(t *testing.T) {
+	tmp := t.TempDir()
+	cfgMgr, err := config.Load(filepath.Join(tmp, "midbox.json"))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(redis.New)
+	port := getFreePort(t)
+	reg.MustRegister(func() core.Service { return &stubOfflineInspectService{defaultPort: port} })
+
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	// Service without OfflineInspector still fails when stopped.
+	if _, err := sup.InspectService(context.Background(), "default", "redis", "info", nil); err == nil {
+		t.Fatalf("expected stopped redis inspect to fail")
+	}
+
+	// Service implementing OfflineInspector works even before first Start.
+	res, err := sup.InspectService(context.Background(), "default", "offlinesvc", "runtime.status", nil)
+	if err != nil {
+		t.Fatalf("expected offline inspect before start to succeed: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["mode"] != "offline" || m["version"] != "18" || m["data_dir"] == "" {
+		t.Fatalf("unexpected offline inspect response: %+v", m)
+	}
+
+	// While running, live Inspector takes precedence.
+	if err := sup.StartService(context.Background(), "default", "offlinesvc"); err != nil {
+		t.Fatalf("start offlinesvc: %v", err)
+	}
+	liveRes, err := sup.InspectService(context.Background(), "default", "offlinesvc", "runtime.status", nil)
+	if err != nil || liveRes.(map[string]any)["mode"] != "live" {
+		t.Fatalf("expected live inspect while running, got %+v err=%v", liveRes, err)
+	}
+
+	// After stopping and updating config, offline inspect receives updated options.
+	if err := sup.StopService(context.Background(), "default", "offlinesvc"); err != nil {
+		t.Fatalf("stop offlinesvc: %v", err)
+	}
+	if err := sup.UpdateServiceConfig(context.Background(), "default", "offlinesvc", "127.0.0.1", port, map[string]any{"version": "17"}); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+	afterRes, err := sup.InspectService(context.Background(), "default", "offlinesvc", "runtime.status", nil)
+	if err != nil || afterRes.(map[string]any)["mode"] != "offline" || afterRes.(map[string]any)["version"] != "17" {
+		t.Fatalf("expected offline inspect with updated version 17, got %+v err=%v", afterRes, err)
 	}
 }

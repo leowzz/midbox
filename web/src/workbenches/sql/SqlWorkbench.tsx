@@ -8,6 +8,7 @@ import { sqlMessages } from "@/i18n/workbenches/sql";
 import type { WorkbenchProps } from "@/workbenches/registry";
 import { BrowserTab } from "./components/BrowserTab";
 import { QueryTab } from "./components/QueryTab";
+import { useQuickSqlDock } from "./components/QuickSqlDock";
 import { QuickStartTab } from "./components/QuickStartTab";
 import { SqlCreateDbModal, SqlDropDbModal } from "./components/SchemaAndModals";
 import { SnapshotsTab } from "./components/SnapshotsTab";
@@ -57,6 +58,7 @@ export default function SqlWorkbench({
   const [seeding, setSeeding] = useState(false);
   const [sqlText, setSqlText] = useState<string>(SQL_SNIPPET_PRESETS[0].sql);
   const [refreshSeq, setRefreshSeq] = useState(0);
+  const [snapshotApplyGen, setSnapshotApplyGen] = useState(0);
   const [schemas, setSchemas] = useState<string[]>([]);
   const [selectedSchema, setSelectedSchema] = useState<string>("");
   const [createDbOpen, setCreateDbOpen] = useState(false);
@@ -65,6 +67,7 @@ export default function SqlWorkbench({
   const overviewReqRef = useRef(0);
   const dbsReqRef = useRef(0);
   const snapsReqRef = useRef(0);
+  const runtimeReqRef = useRef(0);
   const activeTabRef = useRef<SqlTab>(activeTab);
   activeTabRef.current = activeTab;
 
@@ -118,58 +121,86 @@ export default function SqlWorkbench({
     }
   }, [defaultDbOpt, inspect, onToast, running]);
 
-  const loadSnapshots = useCallback(async () => {
-    if (!running) return;
-    const reqId = ++snapsReqRef.current;
-    setLoadingSnapshots(true);
-    try {
-      const res = await inspect<SqlSnapshotsListResult>("snapshots.list");
-      if (reqId !== snapsReqRef.current) return;
-      setSnapshots(res.snapshots || []);
-      setActiveSnapshot(res.active_snapshot || "");
-    } catch (err) {
-      if (reqId !== snapsReqRef.current) return;
-      onToast(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      if (reqId === snapsReqRef.current) {
-        setLoadingSnapshots(false);
+  const loadSnapshots = useCallback(
+    async (silent = !running) => {
+      const reqId = ++snapsReqRef.current;
+      setLoadingSnapshots(true);
+      try {
+        const res = await inspect<SqlSnapshotsListResult>("snapshots.list");
+        if (reqId !== snapsReqRef.current) return;
+        setSnapshots(res.snapshots || []);
+        setActiveSnapshot(res.active_snapshot || "");
+      } catch (err) {
+        if (reqId !== snapsReqRef.current) return;
+        if (!running) {
+          setSnapshots([]);
+          setActiveSnapshot("");
+        }
+        if (!silent) {
+          onToast(err instanceof Error ? err.message : String(err), true);
+        }
+      } finally {
+        if (reqId === snapsReqRef.current) {
+          setLoadingSnapshots(false);
+        }
       }
-    }
-  }, [inspect, onToast, running]);
+    },
+    [inspect, onToast, running],
+  );
 
   const loadRuntimeStatus = useCallback(async () => {
-    if (!running) return;
+    const reqId = ++runtimeReqRef.current;
     try {
       const res = await inspect<SqlRuntimeStatusResult>("runtime.status");
+      if (reqId !== runtimeReqRef.current) return;
       setRuntimeStatus(res);
     } catch {
-      // optional enrichment
+      if (reqId !== runtimeReqRef.current) return;
+      if (!running) {
+        setRuntimeStatus(null);
+      }
     }
   }, [inspect, running]);
 
   const refreshAll = useCallback(async () => {
-    if (!running) return;
-    await Promise.all([loadOverview(), loadDatabases(), loadSnapshots()]);
+    if (!running) {
+      await loadSnapshots(true);
+      await onRefresh();
+      return;
+    }
+    await Promise.all([loadOverview(), loadDatabases(), loadSnapshots(false)]);
     setRefreshSeq((n) => n + 1);
     await onRefresh();
   }, [loadDatabases, loadOverview, loadSnapshots, onRefresh, running]);
 
+  const handleAfterSnapshotApply = useCallback(async () => {
+    setSnapshotApplyGen((n) => n + 1);
+    await refreshAll();
+  }, [refreshAll]);
+
   const serviceVersionOpt = String(service.options?.version ?? "");
+  const scopeKey = `${project}|${serviceVersionOpt}`;
+  const instanceGenKey = `${scopeKey}|${service.started_at ?? ""}|${snapshotApplyGen}`;
 
   useEffect(() => {
+    setSnapshots([]);
+    setActiveSnapshot("");
+    setRuntimeStatus(null);
+    setActiveDb(defaultDbOpt);
+    setSelectedSchema("");
+  }, [project, serviceVersionOpt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    void loadSnapshots(!running);
+    void loadRuntimeStatus();
     if (running) {
       void loadOverview();
       void loadDatabases();
-      void loadSnapshots();
-      void loadRuntimeStatus();
       setRefreshSeq((n) => n + 1);
     } else {
       setOverview(null);
       setDatabases([]);
       setTableCount(0);
-      setSnapshots([]);
-      setActiveSnapshot("");
-      setRuntimeStatus(null);
     }
   }, [project, running, service.started_at, serviceVersionOpt, service.host, service.port]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -199,11 +230,24 @@ export default function SqlWorkbench({
     onTabNavigate?.(next);
   };
 
-  const handleOpenInQuery = (sql: string, db: string) => {
-    setSqlText(sql);
-    setActiveDb(db);
-    handleTabChange("query");
-  };
+  const handleOpenInQuery = useCallback(
+    (sql: string, db: string) => {
+      setSqlText(sql);
+      setActiveDb(db);
+      setActiveTab("query");
+      onTabNavigate?.("query");
+    },
+    [onTabNavigate],
+  );
+
+  const quickSqlDock = useQuickSqlDock({
+    activeDb,
+    generationKey: instanceGenKey,
+    inspect,
+    onOpenInQuery: handleOpenInQuery,
+    onMutated: refreshAll,
+    onToast,
+  });
 
   const handleSelectDb = (db: string) => {
     setActiveDb(db);
@@ -287,7 +331,7 @@ export default function SqlWorkbench({
         {
           id: "snapshots",
           label: wt("tab.snapshots"),
-          badge: running ? snapshots.length : undefined,
+          badge: running || snapshots.length > 0 ? snapshots.length : undefined,
         },
         {
           id: "quickstart",
@@ -296,7 +340,8 @@ export default function SqlWorkbench({
       ]}
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      allowWhenStopped={activeTab === "quickstart"}
+      allowWhenStopped={activeTab === "quickstart" || activeTab === "snapshots"}
+      dock={quickSqlDock}
       headerMeta={
         <span
           title={
@@ -444,6 +489,7 @@ export default function SqlWorkbench({
       {activeTab === "query" && (
         <QueryTab
           activeDb={activeDb}
+          generationKey={instanceGenKey}
           onActiveDbChange={handleSelectDb}
           sqlText={sqlText}
           onSqlTextChange={setSqlText}
@@ -458,14 +504,18 @@ export default function SqlWorkbench({
 
       {activeTab === "snapshots" && (
         <SnapshotsTab
+          running={running}
+          scopeKey={scopeKey}
           overview={overview}
           runtimeStatus={runtimeStatus}
           activeSnapshot={effectiveActiveSnapshot}
           snapshots={snapshots}
           loading={loadingSnapshots}
           inspect={inspect}
-          onRefreshSnapshots={loadSnapshots}
-          onAfterSnapshotMutated={refreshAll}
+          onRefreshSnapshots={() => loadSnapshots(!running)}
+          onAfterSnapshotCreate={refreshAll}
+          onAfterSnapshotApply={handleAfterSnapshotApply}
+          onAfterSnapshotDelete={refreshAll}
           onToast={onToast}
         />
       )}
@@ -489,6 +539,7 @@ export default function SqlWorkbench({
       )}
       <SqlCreateDbModal
         open={createDbOpen}
+        subtitle={`${service.host}:${service.port}`}
         onClose={() => setCreateDbOpen(false)}
         onCreate={handleCreateDb}
       />

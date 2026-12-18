@@ -149,12 +149,26 @@ const zh = {
   "snap.confirmApply": "确认回滚",
   "snap.applyHint": "将短暂重启 PG 并自动备份当前状态为 _last",
   "snap.confirmDelete": "确认删除",
+  "snap.deleteModalTitle": "删除快照",
+  "snap.deleteModalPrompt": "确定永久删除快照「{name}」吗？该快照目录将被移除且无法恢复。",
+  "snap.deleting": "删除中...",
   "snap.emptyTitle": "暂无快照",
   "snap.emptyDesc": "在上方输入名称创建第一个数据库快照，之后可随时一键秒级回滚。",
   "snap.onlyBaselineHint": "已自动保留干净基线快照「clean」。可在迁移或写入测试数据前创建命名快照。",
   "snap.restoredBanner": "已在 {ms} ms 内回滚至「{name}」",
   "snap.restoredBackupNote": "回滚前的现场已自动备份为「{backup}」，可随时切回。",
   "snap.dismiss": "关闭",
+  "snap.offlineBanner": "PostgreSQL 当前未运行：可查看或删除已有快照，创建快照与回滚操作需先启动服务。",
+  "snap.requiresRunning": "需先启动服务才能执行此操作",
+
+  // Quick SQL BottomDock
+  "dock.title": "Quick SQL · db: {db}",
+  "dock.placeholder": "输入 SQL 并按 Enter 快速执行（如 SELECT now();）...",
+  "dock.scratchPlaceholder": "输入临时 SQL 语句，按 ⌘↵ 执行...",
+  "dock.hint": "在下方输入任意 SQL 语句并按 ⌘↵，针对当前库「{db}」快速执行。",
+  "dock.openInQuery": "在 SQL 查询中打开",
+  "dock.tableView": "表格",
+  "dock.jsonView": "JSON",
 
   // Quick start tab
   "qs.metricDatabases": "数据库数",
@@ -324,12 +338,26 @@ const en: Record<Key, string> = {
   "snap.confirmApply": "Confirm Rollback",
   "snap.applyHint": "Briefly restarts PG & backs up current state to _last",
   "snap.confirmDelete": "Confirm Delete",
+  "snap.deleteModalTitle": "Delete Snapshot",
+  "snap.deleteModalPrompt": 'Permanently delete snapshot "{name}"? This snapshot directory will be removed and cannot be recovered.',
+  "snap.deleting": "Deleting...",
   "snap.emptyTitle": "No snapshots yet",
   "snap.emptyDesc": "Create your first database checkpoint above to enable instant one-click rollback.",
   "snap.onlyBaselineHint": 'The initial "clean" baseline snapshot is ready. Create named checkpoints before migrations or tests.',
   "snap.restoredBanner": 'Restored "{name}" in {ms} ms',
   "snap.restoredBackupNote": 'Previous state was automatically backed up as "{backup}" so you can switch back anytime.',
   "snap.dismiss": "Dismiss",
+  "snap.offlineBanner": "PostgreSQL is stopped: you can inspect or delete existing snapshots, while creating or rolling back snapshots requires the service to be running.",
+  "snap.requiresRunning": "Start the service first to run this action",
+
+  // Quick SQL BottomDock
+  "dock.title": "Quick SQL · db: {db}",
+  "dock.placeholder": "Run quick SQL and press Enter (e.g. SELECT now();)...",
+  "dock.scratchPlaceholder": "Write a quick SQL statement and press ⌘↵ to run...",
+  "dock.hint": 'Run ad-hoc SQL against "{db}" below (press ⌘↵ to execute).',
+  "dock.openInQuery": "Open in Query",
+  "dock.tableView": "Table",
+  "dock.jsonView": "JSON",
 
   // Quick start tab
   "qs.metricDatabases": "Databases",

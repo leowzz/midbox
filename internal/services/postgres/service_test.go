@@ -3,12 +3,15 @@ package postgres
 import (
 	"context"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/leo/midbox/internal/core"
+	pgRuntime "github.com/leo/midbox/internal/runtime"
+	"github.com/leo/midbox/internal/snapshot"
 )
 
 func findFreePort(t *testing.T) int {
@@ -33,6 +36,36 @@ func findLocalPGBinDir() string {
 	return binDir
 }
 
+func resolveTestPGBinDir(t *testing.T) string {
+	t.Helper()
+	if binDir := findLocalPGBinDir(); binDir != "" {
+		return binDir
+	}
+
+	requireNative := os.Getenv("MIDBOX_REQUIRE_NATIVE_PG") == "1"
+	rtMgr := pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
+	timeout := 15 * time.Second
+	if requireNative {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	resolved, err := rtMgr.Resolve(ctx, pgRuntime.Spec{
+		Engine:       "postgres",
+		Version:      defaultPGVersion,
+		AutoDownload: requireNative,
+		CacheDir:     rtMgr.CacheDir(),
+	})
+	if err != nil {
+		if requireNative {
+			t.Fatalf("MIDBOX_REQUIRE_NATIVE_PG=1 is set, but resolving postgres %s runtime failed: %v", defaultPGVersion, err)
+		}
+		t.Skipf("postgres %s runtime not found in PATH or cache (%v); skipping live lifecycle test", defaultPGVersion, err)
+	}
+	return resolved.BinDir
+}
+
 func TestMetaAndRegistration(t *testing.T) {
 	reg := core.NewRegistry()
 	reg.MustRegister(New)
@@ -44,16 +77,89 @@ func TestMetaAndRegistration(t *testing.T) {
 	if meta.DefaultPort != 5432 || meta.Workbench != "sql" || meta.Category != "database" {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
+	if !meta.AutoIncrementPortOnConflict {
+		t.Fatalf("expected AutoIncrementPortOnConflict=true on postgres meta")
+	}
 	if len(meta.Options) != 7 {
 		t.Fatalf("expected 7 options, got %d", len(meta.Options))
+	}
+	var foundVersion bool
+	for _, opt := range meta.Options {
+		if opt.Key == "version" {
+			foundVersion = true
+			if !opt.AffectsDataDir || !opt.AutoSnapshotOnChange {
+				t.Fatalf("expected version option to set AffectsDataDir & AutoSnapshotOnChange, got %+v", opt)
+			}
+		}
+	}
+	if !foundVersion {
+		t.Fatal("expected version option in postgres meta")
+	}
+}
+
+func TestStoppedServiceOfflineInspect(t *testing.T) {
+	ctx := context.Background()
+	svc := New().(*Service)
+
+	// Calling Inspect directly on an unstarted service must not panic.
+	rtRaw, err := svc.Inspect(ctx, "runtime.status", nil)
+	if err != nil {
+		t.Fatalf("unstarted runtime.status failed: %v", err)
+	}
+	if rtRaw.(map[string]any)["engine"] != "postgres" {
+		t.Fatalf("unexpected runtime.status: %+v", rtRaw)
+	}
+	snapsRaw, err := svc.Inspect(ctx, "snapshots.list", nil)
+	if err != nil {
+		t.Fatalf("unstarted snapshots.list failed: %v", err)
+	}
+	if len(snapsRaw.(map[string]any)["snapshots"].([]snapshot.SnapshotMeta)) != 0 {
+		t.Fatalf("expected empty snapshots on unstarted service, got %+v", snapsRaw)
+	}
+
+	// InspectOffline resolves versioned snapshots from persisted dataDir and supports delete while stopped.
+	baseDir := t.TempDir()
+	verDir := resolveVersionDataDir(baseDir, "18")
+	snapMgr := snapshot.NewManager(verDir)
+	if err := snapMgr.EnsureActiveDir(); err != nil {
+		t.Fatalf("ensure active dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(snapMgr.ActiveDir(), "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
+		t.Fatalf("write PG_VERSION: %v", err)
+	}
+	if _, err := snapMgr.Create(ctx, "offline-snap", snapshot.CreateOptions{Engine: "postgres", Version: "18"}); err != nil {
+		t.Fatalf("create test snapshot: %v", err)
+	}
+
+	opts := map[string]any{"version": "18"}
+	offlineRT, err := svc.InspectOffline(ctx, baseDir, opts, "runtime.status", nil)
+	if err != nil || offlineRT.(map[string]any)["version"] != "18" {
+		t.Fatalf("unexpected offline runtime.status: %+v err=%v", offlineRT, err)
+	}
+	offlineList, err := svc.InspectOffline(ctx, baseDir, opts, "snapshots.list", nil)
+	if err != nil {
+		t.Fatalf("offline snapshots.list failed: %v", err)
+	}
+	list := offlineList.(map[string]any)["snapshots"].([]snapshot.SnapshotMeta)
+	if len(list) != 1 || list[0].Name != "offline-snap" {
+		t.Fatalf("expected offline-snap in offline list, got %+v", list)
+	}
+
+	if _, err := svc.InspectOffline(ctx, baseDir, opts, "snapshots.delete", map[string]any{"name": "offline-snap"}); err != nil {
+		t.Fatalf("offline snapshots.delete failed: %v", err)
+	}
+	afterDel, err := svc.InspectOffline(ctx, baseDir, opts, "snapshots.list", nil)
+	if err != nil || len(afterDel.(map[string]any)["snapshots"].([]snapshot.SnapshotMeta)) != 0 {
+		t.Fatalf("expected 0 snapshots after offline delete, got %+v err=%v", afterDel, err)
+	}
+
+	if _, err := svc.InspectOffline(ctx, baseDir, opts, "overview", nil); err == nil {
+		t.Fatalf("expected live-only action 'overview' to fail in InspectOffline")
 	}
 }
 
 func TestManagedPostgresLifecycleAndSnapshotRollback(t *testing.T) {
-	binDir := findLocalPGBinDir()
-	if binDir == "" {
-		t.Skip("local postgres/initdb binaries not found in PATH; skipping live lifecycle test")
-	}
+	binDir := resolveTestPGBinDir(t)
 
 	port := findFreePort(t)
 	dataDir := t.TempDir()
@@ -259,5 +365,18 @@ func TestManagedPostgresLifecycleAndSnapshotRollback(t *testing.T) {
 	m := svc.Metrics()
 	if m.StorageBytes <= 0 || m.TotalOps <= 0 || m.Extra["database"] != "midbox" {
 		t.Fatalf("unexpected metrics: %+v", m)
+	}
+
+	// 9. Verify stopped-state Inspect for runtime.status and snapshots.list
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopCancel()
+	if err := svc.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if stoppedRT, err := svc.Inspect(ctx, "runtime.status", nil); err != nil || stoppedRT.(map[string]any)["engine"] != "postgres" {
+		t.Fatalf("stopped runtime.status failed: %+v err=%v", stoppedRT, err)
+	}
+	if stoppedSnaps, err := svc.Inspect(ctx, "snapshots.list", nil); err != nil || len(stoppedSnaps.(map[string]any)["snapshots"].([]snapshot.SnapshotMeta)) < 1 {
+		t.Fatalf("stopped snapshots.list failed: %+v err=%v", stoppedSnaps, err)
 	}
 }

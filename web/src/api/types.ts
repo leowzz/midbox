@@ -7,6 +7,8 @@ export interface OptionSpec {
   default?: unknown;
   choices?: string[];
   description?: string;
+  affects_data_dir?: boolean;
+  auto_snapshot_on_change?: boolean;
 }
 
 export interface ServiceMeta {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Clock, Copy, History, Table2, Trash2 } from "lucide-react";
 import { Button, EmptyState } from "@/components/ui";
 import { JsonCodeBlock, QueryStudio } from "@/components/workbench";
@@ -23,6 +23,7 @@ import { SqlDataGrid } from "./SqlDataGrid";
 
 interface QueryTabProps {
   activeDb: string;
+  generationKey: string;
   onActiveDbChange: (db: string) => void;
   sqlText: string;
   onSqlTextChange: (sql: string) => void;
@@ -37,6 +38,7 @@ const LIMIT_OPTIONS = [100, 500, 1000];
 
 export function QueryTab({
   activeDb,
+  generationKey,
   onActiveDbChange,
   sqlText,
   onSqlTextChange,
@@ -56,10 +58,20 @@ export function QueryTab({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
   const [inspectedRow, setInspectedRow] = useState<unknown[] | null>(null);
+  const queryReqRef = useRef(0);
+
+  useEffect(() => {
+    queryReqRef.current += 1;
+    setResult(null);
+    setError(null);
+    setInspectedRow(null);
+    setExecuting(false);
+  }, [generationKey]);
 
   const handleRun = async () => {
     const trimmed = sqlText.trim();
     if (!trimmed || executing) return;
+    const reqId = ++queryReqRef.current;
     setExecuting(true);
     setError(null);
     setInspectedRow(null);
@@ -73,6 +85,7 @@ export function QueryTab({
         sql: trimmed,
         limit: rowLimit,
       });
+      if (reqId !== queryReqRef.current) return;
       setResult(res);
       setHistory((prev) =>
         [
@@ -92,6 +105,7 @@ export function QueryTab({
         onSchemaMaybeChanged();
       }
     } catch (err) {
+      if (reqId !== queryReqRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
       setHistory((prev) =>
@@ -108,7 +122,9 @@ export function QueryTab({
       );
       onToast(msg, true);
     } finally {
-      setExecuting(false);
+      if (reqId === queryReqRef.current) {
+        setExecuting(false);
+      }
     }
   };
 

@@ -27,19 +27,50 @@ type SystemOverview struct {
 	TLSCACertPath       string  `json:"tls_ca_cert,omitempty"`
 }
 
-// InspectService delegates a console inspection/command action to a running service.
+// InspectService delegates a console inspection/command action to a running service,
+// or to a service implementing OfflineInspector when stopped.
 func (s *Supervisor) InspectService(ctx context.Context, project, serviceType, action string, params map[string]any) (any, error) {
 	s.mu.RLock()
 	inst, exists := s.instances[instanceKey{project: project, service: serviceType}]
+	var running bool
+	var svc Service
+	if exists {
+		running = inst.state == StateRunning
+		svc = inst.service
+	}
 	s.mu.RUnlock()
-	if !exists || inst.state != StateRunning {
+
+	if running && svc != nil {
+		inspector, ok := svc.(Inspector)
+		if !ok {
+			return nil, fmt.Errorf("service %q does not support console inspection", serviceType)
+		}
+		return inspector.Inspect(ctx, action, params)
+	}
+
+	meta, ok := s.registry.Meta(serviceType)
+	if !ok {
 		return nil, fmt.Errorf("service %s/%s is not running", project, serviceType)
 	}
-	inspector, ok := inst.service.(Inspector)
-	if !ok {
-		return nil, fmt.Errorf("service %q does not support console inspection", serviceType)
+	var offline OfflineInspector
+	if svc != nil {
+		offline, _ = svc.(OfflineInspector)
+	} else if probeSvc, err := s.registry.New(serviceType); err == nil {
+		offline, _ = probeSvc.(OfflineInspector)
 	}
-	return inspector.Inspect(ctx, action, params)
+	if offline == nil {
+		return nil, fmt.Errorf("service %s/%s is not running", project, serviceType)
+	}
+
+	cfg := s.cfgMgr.Snapshot()
+	proj, ok := cfg.Projects[project]
+	if !ok {
+		return nil, fmt.Errorf("project %q does not exist", project)
+	}
+	svcCfg := proj.Services[serviceType]
+	mergedOpts := mergeDefaults(meta, svcCfg.Options)
+	dataDir := filepath.Join(cfg.DataDir, project, serviceType)
+	return offline.InspectOffline(ctx, dataDir, mergedOpts, action, params)
 }
 
 // ListServices returns live snapshots for every registered middleware in the given project.

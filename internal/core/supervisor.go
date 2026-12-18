@@ -220,9 +220,9 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 	mergedOpts := mergeDefaults(meta, svcCfg.Options)
 	key := instanceKey{project: project, service: serviceType}
 
-	// Auto-increment port if the service has no explicit config yet, or for services
-	// like postgres when the target port is already occupied (managed or external OS).
-	if shouldAutoIncrementOnStart(serviceType, hasCfg && svcCfg.Port > 0) {
+	// Auto-increment port if the service has no explicit config yet, or when the service
+	// opts into AutoIncrementPortOnConflict and the target port is already occupied.
+	if shouldAutoIncrementOnStart(meta, hasCfg && svcCfg.Port > 0) {
 		s.mu.RLock()
 		hasManagedCollision := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port) != nil
 		s.mu.RUnlock()
@@ -496,129 +496,6 @@ func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]str
 	return stopped, errs, nil
 }
 
-// UpdateServiceConfig updates host/port/options for a service, restarting it if currently running.
-func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) (retErr error) {
-	start := time.Now()
-	defer func() {
-		s.emitLifecycleTelemetry(ctx, "update_service_config", start, map[string]any{
-			"midbox.project": project,
-			"midbox.service": serviceType,
-			"midbox.addr":    fmt.Sprintf("%s:%d", host, port),
-		}, retErr)
-	}()
-	meta, ok := s.registry.Meta(serviceType)
-	if !ok {
-		return fmt.Errorf("middleware %q is not registered", serviceType)
-	}
-	if port < 1 || port > 65535 {
-		return fmt.Errorf("invalid port %d", port)
-	}
-	if host == "" {
-		host = meta.DefaultHost
-	}
-
-	key := instanceKey{project: project, service: serviceType}
-	s.mu.RLock()
-	inst, exists := s.instances[key]
-	wasRunning := exists && inst.state == StateRunning
-	var activeSvc Service
-	if exists {
-		activeSvc = inst.service
-	}
-	var collisionErr error
-	if wasRunning {
-		collisionErr = s.portCollisionLocked(key, host, port)
-	}
-	s.mu.RUnlock()
-	if collisionErr != nil {
-		return collisionErr
-	}
-
-	// Capture current persisted options so services implementing ConfigChangePreparer
-	// can automatically protect state (e.g. snapshot before switching PG major versions).
-	snapCfg := s.cfgMgr.Snapshot()
-	projSnap, ok := snapCfg.Projects[project]
-	if !ok {
-		return fmt.Errorf("project %q does not exist", project)
-	}
-	prevSnapCfg := projSnap.Services[serviceType]
-	prevMergedOpts := mergeDefaults(meta, prevSnapCfg.Options)
-	nextMergedOpts := mergeDefaults(meta, options)
-	dataDir := filepath.Join(snapCfg.DataDir, project, serviceType)
-
-	var preparer ConfigChangePreparer
-	if wasRunning && activeSvc != nil {
-		preparer, _ = activeSvc.(ConfigChangePreparer)
-	} else if probeSvc, err := s.registry.New(serviceType); err == nil {
-		preparer, _ = probeSvc.(ConfigChangePreparer)
-	}
-	if preparer != nil {
-		prepCtx, prepCancel := context.WithTimeout(context.WithoutCancel(ctx), 1*time.Minute)
-		prepErr := preparer.PrepareConfigUpdate(prepCtx, dataDir, prevMergedOpts, nextMergedOpts)
-		prepCancel()
-		if prepErr != nil {
-			return fmt.Errorf("prepare %s config update: %w", serviceType, prepErr)
-		}
-	}
-
-	var prevCfg config.ServiceConfig
-	var hadPrev bool
-	if err := s.cfgMgr.Update(func(c *config.Config) error {
-		p, ok := c.Projects[project]
-		if !ok {
-			return fmt.Errorf("project %q does not exist", project)
-		}
-		if p.Services == nil {
-			p.Services = make(map[string]config.ServiceConfig)
-		}
-		prevCfg, hadPrev = p.Services[serviceType]
-		sc := prevCfg
-		sc.Host = host
-		sc.Port = port
-		sc.Options = nextMergedOpts
-		p.Services[serviceType] = sc
-		c.Projects[project] = p
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	if wasRunning {
-		restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
-		err := s.RestartService(restartCtx, project, serviceType)
-		cancel()
-		if err != nil {
-			// Roll back config and restore the previously running service on restart failure.
-			_ = s.cfgMgr.Update(func(c *config.Config) error {
-				p, ok := c.Projects[project]
-				if !ok {
-					return nil
-				}
-				if hadPrev {
-					p.Services[serviceType] = prevCfg
-				} else {
-					delete(p.Services, serviceType)
-				}
-				c.Projects[project] = p
-				return nil
-			})
-			restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), 1*time.Minute)
-			_ = s.StartService(restoreCtx, project, serviceType)
-			restoreCancel()
-			return err
-		}
-	} else {
-		// Clear any previous start error (e.g. port collision) once user updates config.
-		s.mu.Lock()
-		if inst, ok := s.instances[key]; ok && inst.state == StateError {
-			inst.state = StateStopped
-			inst.lastError = ""
-		}
-		s.mu.Unlock()
-	}
-	return nil
-}
-
 type formattedStartError struct {
 	msg string
 	err error
@@ -656,41 +533,4 @@ func (s *Supervisor) setError(key instanceKey, err error) {
 		inst.lastError = err.Error()
 		inst.startedAt = nil
 	}
-}
-
-func (s *Supervisor) setEnabled(project, serviceType string, enabled bool) error {
-	return s.cfgMgr.Update(func(c *config.Config) error {
-		p, ok := c.Projects[project]
-		if !ok {
-			return nil
-		}
-		if p.Services == nil {
-			p.Services = make(map[string]config.ServiceConfig)
-		}
-		sc := p.Services[serviceType]
-		sc.Enabled = enabled
-		p.Services[serviceType] = sc
-		c.Projects[project] = p
-		return nil
-	})
-}
-
-func defaultServiceConfig(meta ServiceMeta) config.ServiceConfig {
-	return config.ServiceConfig{
-		Enabled: false,
-		Host:    meta.DefaultHost,
-		Port:    meta.DefaultPort,
-		Options: mergeDefaults(meta, nil),
-	}
-}
-
-func mergeDefaults(meta ServiceMeta, raw map[string]any) map[string]any {
-	out := make(map[string]any, len(meta.Options))
-	for _, opt := range meta.Options {
-		out[opt.Key] = opt.Default
-	}
-	for k, v := range raw {
-		out[k] = v
-	}
-	return out
 }

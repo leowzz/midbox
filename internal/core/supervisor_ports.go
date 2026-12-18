@@ -184,6 +184,6 @@ var errNoConfigChange = fmt.Errorf("no config change")
 
 // shouldAutoIncrementOnStart reports whether a service should automatically increment
 // its port when its target port is unavailable at StartService time.
-func shouldAutoIncrementOnStart(serviceType string, hasExplicitCfg bool) bool {
-	return !hasExplicitCfg || serviceType == "postgres"
+func shouldAutoIncrementOnStart(meta ServiceMeta, hasExplicitCfg bool) bool {
+	return !hasExplicitCfg || meta.AutoIncrementPortOnConflict
 }

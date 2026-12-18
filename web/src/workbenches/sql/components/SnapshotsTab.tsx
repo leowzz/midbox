@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Camera,
   CheckCircle2,
+  Info,
   Layers,
   Loader2,
   RefreshCw,
@@ -9,7 +10,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { Button, EmptyState, IconButton } from "@/components/ui";
+import { Button, EmptyState, IconButton, Modal } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
 import type {
@@ -24,6 +25,8 @@ import { formatPgVersion, isValidSnapshotName } from "../utils";
 import { SnapshotCard } from "./SnapshotCard";
 
 interface SnapshotsTabProps {
+  running: boolean;
+  scopeKey: string;
   overview: SqlOverview | null;
   runtimeStatus: SqlRuntimeStatusResult | null;
   activeSnapshot: string;
@@ -31,7 +34,9 @@ interface SnapshotsTabProps {
   loading: boolean;
   inspect: SqlInspectFn;
   onRefreshSnapshots: () => Promise<void>;
-  onAfterSnapshotMutated: () => Promise<void>;
+  onAfterSnapshotCreate: () => Promise<void>;
+  onAfterSnapshotApply: () => Promise<void>;
+  onAfterSnapshotDelete: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -42,6 +47,8 @@ interface RestoredNotice {
 }
 
 export function SnapshotsTab({
+  running,
+  scopeKey,
   overview,
   runtimeStatus,
   activeSnapshot,
@@ -49,7 +56,9 @@ export function SnapshotsTab({
   loading,
   inspect,
   onRefreshSnapshots,
-  onAfterSnapshotMutated,
+  onAfterSnapshotCreate,
+  onAfterSnapshotApply,
+  onAfterSnapshotDelete,
   onToast,
 }: SnapshotsTabProps) {
   const { t } = useI18n();
@@ -67,6 +76,20 @@ export function SnapshotsTab({
   const [confirmResetClean, setConfirmResetClean] = useState(false);
   const [restoredNotice, setRestoredNotice] = useState<RestoredNotice | null>(null);
 
+  useEffect(() => {
+    if (!running) {
+      setConfirmApplyName(null);
+      setConfirmResetClean(false);
+    }
+  }, [running]);
+
+  useEffect(() => {
+    setRestoredNotice(null);
+    setConfirmApplyName(null);
+    setConfirmResetClean(false);
+    setConfirmDeleteName(null);
+  }, [scopeKey]);
+
   const trimmedName = name.trim();
   const nameValid = trimmedName.length > 0 && isValidSnapshotName(trimmedName);
   const busy = Boolean(creating || applyingName || deletingName);
@@ -76,7 +99,7 @@ export function SnapshotsTab({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nameValid || busy) return;
+    if (!running || !nameValid || busy) return;
     setCreating(true);
     try {
       const res = await inspect<SqlSnapshotCreateResult>("snapshots.create", {
@@ -93,7 +116,7 @@ export function SnapshotsTab({
       setName("");
       setDescription("");
       setOverwrite(false);
-      await onAfterSnapshotMutated();
+      await onAfterSnapshotCreate();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -102,7 +125,7 @@ export function SnapshotsTab({
   };
 
   const handleApply = async (targetName: string) => {
-    if (busy) return;
+    if (!running || busy) return;
     setApplyingName(targetName);
     setConfirmApplyName(null);
     setConfirmResetClean(false);
@@ -126,7 +149,7 @@ export function SnapshotsTab({
             })
           : wt("toast.snapApplied", { name: appliedName, ms: durationMs }),
       );
-      await onAfterSnapshotMutated();
+      await onAfterSnapshotApply();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -137,11 +160,11 @@ export function SnapshotsTab({
   const handleDelete = async (targetName: string) => {
     if (busy) return;
     setDeletingName(targetName);
-    setConfirmDeleteName(null);
     try {
       await inspect("snapshots.delete", { name: targetName });
+      setConfirmDeleteName(null);
       onToast(wt("toast.snapDeleted", { name: targetName }));
-      await onAfterSnapshotMutated();
+      await onAfterSnapshotDelete();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -175,7 +198,7 @@ export function SnapshotsTab({
 
             <div className="flex items-center gap-2 shrink-0">
               {cleanBaseline &&
-                (confirmResetClean ? (
+                (confirmResetClean && running ? (
                   <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] bg-warn-soft border border-line">
                     <span className="text-[11.5px] font-medium text-warn">
                       {wt("snap.resetConfirm")}
@@ -183,7 +206,7 @@ export function SnapshotsTab({
                     <Button
                       size="xs"
                       variant="primary"
-                      disabled={busy}
+                      disabled={!running || busy}
                       onClick={() => void handleApply(cleanBaseline.name)}
                     >
                       {wt("snap.confirmApply")}
@@ -197,7 +220,12 @@ export function SnapshotsTab({
                     </Button>
                   </div>
                 ) : (
-                  <Button size="sm" disabled={busy} onClick={() => setConfirmResetClean(true)}>
+                  <Button
+                    size="sm"
+                    disabled={!running || busy}
+                    title={!running ? wt("snap.requiresRunning") : undefined}
+                    onClick={() => setConfirmResetClean(true)}
+                  >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>{wt("snap.resetToClean")}</span>
                   </Button>
@@ -265,6 +293,17 @@ export function SnapshotsTab({
           </div>
         </section>
 
+        {/* Offline Notice Banner */}
+        {!running && (
+          <div
+            role="status"
+            className="px-3.5 py-2.5 rounded-[10px] bg-subtle border border-line flex items-center gap-2.5 text-[12px] text-muted"
+          >
+            <Info className="w-4 h-4 text-ink shrink-0" />
+            <span>{wt("snap.offlineBanner")}</span>
+          </div>
+        )}
+
         {/* Restore Confirmation Banner */}
         {restoredNotice && (
           <div
@@ -302,9 +341,14 @@ export function SnapshotsTab({
 
         {/* Create Snapshot Form */}
         <section className="bg-surface border border-line rounded-[12px] shadow-xs p-4">
-          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink mb-3">
-            <Camera className="w-3.5 h-3.5 text-muted" />
-            <span>{wt("snap.createTitle")}</span>
+          <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+              <Camera className="w-3.5 h-3.5 text-muted" />
+              <span>{wt("snap.createTitle")}</span>
+            </div>
+            {!running && (
+              <span className="text-[11.5px] text-faint">{wt("snap.requiresRunning")}</span>
+            )}
           </div>
           <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-2.5">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -313,7 +357,7 @@ export function SnapshotsTab({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={wt("snap.namePlaceholder")}
-                disabled={busy}
+                disabled={!running || busy}
                 className="field-input font-mono sm:w-[260px] shrink-0 text-[12.5px]"
               />
               <input
@@ -321,13 +365,14 @@ export function SnapshotsTab({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={wt("snap.descPlaceholder")}
-                disabled={busy}
+                disabled={!running || busy}
                 className="field-input flex-1 min-w-0 text-[12.5px]"
               />
               <Button
                 type="submit"
                 variant="primary"
-                disabled={!nameValid || busy}
+                disabled={!running || !nameValid || busy}
+                title={!running ? wt("snap.requiresRunning") : undefined}
                 className="shrink-0"
               >
                 {creating ? (
@@ -344,7 +389,7 @@ export function SnapshotsTab({
                   type="checkbox"
                   checked={overwrite}
                   onChange={(e) => setOverwrite(e.target.checked)}
-                  disabled={busy}
+                  disabled={!running || busy}
                   className="accent-[var(--accent)]"
                 />
                 <span>{wt("snap.overwriteLabel")}</span>
@@ -379,24 +424,22 @@ export function SnapshotsTab({
                 <SnapshotCard
                   key={snap.name}
                   snap={snap}
+                  running={running}
                   isActive={Boolean(snap.active || snap.name === activeSnapshot)}
                   busy={busy}
                   isApplying={applyingName === snap.name}
                   isDeleting={deletingName === snap.name}
                   confirmingApply={confirmApplyName === snap.name}
-                  confirmingDelete={confirmDeleteName === snap.name}
                   onStartConfirmApply={() => {
                     setConfirmDeleteName(null);
                     setConfirmApplyName(snap.name);
                   }}
                   onCancelConfirmApply={() => setConfirmApplyName(null)}
                   onConfirmApply={() => void handleApply(snap.name)}
-                  onStartConfirmDelete={() => {
+                  onRequestDelete={() => {
                     setConfirmApplyName(null);
                     setConfirmDeleteName(snap.name);
                   }}
-                  onCancelConfirmDelete={() => setConfirmDeleteName(null)}
-                  onConfirmDelete={() => void handleDelete(snap.name)}
                 />
               ))}
             </div>
@@ -409,6 +452,37 @@ export function SnapshotsTab({
           )}
         </section>
       </div>
+
+      <Modal
+        open={Boolean(confirmDeleteName)}
+        title={wt("snap.deleteModalTitle")}
+        onClose={() => {
+          if (!deletingName) setConfirmDeleteName(null);
+        }}
+      >
+        <div className="p-[18px] flex flex-col gap-4">
+          <p className="m-0 text-[13px] text-muted leading-relaxed">
+            {confirmDeleteName ? wt("snap.deleteModalPrompt", { name: confirmDeleteName }) : ""}
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              onClick={() => setConfirmDeleteName(null)}
+              disabled={Boolean(deletingName)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={Boolean(deletingName) || !confirmDeleteName}
+              onClick={() => {
+                if (confirmDeleteName) void handleDelete(confirmDeleteName);
+              }}
+            >
+              {deletingName ? wt("snap.deleting") : wt("snap.confirmDelete")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

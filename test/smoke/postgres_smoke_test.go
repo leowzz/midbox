@@ -3,6 +3,7 @@ package smoke
 import (
 	"context"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -332,6 +333,38 @@ func TestSmokePostgres(t *testing.T) {
 		snaps := env.inspect(t, "postgres", "snapshots.list", nil)
 		if len(snaps["snapshots"].([]any)) < 2 {
 			t.Fatalf("expected clean + seeded-checkpoint snapshots preserved across restart, got %+v", snaps)
+		}
+	})
+
+	t.Run("inspector/offline_when_stopped", func(t *testing.T) {
+		env.stopService(t, "postgres")
+
+		rt := env.inspect(t, "postgres", "runtime.status", nil)
+		if rt["engine"] != "postgres" {
+			t.Fatalf("unexpected stopped runtime.status: %+v", rt)
+		}
+
+		snaps := env.inspect(t, "postgres", "snapshots.list", nil)
+		snapList, _ := snaps["snapshots"].([]any)
+		if len(snapList) < 2 {
+			t.Fatalf("expected >= 2 snapshots visible while stopped, got %+v", snaps)
+		}
+
+		delRes := env.inspect(t, "postgres", "snapshots.delete", map[string]any{"name": "seeded-checkpoint"})
+		if delRes["deleted"] != "seeded-checkpoint" {
+			t.Fatalf("unexpected stopped snapshots.delete response: %+v", delRes)
+		}
+
+		snapsAfter := env.inspect(t, "postgres", "snapshots.list", nil)
+		if len(snapsAfter["snapshots"].([]any)) != len(snapList)-1 {
+			t.Fatalf("expected snapshot count to decrease after offline delete: before=%d after=%+v", len(snapList), snapsAfter)
+		}
+
+		status, _, _ := env.apiRequest(t, http.MethodPost, "/api/services/postgres/inspect", map[string]any{
+			"action": "overview",
+		})
+		if status == http.StatusOK {
+			t.Fatalf("expected live-only action 'overview' to fail while postgres is stopped")
 		}
 	})
 }

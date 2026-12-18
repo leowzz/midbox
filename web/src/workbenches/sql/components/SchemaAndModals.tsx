@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Copy, KeyRound, Link2, ListTree } from "lucide-react";
 import { Button, Modal, SlideDrawer } from "@/components/ui";
 import { JsonCodeBlock, KeyValueTable } from "@/components/workbench";
@@ -273,10 +273,12 @@ export function SqlRowDetailDrawer({
 
 export function SqlCreateDbModal({
   open,
+  subtitle,
   onClose,
   onCreate,
 }: {
   open: boolean;
+  subtitle?: string;
   onClose: () => void;
   onCreate: (name: string) => Promise<void>;
 }) {
@@ -285,8 +287,15 @@ export function SqlCreateDbModal({
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (open) {
+      setName("");
+    }
+  }, [open]);
+
   const trimmed = name.trim();
   const valid = isValidDatabaseName(trimmed);
+  const formId = "sql-create-db-form";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -301,8 +310,26 @@ export function SqlCreateDbModal({
   };
 
   return (
-    <Modal open={open} title={wt("modal.createDbTitle")} onClose={onClose}>
-      <form onSubmit={(e) => void handleSubmit(e)} className="p-[18px] flex flex-col gap-4">
+    <SlideDrawer
+      open={open}
+      title={wt("modal.createDbTitle")}
+      subtitle={subtitle}
+      size="sm"
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={submitting}>
+            {t("common.cancel")}
+          </Button>
+          <Button type="submit" form={formId} variant="primary" disabled={!valid || submitting}>
+            {submitting ? wt("modal.creating") : wt("modal.createDbBtn")}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
         <label className="flex flex-col gap-1.5">
           <span className="text-[12.5px] font-medium text-ink">
             {wt("modal.dbNameLabel")}
@@ -323,16 +350,8 @@ export function SqlCreateDbModal({
             {wt("modal.dbNameHint")}
           </span>
         </label>
-        <div className="flex items-center justify-end gap-2">
-          <Button onClick={onClose} disabled={submitting}>
-            {t("common.cancel")}
-          </Button>
-          <Button type="submit" variant="primary" disabled={!valid || submitting}>
-            {submitting ? wt("modal.creating") : wt("modal.createDbBtn")}
-          </Button>
-        </div>
       </form>
-    </Modal>
+    </SlideDrawer>
   );
 }
 
