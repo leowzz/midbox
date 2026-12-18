@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
@@ -836,18 +838,18 @@ func (pl *PartitionLog) dropOldestClosedSegment() (int64, int64) {
 
 // dropExpiredSegments drops sealed segments whose maxTimestamp is strictly older than cutoffMs,
 // keeping the active head segment intact.
-func (pl *PartitionLog) dropExpiredSegments(cutoffMs int64) (freedBytes int64, droppedMsgs int64) {
+func (pl *PartitionLog) dropExpiredSegments(cutoffMs int64) (freedBytes int64, droppedMsgs int64, deletedSegs int) {
 	pl.mu.RLock()
 	if pl.closed || len(pl.segments) <= 1 {
 		pl.mu.RUnlock()
-		return 0, 0
+		return 0, 0, 0
 	}
 	pl.mu.RUnlock()
 
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
 	if pl.closed || len(pl.segments) <= 1 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	oldBase := pl.baseOffset
 	for len(pl.segments) > 1 {
@@ -862,6 +864,7 @@ func (pl *PartitionLog) dropExpiredSegments(cutoffMs int64) (freedBytes int64, d
 		pl.segments = pl.segments[1:]
 		freed := seg.size
 		freedBytes += freed
+		deletedSegs++
 		pl.totalBytes -= freed
 		if pl.totalBytes < 0 {
 			pl.totalBytes = 0
@@ -879,7 +882,7 @@ func (pl *PartitionLog) dropExpiredSegments(cutoffMs int64) (freedBytes int64, d
 			droppedMsgs = 0
 		}
 	}
-	return freedBytes, droppedMsgs
+	return freedBytes, droppedMsgs, deletedSegs
 }
 
 // DeleteRecords advances the partition's low watermark to targetOffset (or LEO if targetOffset == -1)
@@ -1026,6 +1029,7 @@ type LogManager struct {
 	fsync            string
 	topics           map[string]*Topic
 	brokerConfigs    map[string]string
+	logger           *core.ServiceLogger
 	nextProducerID   atomic.Int64
 	totalStorage     atomic.Int64
 	totalMessages    atomic.Int64
@@ -1174,6 +1178,10 @@ func (lm *LogManager) CreateTopic(name string, numPartitions int32) (*Topic, int
 }
 
 func (lm *LogManager) CreateTopicWithConfigs(name string, numPartitions int32, configs map[string]string) (*Topic, int16, error) {
+	return lm.createTopicWithConfigs(name, numPartitions, configs, false)
+}
+
+func (lm *LogManager) createTopicWithConfigs(name string, numPartitions int32, configs map[string]string, autoCreated bool) (*Topic, int16, error) {
 	if !isValidTopicName(name) {
 		return nil, ErrInvalidTopicException, fmt.Errorf("invalid topic name %q", name)
 	}
@@ -1189,9 +1197,8 @@ func (lm *LogManager) CreateTopicWithConfigs(name string, numPartitions int32, c
 	}
 
 	lm.mu.Lock()
-	defer lm.mu.Unlock()
-
 	if existing, ok := lm.topics[name]; ok {
+		lm.mu.Unlock()
 		return existing, ErrTopicAlreadyExists, fmt.Errorf("topic %q already exists", name)
 	}
 
@@ -1210,14 +1217,23 @@ func (lm *LogManager) CreateTopicWithConfigs(name string, numPartitions int32, c
 			for j := int32(0); j < p; j++ {
 				_ = t.Partitions[j].Close()
 			}
+			lm.mu.Unlock()
 			return nil, ErrUnknownTopicOrPartition, err
 		}
 		t.Partitions[p] = pl
 	}
 	lm.topics[name] = t
 	if err := lm.saveMetadataLocked(); err != nil {
+		lm.mu.Unlock()
 		return nil, ErrUnknownTopicOrPartition, err
 	}
+	lm.mu.Unlock()
+
+	lm.logger.Info("topic.created", fmt.Sprintf("created topic %q (%d partitions)", name, numPartitions), map[string]any{
+		"topic":        name,
+		"partitions":   int(numPartitions),
+		"auto_created": autoCreated,
+	})
 	return t, ErrNone, nil
 }
 
@@ -1451,7 +1467,7 @@ func (lm *LogManager) GetOrAutoCreateTopic(name string, allowAuto bool) (*Topic,
 	if !allowAuto || !lm.autoCreateTopics {
 		return nil, ErrUnknownTopicOrPartition
 	}
-	created, code, _ := lm.CreateTopic(name, lm.defaultParts)
+	created, code, _ := lm.createTopicWithConfigs(name, lm.defaultParts, nil, true)
 	if code == ErrTopicAlreadyExists {
 		return created, ErrNone
 	}
@@ -1494,6 +1510,9 @@ func (lm *LogManager) DeleteTopic(name string) int16 {
 		_ = pl.Close()
 	}
 	_ = os.RemoveAll(filepath.Join(lm.topicsDir, name))
+	lm.logger.Info("topic.deleted", fmt.Sprintf("deleted topic %q", name), map[string]any{
+		"topic": name,
+	})
 	return ErrNone
 }
 
@@ -1524,6 +1543,8 @@ func (lm *LogManager) Append(topicName string, partition int32, records []Record
 	lm.totalMessages.Add(int64(len(records)))
 
 	if perPartLimit := topicRetentionBytes(t); perPartLimit > 0 {
+		var segsDeleted int
+		var bytesFreed int64
 		for {
 			_, _, partBytes, _ := pl.Watermarks()
 			if partBytes <= perPartLimit {
@@ -1533,10 +1554,20 @@ func (lm *LogManager) Append(topicName string, partition int32, records []Record
 			if freed <= 0 {
 				break
 			}
+			segsDeleted++
+			bytesFreed += freed
 			lm.totalStorage.Add(-freed)
 			if droppedMsgs > 0 {
 				lm.totalMessages.Add(-droppedMsgs)
 			}
+		}
+		if segsDeleted > 0 {
+			lm.logger.Info("retention.evicted", fmt.Sprintf("evicted %d segments (%d bytes) from %s[%d]", segsDeleted, bytesFreed, topicName, partition), map[string]any{
+				"topic":            topicName,
+				"partition":        int(partition),
+				"segments_deleted": segsDeleted,
+				"bytes_freed":      bytesFreed,
+			})
 		}
 	}
 
@@ -1547,6 +1578,15 @@ func (lm *LogManager) Append(topicName string, partition int32, records []Record
 }
 
 func (lm *LogManager) enforceRetention() {
+	type partKey struct {
+		topic     string
+		partition int32
+	}
+	type evictAgg struct {
+		segments int
+		bytes    int64
+	}
+	var evicted map[partKey]*evictAgg
 	for lm.totalStorage.Load() > lm.retentionBytes {
 		var victim *PartitionLog
 		var oldestTime time.Time
@@ -1567,16 +1607,37 @@ func (lm *LogManager) enforceRetention() {
 		lm.mu.RUnlock()
 
 		if victim == nil {
-			return
+			break
 		}
 		freed, droppedMsgs := victim.dropOldestClosedSegment()
 		if freed <= 0 {
-			return
+			break
 		}
 		lm.totalStorage.Add(-freed)
 		if droppedMsgs > 0 {
 			lm.totalMessages.Add(-droppedMsgs)
 		}
+		if lm.logger.Active() {
+			if evicted == nil {
+				evicted = make(map[partKey]*evictAgg)
+			}
+			k := partKey{topic: victim.topic, partition: victim.partition}
+			agg := evicted[k]
+			if agg == nil {
+				agg = &evictAgg{}
+				evicted[k] = agg
+			}
+			agg.segments++
+			agg.bytes += freed
+		}
+	}
+	for k, agg := range evicted {
+		lm.logger.Info("retention.evicted", fmt.Sprintf("evicted %d segments (%d bytes) from %s[%d]", agg.segments, agg.bytes, k.topic, k.partition), map[string]any{
+			"topic":            k.topic,
+			"partition":        int(k.partition),
+			"segments_deleted": agg.segments,
+			"bytes_freed":      agg.bytes,
+		})
 	}
 }
 
@@ -1592,20 +1653,27 @@ func (lm *LogManager) EnforceTimeRetention(now time.Time) {
 
 	nowMs := now.UnixMilli()
 	for _, t := range topics {
-		if retMs := lm.effectiveRetentionMs(t); retMs > 0 {
-			cutoffMs := nowMs - retMs
-			for _, pl := range t.Partitions {
-				freed, droppedMsgs := pl.dropExpiredSegments(cutoffMs)
+		retMs := lm.effectiveRetentionMs(t)
+		perPartLimit := topicRetentionBytes(t)
+		if retMs <= 0 && perPartLimit <= 0 {
+			continue
+		}
+		for _, pl := range t.Partitions {
+			var segsDeleted int
+			var bytesFreed int64
+			if retMs > 0 {
+				cutoffMs := nowMs - retMs
+				freed, droppedMsgs, delSegs := pl.dropExpiredSegments(cutoffMs)
 				if freed > 0 {
 					lm.totalStorage.Add(-freed)
 				}
 				if droppedMsgs > 0 {
 					lm.totalMessages.Add(-droppedMsgs)
 				}
+				segsDeleted += delSegs
+				bytesFreed += freed
 			}
-		}
-		if perPartLimit := topicRetentionBytes(t); perPartLimit > 0 {
-			for _, pl := range t.Partitions {
+			if perPartLimit > 0 {
 				for {
 					_, _, partBytes, _ := pl.Watermarks()
 					if partBytes <= perPartLimit {
@@ -1615,11 +1683,21 @@ func (lm *LogManager) EnforceTimeRetention(now time.Time) {
 					if freed <= 0 {
 						break
 					}
+					segsDeleted++
+					bytesFreed += freed
 					lm.totalStorage.Add(-freed)
 					if droppedMsgs > 0 {
 						lm.totalMessages.Add(-droppedMsgs)
 					}
 				}
+			}
+			if segsDeleted > 0 {
+				lm.logger.Info("retention.evicted", fmt.Sprintf("evicted %d segments (%d bytes) from %s[%d]", segsDeleted, bytesFreed, pl.topic, pl.partition), map[string]any{
+					"topic":            pl.topic,
+					"partition":        int(pl.partition),
+					"segments_deleted": segsDeleted,
+					"bytes_freed":      bytesFreed,
+				})
 			}
 		}
 	}

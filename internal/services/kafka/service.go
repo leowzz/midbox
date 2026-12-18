@@ -25,6 +25,7 @@ type Service struct {
 	logs        *LogManager
 	groups      *GroupCoordinator
 	opts        core.StartOptions
+	logger      *core.ServiceLogger
 
 	numPartitions    int
 	autoCreateTopics bool
@@ -114,6 +115,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
+	s.logger = opts.Logger
 	s.numPartitions = optInt(opts.Options, "num_partitions", 3)
 	if s.numPartitions < 1 || s.numPartitions > 256 {
 		s.numPartitions = 3
@@ -138,11 +140,13 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if err != nil {
 		return fmt.Errorf("open kafka log manager: %w", err)
 	}
+	logs.logger = opts.Logger
 	groups, err := newGroupCoordinator(opts.DataDir)
 	if err != nil {
 		_ = logs.Close()
 		return fmt.Errorf("open kafka group coordinator: %w", err)
 	}
+	groups.logger = opts.Logger
 
 	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
 	rawLn, err := net.Listen("tcp", addr)
@@ -382,6 +386,11 @@ func (s *Service) handleConn(conn net.Conn) {
 		frameLen := int(binary.BigEndian.Uint32(lenBuf[:]))
 		if frameLen <= 0 || frameLen > maxFrameBytes {
 			s.errorCount.Add(1)
+			errMsg := fmt.Sprintf("invalid frame length %d", frameLen)
+			s.logger.WarnLimited("protocol.error", errMsg, map[string]any{
+				"api_key": -1,
+				"err":     errMsg,
+			})
 			return
 		}
 		if cap(frameBuf) < frameLen {

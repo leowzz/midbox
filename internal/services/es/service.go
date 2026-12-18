@@ -21,6 +21,7 @@ import (
 type Service struct {
 	mu          sync.Mutex
 	opts        core.StartOptions
+	logger      *core.ServiceLogger
 	engine      *Engine
 	handler     *httpHandler
 	server      *http.Server
@@ -99,6 +100,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
+	s.logger = opts.Logger
 	s.clusterName = optString(opts.Options, "cluster_name", "midbox-es")
 	s.autoCreate = optBool(opts.Options, "auto_create_index", true)
 	s.defaultSize = optInt(opts.Options, "default_size", 10)
@@ -107,7 +109,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 	s.fsync = optString(opts.Options, "fsync", "everysec")
 
-	engine, err := OpenEngine(opts.DataDir, s.clusterName, s.autoCreate, s.defaultSize, s.fsync)
+	engine, err := openEngineWithLogger(opts.DataDir, s.clusterName, s.autoCreate, s.defaultSize, s.fsync, opts.Logger)
 	if err != nil {
 		return fmt.Errorf("open es engine: %w", err)
 	}
@@ -117,6 +119,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		func() { s.totalOps.Add(1) },
 		func() { s.errorCount.Add(1) },
 	)
+	handler.logger = opts.Logger
 
 	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
 	rawLn, err := net.Listen("tcp", addr)
@@ -475,7 +478,17 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			req.Aggs = aggs
 		}
 		s.totalOps.Add(1)
-		return engine.Search(index, req)
+		res, err := engine.Search(index, req)
+		if err != nil {
+			status, _ := classifyError(err)
+			s.logger.WarnLimited("query.error", err.Error(), map[string]any{
+				"index":  index,
+				"status": status,
+				"err":    err.Error(),
+			})
+			return nil, err
+		}
+		return res, nil
 
 	case "request":
 		method := strings.ToUpper(strings.TrimSpace(optString(params, "method", "GET")))

@@ -24,6 +24,7 @@ type Service struct {
 	store    *Store
 	aof      *aofWriter
 	opts     core.StartOptions
+	logger   *core.ServiceLogger
 	numDBs   int
 	aofPath  string
 	fsync    string
@@ -121,6 +122,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	s.opts = opts
+	s.logger = opts.Logger
 	s.numDBs = optInt(opts.Options, "databases", 16)
 	if s.numDBs < 1 || s.numDBs > 128 {
 		s.numDBs = 16
@@ -159,9 +161,13 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	store := newStoreWithLuaLimit(s.numDBs, aof, time.Duration(luaLimitMs)*time.Millisecond)
+	store.logger = opts.Logger
 	if aof != nil {
+		replayStart := time.Now()
 		replayDB := 0
+		replayedCmds := 0
 		if err := aof.Replay(func(args []string) {
+			replayedCmds++
 			if len(args) == 2 && strings.EqualFold(args[0], "SELECT") {
 				if idx, err := strconv.Atoi(args[1]); err == nil && idx >= 0 && idx < s.numDBs {
 					replayDB = idx
@@ -173,6 +179,13 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 			store.Close()
 			_ = aof.Close()
 			return fmt.Errorf("replay redis aof: %w", err)
+		}
+		if replayedCmds > 0 {
+			s.logger.Info("aof.replayed", fmt.Sprintf("replayed %d AOF commands", replayedCmds), map[string]any{
+				"commands":    replayedCmds,
+				"size_bytes":  aof.Size(),
+				"duration_ms": time.Since(replayStart).Milliseconds(),
+			})
 		}
 	}
 
@@ -320,7 +333,7 @@ func (s *Service) maybeTriggerAutoRewrite() {
 	if !s.aof.ShouldAutoRewrite(minBytes, pct) {
 		return
 	}
-	_ = s.store.StartBackgroundRewrite(func(err error) {
+	_ = s.store.startBackgroundRewrite("auto", func(err error) {
 		if err != nil {
 			s.lastRewriteErrAt.Store(time.Now().UnixNano())
 		}
@@ -363,6 +376,10 @@ func (s *Service) handleConn(conn net.Conn) {
 	reader := bufio.NewReaderSize(conn, 32*1024)
 	writer := bufio.NewWriterSize(conn, 32*1024)
 	var writeMu sync.Mutex
+	var remoteAddr string
+	if addr := conn.RemoteAddr(); addr != nil {
+		remoteAddr = addr.String()
+	}
 
 	dbIdx := 0
 	clientName := ""
@@ -455,6 +472,9 @@ func (s *Service) handleConn(conn net.Conn) {
 
 		if cmd == "AUTH" {
 			if len(args) < 2 || len(args) > 3 {
+				s.logger.WarnLimited("auth.failed", "redis AUTH failed: wrong number of arguments", map[string]any{
+					"remote_addr": remoteAddr,
+				})
 				_ = writeReply(wrongArgs("auth"), false)
 				continue
 			}
@@ -484,6 +504,9 @@ func (s *Service) handleConn(conn net.Conn) {
 				case "AUTH":
 					if i+2 >= len(args) {
 						authErr = true
+						s.logger.WarnLimited("auth.failed", "redis HELLO AUTH failed: syntax error", map[string]any{
+							"remote_addr": remoteAddr,
+						})
 						_ = writeReply(ErrorReply("ERR Syntax error in HELLO option 'AUTH'"), false)
 						break
 					}

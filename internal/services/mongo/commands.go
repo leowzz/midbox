@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 func cmdError(code int32, codeName, msg string) Doc {
@@ -35,14 +37,98 @@ func (s *Service) ExecuteCommand(dbName string, cmdDoc Doc, remoteAddr string) (
 }
 
 func (s *Service) executeCommandWithRuntime(rt runtimeState, dbName string, cmdDoc Doc, remoteAddr string) (Doc, bool) {
-	if len(cmdDoc) == 0 {
-		return cmdError(2, "BadValue", "empty command document"), false
-	}
 	if dbName == "" {
 		dbName = cmdDoc.String("$db", rt.defaultDB)
 		if dbName == "" {
 			dbName = "test"
 		}
+	}
+	rawCmd := cmdDoc.CommandName()
+	resp, ok := s.dispatchCommandWithRuntime(rt, dbName, cmdDoc, remoteAddr)
+	if rt.logger.Active() {
+		logCommandOutcome(rt.logger, dbName, rawCmd, cmdDoc, resp, ok)
+	}
+	return resp, ok
+}
+
+func logCommandOutcome(logger *core.ServiceLogger, dbName, rawCmd string, cmdDoc, resp Doc, ok bool) {
+	cmdLower := strings.ToLower(rawCmd)
+	if !ok {
+		code := int(resp.Int64("code", 0))
+		errmsg := resp.String("errmsg", "")
+		coll := extractCommandCollection(rawCmd, cmdLower, cmdDoc)
+		event := "command.error"
+		body := errmsg
+		if code == 11000 {
+			event = "duplicate_key"
+			body = fmt.Sprintf("duplicate key error on %s.%s", dbName, coll)
+		}
+		logger.WarnLimited(event, body, map[string]any{
+			"db":         dbName,
+			"collection": coll,
+			"command":    rawCmd,
+			"code":       code,
+		})
+		return
+	}
+	if cmdLower == "insert" || cmdLower == "update" {
+		if weArr, hasWE := resp.Array("writeErrors"); hasWE && len(weArr) > 0 {
+			coll := extractCommandCollection(rawCmd, cmdLower, cmdDoc)
+			for _, rawWE := range weArr {
+				weDoc, isDoc := rawWE.(Doc)
+				if !isDoc {
+					continue
+				}
+				code := int(weDoc.Int64("code", 0))
+				errmsg := weDoc.String("errmsg", "")
+				event := "command.error"
+				body := errmsg
+				if code == 11000 {
+					event = "duplicate_key"
+					body = fmt.Sprintf("duplicate key error on %s.%s", dbName, coll)
+				}
+				logger.WarnLimited(event, body, map[string]any{
+					"db":         dbName,
+					"collection": coll,
+					"command":    rawCmd,
+					"code":       code,
+				})
+			}
+		}
+	}
+}
+
+func logInspectDuplicateKey(logger *core.ServiceLogger, dbName, collName, command string, err error) {
+	if !logger.Active() {
+		return
+	}
+	if me, ok := err.(*MongoError); ok && me.Code == 11000 {
+		logger.WarnLimited("duplicate_key", fmt.Sprintf("duplicate key error on %s.%s", dbName, collName), map[string]any{
+			"db":         dbName,
+			"collection": collName,
+			"command":    command,
+			"code":       int(me.Code),
+		})
+	}
+}
+
+func extractCommandCollection(rawCmd, cmdLower string, cmdDoc Doc) string {
+	switch cmdLower {
+	case "create", "drop", "collstats", "insert", "find", "update", "findandmodify",
+		"delete", "count", "distinct", "aggregate", "createindexes", "listindexes", "dropindexes":
+		return cmdDoc.String(rawCmd, "")
+	case "getmore":
+		return cmdDoc.String("collection", "")
+	case "renamecollection":
+		return cmdDoc.String(rawCmd, "")
+	default:
+		return ""
+	}
+}
+
+func (s *Service) dispatchCommandWithRuntime(rt runtimeState, dbName string, cmdDoc Doc, remoteAddr string) (Doc, bool) {
+	if len(cmdDoc) == 0 {
+		return cmdError(2, "BadValue", "empty command document"), false
 	}
 
 	rawCmd := cmdDoc.CommandName()

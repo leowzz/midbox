@@ -456,6 +456,12 @@ func (s *Store) cmdFlushDB(ctx execContext) Reply {
 	db.flushGen++
 	s.recordAOF(ctx, []string{"FLUSHDB"})
 	s.mu.Unlock()
+	if ctx.persist {
+		s.logger.Info("flush", fmt.Sprintf("FLUSHDB executed on db %d", ctx.db), map[string]any{
+			"command": "FLUSHDB",
+			"db":      ctx.db,
+		})
+	}
 	return replyOK
 }
 
@@ -468,6 +474,12 @@ func (s *Store) cmdFlushAll(ctx execContext) Reply {
 	}
 	s.recordAOF(ctx, []string{"FLUSHALL"})
 	s.mu.Unlock()
+	if ctx.persist {
+		s.logger.Info("flush", "FLUSHALL executed across all databases", map[string]any{
+			"command": "FLUSHALL",
+			"db":      ctx.db,
+		})
+	}
 	return replyOK
 }
 

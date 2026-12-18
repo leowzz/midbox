@@ -358,11 +358,11 @@ func (le *luaEngine) compileScript(script string) (string, *lua.FunctionProto, e
 
 	chunk, err := parse.Parse(strings.NewReader(script), "<redis>")
 	if err != nil {
-		return "", nil, fmt.Errorf("ERR Error compiling script (new function): %s", sanitizeRESPLine(err.Error()))
+		return sha, nil, fmt.Errorf("ERR Error compiling script (new function): %s", sanitizeRESPLine(err.Error()))
 	}
 	compiled, err := lua.Compile(chunk, "<redis>")
 	if err != nil {
-		return "", nil, fmt.Errorf("ERR Error compiling script (new function): %s", sanitizeRESPLine(err.Error()))
+		return sha, nil, fmt.Errorf("ERR Error compiling script (new function): %s", sanitizeRESPLine(err.Error()))
 	}
 
 	le.cacheMu.Lock()
@@ -378,7 +378,7 @@ func (le *luaEngine) lookupProto(sha string) (*lua.FunctionProto, bool) {
 	return proto, ok
 }
 
-func (le *luaEngine) evalProto(ctx execContext, proto *lua.FunctionProto, keys, argv []string, readOnly bool) Reply {
+func (le *luaEngine) evalProto(ctx execContext, sha string, proto *lua.FunctionProto, keys, argv []string, readOnly bool) Reply {
 	L := le.vmPool.Get().(*lua.LState)
 	reusable := true
 	defer func() {
@@ -449,11 +449,26 @@ func (le *luaEngine) evalProto(ctx execContext, proto *lua.FunctionProto, keys, 
 			killed := le.activeKilled
 			le.activeMu.Unlock()
 			if killed {
-				return ErrorReply("ERR Script killed by user with SCRIPT KILL...")
+				msg := "ERR Script killed by user with SCRIPT KILL..."
+				le.store.logger.WarnLimited("lua.error", msg, map[string]any{
+					"script_sha": sha,
+					"err":        msg,
+				})
+				return ErrorReply(msg)
 			}
-			return ErrorReply("ERR Script execution timed out")
+			msg := "ERR Script execution timed out"
+			le.store.logger.WarnLimited("lua.timeout", msg, map[string]any{
+				"script_sha": sha,
+				"err":        msg,
+			})
+			return ErrorReply(msg)
 		}
-		return ErrorReply(formatLuaError(err))
+		msg := formatLuaError(err)
+		le.store.logger.WarnLimited("lua.error", msg, map[string]any{
+			"script_sha": sha,
+			"err":        msg,
+		})
+		return ErrorReply(msg)
 	}
 
 	ret := L.Get(-1)
@@ -560,11 +575,15 @@ func (s *Store) cmdEval(ctx execContext, args []string, readOnly bool) Reply {
 	if errRep != nil {
 		return *errRep
 	}
-	_, proto, err := s.lua.compileScript(script)
+	sha, proto, err := s.lua.compileScript(script)
 	if err != nil {
+		s.logger.WarnLimited("lua.error", err.Error(), map[string]any{
+			"script_sha": sha,
+			"err":        err.Error(),
+		})
 		return ErrorReply(err.Error())
 	}
-	return s.lua.evalProto(ctx, proto, keys, argv, readOnly)
+	return s.lua.evalProto(ctx, sha, proto, keys, argv, readOnly)
 }
 
 func (s *Store) cmdEvalSHA(ctx execContext, args []string, readOnly bool) Reply {
@@ -580,7 +599,7 @@ func (s *Store) cmdEvalSHA(ctx execContext, args []string, readOnly bool) Reply 
 	if !ok {
 		return ErrorReply("NOSCRIPT No matching script. Please use EVAL.")
 	}
-	return s.lua.evalProto(ctx, proto, keys, argv, readOnly)
+	return s.lua.evalProto(ctx, strings.ToLower(sha), proto, keys, argv, readOnly)
 }
 
 func (s *Store) cmdScript(args []string) Reply {
@@ -595,6 +614,10 @@ func (s *Store) cmdScript(args []string) Reply {
 		}
 		sha, _, err := s.lua.compileScript(args[1])
 		if err != nil {
+			s.logger.WarnLimited("lua.error", err.Error(), map[string]any{
+				"script_sha": sha,
+				"err":        err.Error(),
+			})
 			return ErrorReply(err.Error())
 		}
 		return BulkString(sha)

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 // IndexSummary provides lightweight metadata for /_cat/indices and UI inspection.
@@ -59,6 +61,7 @@ type Engine struct {
 	indices map[string]*Index
 	aliases map[string]map[string]struct{} // alias -> set of index names
 	wal     *walStorage
+	logger  *core.ServiceLogger
 
 	scrollMu      sync.Mutex
 	scrolls       map[string]*scrollContext
@@ -70,6 +73,10 @@ type Engine struct {
 
 // OpenEngine initializes the embedded ES engine and restores persisted state from dataDir.
 func OpenEngine(dataDir, clusterName string, autoCreate bool, defaultSize int, fsync string) (*Engine, error) {
+	return openEngineWithLogger(dataDir, clusterName, autoCreate, defaultSize, fsync, nil)
+}
+
+func openEngineWithLogger(dataDir, clusterName string, autoCreate bool, defaultSize int, fsync string, logger *core.ServiceLogger) (*Engine, error) {
 	if clusterName == "" {
 		clusterName = "midbox-es"
 	}
@@ -94,6 +101,7 @@ func OpenEngine(dataDir, clusterName string, autoCreate bool, defaultSize int, f
 		indices:       make(map[string]*Index),
 		aliases:       make(map[string]map[string]struct{}),
 		wal:           wal,
+		logger:        logger,
 		scrolls:       make(map[string]*scrollContext),
 		scrollStopCh:  make(chan struct{}),
 		scrollDoneCh:  make(chan struct{}),
@@ -101,6 +109,8 @@ func OpenEngine(dataDir, clusterName string, autoCreate bool, defaultSize int, f
 	}
 
 	if wal != nil {
+		replayStart := time.Now()
+		var replayedOps int
 		snap, err := wal.LoadSnapshot()
 		if err != nil {
 			_ = wal.Close()
@@ -109,9 +119,21 @@ func OpenEngine(dataDir, clusterName string, autoCreate bool, defaultSize int, f
 		if snap != nil {
 			e.restoreSnapshot(snap)
 		}
-		if err := wal.ReplayWAL(e.replayRecord); err != nil {
+		if err := wal.ReplayWAL(func(rec walRecord) {
+			replayedOps++
+			e.replayRecord(rec)
+		}); err != nil {
 			_ = wal.Close()
 			return nil, err
+		}
+		recoveredDocs := e.TotalDocs()
+		recoveredIndices := len(e.indices)
+		if recoveredDocs > 0 || replayedOps > 0 {
+			e.logger.Info("wal.replayed", fmt.Sprintf("recovered %d indices (%d docs) from WAL/snapshot", recoveredIndices, recoveredDocs), map[string]any{
+				"indices":     recoveredIndices,
+				"docs":        recoveredDocs,
+				"duration_ms": time.Since(replayStart).Milliseconds(),
+			})
 		}
 	}
 
@@ -266,20 +288,51 @@ func (e *Engine) Compact() error {
 	if e.wal == nil {
 		return nil
 	}
+	start := time.Now()
 	e.compactMu.Lock()
-	defer e.compactMu.Unlock()
-	return e.wal.Compact(e.buildSnapshot())
+	snap := e.buildSnapshot()
+	err := e.wal.Compact(snap)
+	bytes := e.wal.Size()
+	e.compactMu.Unlock()
+	if err == nil {
+		e.logCompacted(snap, bytes, time.Since(start))
+	}
+	return err
 }
 
 func (e *Engine) maybeCompact() {
 	if e.wal == nil || !e.wal.NeedsCompact() {
 		return
 	}
+	start := time.Now()
 	e.compactMu.Lock()
-	defer e.compactMu.Unlock()
-	if e.wal.NeedsCompact() {
-		_ = e.wal.Compact(e.buildSnapshot())
+	if !e.wal.NeedsCompact() {
+		e.compactMu.Unlock()
+		return
 	}
+	snap := e.buildSnapshot()
+	err := e.wal.Compact(snap)
+	bytes := e.wal.Size()
+	e.compactMu.Unlock()
+	if err == nil {
+		e.logCompacted(snap, bytes, time.Since(start))
+	}
+}
+
+func (e *Engine) logCompacted(snap *clusterSnapshot, bytes int64, dur time.Duration) {
+	if !e.logger.Active() || snap == nil {
+		return
+	}
+	var docs int64
+	for _, is := range snap.Indices {
+		docs += int64(len(is.Docs))
+	}
+	e.logger.Info("wal.compacted", fmt.Sprintf("compacted WAL (%d indices, %d docs, %d bytes)", len(snap.Indices), docs, bytes), map[string]any{
+		"indices":     len(snap.Indices),
+		"docs":        docs,
+		"bytes":       bytes,
+		"duration_ms": dur.Milliseconds(),
+	})
 }
 
 // Close flushes/compacts persistence and releases resources.
@@ -346,10 +399,10 @@ func validateIndexName(name string) error {
 func (e *Engine) CreateIndex(name string, settings map[string]any, mappings map[string]any, aliases map[string]any) (*Index, error) {
 	e.compactMu.RLock()
 	defer e.compactMu.RUnlock()
-	return e.createIndexRLocked(name, settings, mappings, aliases)
+	return e.createIndexRLocked(name, settings, mappings, aliases, false)
 }
 
-func (e *Engine) createIndexRLocked(name string, settings map[string]any, mappings map[string]any, aliases map[string]any) (*Index, error) {
+func (e *Engine) createIndexRLocked(name string, settings map[string]any, mappings map[string]any, aliases map[string]any, autoCreated bool) (*Index, error) {
 	if err := validateIndexName(name); err != nil {
 		return nil, err
 	}
@@ -414,6 +467,10 @@ func (e *Engine) createIndexRLocked(name string, settings map[string]any, mappin
 			})
 		}
 	}
+	e.logger.Info("index.created", fmt.Sprintf("created index %q", name), map[string]any{
+		"index":        name,
+		"auto_created": autoCreated,
+	})
 	return idx, nil
 }
 
@@ -453,6 +510,11 @@ func (e *Engine) DeleteIndex(pattern string) ([]string, error) {
 				Index: name,
 			})
 		}
+	}
+	for _, name := range deleted {
+		e.logger.Info("index.deleted", fmt.Sprintf("deleted index %q", name), map[string]any{
+			"index": name,
+		})
 	}
 	return deleted, nil
 }
@@ -595,7 +657,7 @@ func (e *Engine) resolveWriteTarget(name string, autoCreate bool) (*Index, error
 	if !autoCreate {
 		return nil, fmt.Errorf("%w: no such index [%s]", ErrIndexNotFound, name)
 	}
-	idx, err := e.createIndexRLocked(name, nil, nil, nil)
+	idx, err := e.createIndexRLocked(name, nil, nil, nil, true)
 	if err != nil {
 		// Handle concurrent creation race cleanly.
 		if errors.Is(err, ErrIndexExists) {

@@ -87,6 +87,14 @@ func decodeRecordsDepth(data []byte, depth int) ([]Record, int16, error) {
 	return out, ErrNone, nil
 }
 
+type unsupportedCompressionError struct {
+	codec int16
+}
+
+func (e unsupportedCompressionError) Error() string {
+	return fmt.Sprintf("unsupported compression codec %d", e.codec)
+}
+
 // decompressPayload decompresses a Kafka RecordBatch/MessageSet payload for codecs 0..4
 // while enforcing maxFrameBytes to prevent decompression bombs.
 func decompressPayload(codec int16, payload []byte) ([]byte, int16, error) {
@@ -137,7 +145,7 @@ func decompressPayload(codec int16, payload []byte) ([]byte, int16, error) {
 		}
 		return decompressed, ErrNone, nil
 	default:
-		return nil, ErrUnsupportedCompression, fmt.Errorf("unsupported compression codec %d", codec)
+		return nil, ErrUnsupportedCompression, unsupportedCompressionError{codec: codec}
 	}
 }
 
