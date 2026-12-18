@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus } from "lucide-react";
+import { Database, Plus, Sparkles } from "lucide-react";
 import { api, formatBytes } from "@/api/client";
 import { Button } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
@@ -378,42 +378,53 @@ export default function MongoWorkbench({
         }}
         allowWhenStopped={activeTab === "quickstart"}
         contextSlot={
-          <div className="flex items-center gap-1.5">
-            <select
-              aria-label={wt("aria.databaseSelect")}
-              value={activeDb}
-              onChange={(e) => {
-                setActiveDb(e.target.value);
-                setSelectedColl(null);
-              }}
-              className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs"
-            >
-              {dbOptions.map((name) => (
-                <option key={name} value={name}>
-                  db: {name}
-                </option>
-              ))}
-            </select>
-            <Button
-              size="sm"
-              disabled={!running}
-              onClick={() => setNewCollDrawerOpen(true)}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t("common.new")}</span>
-            </Button>
-          </div>
+          activeTab !== "quickstart" ? (
+            <div className="flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-muted shrink-0" />
+              <select
+                aria-label={wt("aria.databaseSelect")}
+                value={activeDb}
+                onChange={(e) => {
+                  setActiveDb(e.target.value);
+                  setSelectedColl(null);
+                }}
+                className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs"
+              >
+                {dbOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : undefined
         }
         actions={
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={!running || !selectedColl}
-            onClick={() => setInsertDrawerOpen(true)}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{wt("btn.insertDoc")}</span>
-          </Button>
+          activeTab !== "quickstart" ? (
+            <>
+              <Button size="sm" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
+              </Button>
+              <Button
+                size="sm"
+                disabled={!running}
+                onClick={() => setNewCollDrawerOpen(true)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newColl")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running || !selectedColl}
+                onClick={() => setInsertDrawerOpen(true)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.insertDoc")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}

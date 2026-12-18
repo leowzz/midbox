@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Copy, Layers, Loader2, Sparkles, Terminal } from "lucide-react";
-import { api } from "@/api/client";
-import { Button } from "@/components/ui";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Copy, Database, Layers, Loader2, Plus, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { api, formatBytes } from "@/api/client";
+import { Button, IconButton } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
@@ -9,6 +9,7 @@ import type { WorkbenchProps } from "@/workbenches/registry";
 import { BrowserTab } from "./components/BrowserTab";
 import { QueryTab } from "./components/QueryTab";
 import { QuickStartTab } from "./components/QuickStartTab";
+import { SqlCreateDbModal, SqlDropDbModal } from "./components/SchemaAndModals";
 import { SnapshotsTab } from "./components/SnapshotsTab";
 import type {
   SqlDatabaseEntry,
@@ -56,6 +57,10 @@ export default function SqlWorkbench({
   const [seeding, setSeeding] = useState(false);
   const [sqlText, setSqlText] = useState<string>(SQL_SNIPPET_PRESETS[0].sql);
   const [refreshSeq, setRefreshSeq] = useState(0);
+  const [schemas, setSchemas] = useState<string[]>([]);
+  const [selectedSchema, setSelectedSchema] = useState<string>("");
+  const [createDbOpen, setCreateDbOpen] = useState(false);
+  const [dropDbTarget, setDropDbTarget] = useState<string | null>(null);
 
   const overviewReqRef = useRef(0);
   const dbsReqRef = useRef(0);
@@ -200,6 +205,55 @@ export default function SqlWorkbench({
     handleTabChange("query");
   };
 
+  const handleSelectDb = (db: string) => {
+    setActiveDb(db);
+    setSelectedSchema("");
+  };
+
+  const handleCreateDb = async (name: string) => {
+    try {
+      await inspect("database.create", { name });
+      setCreateDbOpen(false);
+      onToast(wt("toast.dbCreated", { name }));
+      await Promise.all([loadDatabases(), loadOverview()]);
+      await onRefresh();
+      setActiveDb(name);
+      setSelectedSchema("");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleDropDb = async (name: string) => {
+    try {
+      await inspect("database.drop", { name });
+      setDropDbTarget(null);
+      onToast(wt("toast.dbDropped", { name }));
+      const fallback = databases.find((d) => d.name !== name)?.name || "postgres";
+      if (activeDb === name) {
+        setActiveDb(fallback);
+        setSelectedSchema("");
+      }
+      await Promise.all([loadDatabases(), loadOverview()]);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const dbOptions = useMemo(() => {
+    const map = new Map<string, SqlDatabaseEntry>();
+    for (const d of databases) map.set(d.name, d);
+    if (activeDb && !map.has(activeDb)) {
+      map.set(activeDb, { name: activeDb, size_bytes: 0, tables_count: 0, current: true });
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [activeDb, databases]);
+
+  const canDropActiveDb = Boolean(activeDb) && activeDb !== "postgres";
+  const showDbScope = activeTab === "browser" || activeTab === "query";
+  const isDataTab = activeTab !== "quickstart";
+
   const versionBadge = formatPgVersion(
     overview?.version || runtimeStatus?.resolved?.version || String(service.metrics?.extra?.version || ""),
     service.options?.version,
@@ -243,75 +297,124 @@ export default function SqlWorkbench({
       activeTab={activeTab}
       onTabChange={handleTabChange}
       allowWhenStopped={activeTab === "quickstart"}
+      headerMeta={
+        <span
+          title={
+            runtimeSource
+              ? wt("top.runtimeSource", { source: runtimeSource })
+              : undefined
+          }
+          className="inline-flex items-center h-6 px-2 rounded-[6px] bg-subtle border border-line font-mono text-[11px] font-semibold text-ink whitespace-nowrap"
+        >
+          {versionBadge}
+        </span>
+      }
       contextSlot={
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span
-            title={
-              runtimeSource
-                ? wt("top.runtimeSource", { source: runtimeSource })
-                : undefined
-            }
-            className="inline-flex items-center h-6 px-2 rounded-[6px] bg-subtle border border-line font-mono text-[11px] font-semibold text-ink whitespace-nowrap"
-          >
-            {versionBadge}
-          </span>
+        showDbScope ? (
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-muted shrink-0" />
+              <select
+                aria-label={wt("browser.dbSelectAria")}
+                value={activeDb}
+                onChange={(e) => handleSelectDb(e.target.value)}
+                className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs min-w-[150px]"
+              >
+                {dbOptions.map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name} ({d.tables_count} · {formatBytes(d.size_bytes)})
+                  </option>
+                ))}
+              </select>
+              <Button size="sm" onClick={() => setCreateDbOpen(true)}>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("browser.newDb")}</span>
+              </Button>
+              {canDropActiveDb && (
+                <IconButton
+                  subtle
+                  onClick={() => setDropDbTarget(activeDb)}
+                  title={wt("browser.dropDb", { name: activeDb })}
+                  aria-label={wt("browser.dropDb", { name: activeDb })}
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-err" />
+                </IconButton>
+              )}
+            </div>
 
-          {running && (
-            <button
-              type="button"
-              onClick={() => handleTabChange("snapshots")}
-              title={
-                effectiveActiveSnapshot
-                  ? wt("top.activeSnapshot", { name: effectiveActiveSnapshot })
-                  : wt("top.noActiveSnapshot")
-              }
-              className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] bg-surface border border-line hover:border-line-strong hover:bg-hover transition-colors cursor-pointer font-mono text-[11px] text-ink whitespace-nowrap"
-            >
-              <Layers className="w-3 h-3 text-muted shrink-0" />
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  effectiveActiveSnapshot ? "bg-ok-dot" : "bg-faint"
-                }`}
-              />
-              <span className="max-w-[120px] truncate">
-                {effectiveActiveSnapshot || wt("top.noActiveSnapshot")}
-              </span>
-            </button>
-          )}
-        </div>
+            {activeTab === "browser" && schemas.length > 1 && (
+              <select
+                aria-label={wt("browser.schemaSelectAria")}
+                value={selectedSchema}
+                onChange={(e) => setSelectedSchema(e.target.value)}
+                className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs"
+              >
+                <option value="">schema: {t("common.all")}</option>
+                {schemas.map((s) => (
+                  <option key={s} value={s}>
+                    schema: {s}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        ) : undefined
       }
       actions={
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <Button
-            size="sm"
-            onClick={() => onCopy(connectionString)}
-            title={connectionString}
-          >
-            <Copy className="w-3 h-3" />
-            <span className="font-mono text-[11.5px]">{wt("top.copyUrl")}</span>
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => onCopy(psqlCommand)}
-            title={psqlCommand}
-          >
-            <Terminal className="w-3 h-3" />
-            <span className="font-mono text-[11.5px]">{wt("top.copyPsql")}</span>
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={!running || seeding}
-            onClick={() => void handleSeed()}
-          >
-            {seeding ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
+        isDataTab ? (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {activeTab !== "snapshots" && (
+              <button
+                type="button"
+                onClick={() => handleTabChange("snapshots")}
+                title={
+                  effectiveActiveSnapshot
+                    ? wt("top.activeSnapshot", { name: effectiveActiveSnapshot })
+                    : wt("top.noActiveSnapshot")
+                }
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] bg-surface border border-line hover:border-line-strong hover:bg-hover transition-colors cursor-pointer font-mono text-[11.5px] text-ink whitespace-nowrap shadow-xs"
+              >
+                <Layers className="w-3 h-3 text-muted shrink-0" />
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    effectiveActiveSnapshot ? "bg-ok-dot" : "bg-faint"
+                  }`}
+                />
+                <span className="max-w-[120px] truncate">
+                  {effectiveActiveSnapshot || wt("top.noActiveSnapshot")}
+                </span>
+              </button>
             )}
-            <span>{seeding ? wt("top.seeding") : wt("top.seed")}</span>
-          </Button>
-        </div>
+            <Button
+              size="sm"
+              onClick={() => onCopy(connectionString)}
+              title={connectionString}
+            >
+              <Copy className="w-3 h-3" />
+              <span className="font-mono text-[11.5px]">{wt("top.copyUrl")}</span>
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => onCopy(psqlCommand)}
+              title={psqlCommand}
+            >
+              <Terminal className="w-3 h-3" />
+              <span className="font-mono text-[11.5px]">{wt("top.copyPsql")}</span>
+            </Button>
+            <Button
+              size="sm"
+              disabled={!running || seeding}
+              onClick={() => void handleSeed()}
+            >
+              {seeding ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>{seeding ? wt("top.seeding") : wt("top.seed")}</span>
+            </Button>
+          </div>
+        ) : undefined
       }
       onCopy={onCopy}
       onConfigure={onConfigure}
@@ -321,11 +424,11 @@ export default function SqlWorkbench({
         <BrowserTab
           running={running}
           activeDb={activeDb}
-          databases={databases}
+          selectedSchema={selectedSchema}
           refreshSeq={refreshSeq}
           seeding={seeding}
           inspect={inspect}
-          onActiveDbChange={setActiveDb}
+          onSchemasChange={setSchemas}
           onRefreshDatabases={async () => {
             await Promise.all([loadDatabases(), loadOverview()]);
             await onRefresh();
@@ -341,7 +444,7 @@ export default function SqlWorkbench({
       {activeTab === "query" && (
         <QueryTab
           activeDb={activeDb}
-          databases={databases}
+          onActiveDbChange={handleSelectDb}
           sqlText={sqlText}
           onSqlTextChange={setSqlText}
           inspect={inspect}
@@ -384,6 +487,17 @@ export default function SqlWorkbench({
           onCopy={onCopy}
         />
       )}
+      <SqlCreateDbModal
+        open={createDbOpen}
+        onClose={() => setCreateDbOpen(false)}
+        onCreate={handleCreateDb}
+      />
+
+      <SqlDropDbModal
+        dbName={dropDbTarget}
+        onClose={() => setDropDbTarget(null)}
+        onConfirm={handleDropDb}
+      />
     </WorkbenchShell>
   );
 }

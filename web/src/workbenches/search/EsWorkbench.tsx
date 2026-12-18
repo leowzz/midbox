@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { FilePlus2, FolderPlus } from "lucide-react";
+import { FilePlus2, FolderPlus, Search, Sparkles } from "lucide-react";
 import { api, formatBytes } from "@/api/client";
 import { Button } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
@@ -408,52 +408,63 @@ export default function EsWorkbench({
         }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
-          <select
-            aria-label={wt("aria.indexScope")}
-            value={selectedIndexScope}
-            onChange={(e) => {
-              const next = e.target.value;
-              setSelectedIndexScope(next);
-              setReqPath((prev) => {
-                if (prev === "/_search" || /^\/[^/]+\/_search$/.test(prev)) {
-                  return next ? `/${next}/_search` : "/_search";
-                }
-                return prev;
-              });
-            }}
-            className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs max-w-[160px]"
-          >
-            <option value="">{wt("scope.allIndices")}</option>
-            {indices.map((idx) => (
-              <option key={idx.name} value={idx.name}>
-                {idx.name} ({idx.docs_count})
-              </option>
-            ))}
-          </select>
+          activeTab !== "runtime" ? (
+            <div className="flex items-center gap-1.5">
+              <Search className="w-3.5 h-3.5 text-muted shrink-0" />
+              <select
+                aria-label={wt("aria.indexScope")}
+                value={selectedIndexScope}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSelectedIndexScope(next);
+                  setReqPath((prev) => {
+                    if (prev === "/_search" || /^\/[^/]+\/_search$/.test(prev)) {
+                      return next ? `/${next}/_search` : "/_search";
+                    }
+                    return prev;
+                  });
+                }}
+                className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs max-w-[180px]"
+              >
+                <option value="">{wt("scope.allIndices")}</option>
+                {indices.map((idx) => (
+                  <option key={idx.name} value={idx.name}>
+                    {idx.name} ({idx.docs_count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : undefined
         }
         actions={
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              disabled={!running}
-              onClick={() => {
-                setDocTargetIndex(selectedIndexScope || indices[0]?.name || "products");
-                setIndexDocOpen(true);
-              }}
-            >
-              <FilePlus2 className="w-3.5 h-3.5" />
-              <span>{wt("btn.indexDoc")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!running}
-              onClick={() => setNewIndexOpen(true)}
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-              <span>{wt("btn.newIndex")}</span>
-            </Button>
-          </div>
+          activeTab !== "runtime" ? (
+            <>
+              <Button size="sm" disabled={!running} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button
+                size="sm"
+                disabled={!running}
+                onClick={() => {
+                  setDocTargetIndex(selectedIndexScope || indices[0]?.name || "products");
+                  setIndexDocOpen(true);
+                }}
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                <span>{wt("btn.indexDoc")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => setNewIndexOpen(true)}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newIndex")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}
@@ -520,7 +531,6 @@ export default function EsWorkbench({
             onIndexFilterChange={setIndexFilter}
             totalDocs={service.metrics.item_count}
             selectedIndexName={detailOpen ? (indexDetail?.name ?? null) : null}
-            onSeedDemo={() => void handleSeedDemo()}
             onRefreshIndices={() => void loadIndices()}
             onSelectIndex={(name) => void openIndexDetail(name)}
             onQueryIndex={handleQueryIndex}

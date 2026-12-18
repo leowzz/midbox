@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeftRight, Send } from "lucide-react";
+import { ArrowLeftRight, Send, Sparkles } from "lucide-react";
 import { api, formatBytes } from "@/api/client";
 import { Button } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
@@ -407,21 +407,27 @@ export default function NatsWorkbench({
           ) : undefined
         }
         actions={
-          <>
-            <Button size="sm" disabled={!running} onClick={() => setRequestOpen(true)}>
-              <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>{wt("btn.request")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!running}
-              onClick={() => openPublishDrawerWith()}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{wt("btn.publish")}</span>
-            </Button>
-          </>
+          activeTab !== "quickstart" ? (
+            <>
+              <Button size="sm" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button size="sm" disabled={!running} onClick={() => setRequestOpen(true)}>
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>{wt("btn.request")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => openPublishDrawerWith()}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{wt("btn.publish")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}
@@ -472,8 +478,6 @@ export default function NatsWorkbench({
             totalInRing={totalInRing}
             selectedMessage={selectedMessage}
             onSelectMessage={setSelectedMessage}
-            seeding={seeding}
-            onSeedDemo={() => void handleSeedDemo()}
             onReloadRing={() => {
               lastSeqRef.current = 0;
               void pollMessages(true);

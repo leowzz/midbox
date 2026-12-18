@@ -1,12 +1,12 @@
 import { useMemo } from "react";
-import { RefreshCw, Sparkles } from "lucide-react";
-import { Button, IconButton } from "@/components/ui";
+import { RefreshCw } from "lucide-react";
+import { IconButton } from "@/components/ui";
 import {
   LiveStreamDeck,
   type BrowserItem,
   type StreamEventRow,
 } from "@/components/workbench";
-import { useI18n, useScopedT } from "@/i18n";
+import { useScopedT } from "@/i18n";
 import { mqttMessages } from "@/i18n/workbenches/mqtt";
 import type { MqttStreamMessage, MqttTopicSummary } from "./types";
 import { compactPreview, formatClock } from "./utils";
@@ -23,7 +23,6 @@ interface MqttStreamTabProps {
   onClearMessages: () => void;
   selectedMessage: MqttStreamMessage | null;
   onSelectMessage: (msg: MqttStreamMessage) => void;
-  onSeedDemo: () => void;
   onReloadRing: () => void;
 }
 
@@ -39,10 +38,8 @@ export function MqttStreamTab({
   onClearMessages,
   selectedMessage,
   onSelectMessage,
-  onSeedDemo,
   onReloadRing,
 }: MqttStreamTabProps) {
-  const { t } = useI18n();
   const wt = useScopedT(mqttMessages);
 
   // Build interactive topic tree + wildcard prefix channels for LiveStreamDeck left rail
@@ -146,20 +143,14 @@ export function MqttStreamTab({
         if (found) onSelectMessage(found);
       }}
       streamActions={
-        <>
-          <Button size="sm" variant="subtle" onClick={onSeedDemo}>
-            <Sparkles className="w-3 h-3" />
-            <span>{t("common.seedDemo")}</span>
-          </Button>
-          <IconButton
-            subtle
-            onClick={onReloadRing}
-            title={wt("stream.reloadRing")}
-            aria-label={wt("stream.reloadRing")}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </IconButton>
-        </>
+        <IconButton
+          subtle
+          onClick={onReloadRing}
+          title={wt("stream.reloadRing")}
+          aria-label={wt("stream.reloadRing")}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </IconButton>
       }
       emptyText={
         messages.length === 0 ? wt("stream.emptyNoMessages") : wt("stream.emptyNoMatch")

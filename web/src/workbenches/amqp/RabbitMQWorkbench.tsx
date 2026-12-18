@@ -490,30 +490,32 @@ export default function RabbitMQWorkbench({
         }}
         allowWhenStopped={activeTab === "quickstart"}
         actions={
-          <>
-            <Button
-              size="sm"
-              disabled={!running || seeding}
-              onClick={() => void handleSeedDemo()}
-              title={wt("action.seedDemoTitle")}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
-            </Button>
-            <Button size="sm" disabled={!running} onClick={() => setNewExchangeOpen(true)}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>{wt("btn.newExchange")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!running}
-              onClick={() => setNewQueueOpen(true)}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{wt("btn.newQueue")}</span>
-            </Button>
-          </>
+          activeTab !== "quickstart" ? (
+            <>
+              <Button
+                size="sm"
+                disabled={!running || seeding}
+                onClick={() => void handleSeedDemo()}
+                title={wt("action.seedDemoTitle")}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
+              </Button>
+              <Button size="sm" disabled={!running} onClick={() => setNewExchangeOpen(true)}>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newExchange")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => setNewQueueOpen(true)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newQueue")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}

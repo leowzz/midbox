@@ -391,7 +391,7 @@ export default function OtlpWorkbench({
       onConfigure={onConfigure}
       onServiceAction={onServiceAction}
       actions={
-        running ? (
+        running && activeTab !== "quickstart" ? (
           <>
             <IconButton
               subtle
@@ -412,10 +412,6 @@ export default function OtlpWorkbench({
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </IconButton>
-            <Button size="sm" variant="default" onClick={() => void handleSeedDemo()}>
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{t("common.seedDemo")}</span>
-            </Button>
             <IconButton
               subtle
               onClick={() => setConfirmClearOpen(true)}
@@ -424,6 +420,10 @@ export default function OtlpWorkbench({
             >
               <Trash2 className="w-3.5 h-3.5 text-err" />
             </IconButton>
+            <Button size="sm" variant="default" onClick={() => void handleSeedDemo()}>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{t("common.seedDemo")}</span>
+            </Button>
           </>
         ) : undefined
       }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Copy, Database, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { api, formatBytes } from "@/api/client";
 import type {
   RedisExecResult,
@@ -489,24 +489,37 @@ console.log(await redis.get("greeting"));`,
         }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
-          <select
-            aria-label="Redis DB"
-            value={db}
-            onChange={(e) => setDb(Number(e.target.value))}
-            className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs"
-          >
-            {Array.from({ length: 16 }, (_, i) => (
-              <option key={i} value={i}>
-                DB {i}
-              </option>
-            ))}
-          </select>
+          activeTab === "keys" ? (
+            <div className="flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-muted shrink-0" />
+              <select
+                aria-label="Redis DB"
+                value={db}
+                onChange={(e) => setDb(Number(e.target.value))}
+                className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs"
+              >
+                {Array.from({ length: 16 }, (_, i) => (
+                  <option key={i} value={i}>
+                    DB {i}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : undefined
         }
         actions={
-          <Button size="sm" variant="primary" disabled={!running} onClick={openNewKeyDrawer}>
-            <Plus className="w-3.5 h-3.5" />
-            <span>{wt("btn.newKey")}</span>
-          </Button>
+          activeTab === "keys" ? (
+            <>
+              <Button size="sm" disabled={!running} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button size="sm" variant="primary" disabled={!running} onClick={openNewKeyDrawer}>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newKey")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}

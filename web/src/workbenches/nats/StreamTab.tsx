@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { RefreshCw, Trash2 } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import { Button, IconButton, Modal } from "@/components/ui";
 import {
@@ -24,8 +24,6 @@ interface StreamTabProps {
   totalInRing: number;
   selectedMessage: NatsHistoryMessage | null;
   onSelectMessage: (msg: NatsHistoryMessage) => void;
-  seeding: boolean;
-  onSeedDemo: () => void;
   onReloadRing: () => void;
   onRequestClear: () => void;
 }
@@ -42,12 +40,9 @@ export function StreamTab({
   totalInRing,
   selectedMessage,
   onSelectMessage,
-  seeding,
-  onSeedDemo,
   onReloadRing,
   onRequestClear,
 }: StreamTabProps) {
-  const { t } = useI18n();
   const wt = useScopedT(natsMessages);
 
   // Build subject & wildcard prefix channel tree for LiveStreamDeck left rail
@@ -158,20 +153,14 @@ export function StreamTab({
         }
       }}
       streamActions={
-        <>
-          <Button size="sm" variant="subtle" disabled={seeding} onClick={onSeedDemo}>
-            <Sparkles className="w-3 h-3" />
-            <span>{t("common.seedDemo")}</span>
-          </Button>
-          <IconButton
-            subtle
-            onClick={onReloadRing}
-            title={wt("stream.reloadRing")}
-            aria-label={wt("stream.reloadRing")}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </IconButton>
-        </>
+        <IconButton
+          subtle
+          onClick={onReloadRing}
+          title={wt("stream.reloadRing")}
+          aria-label={wt("stream.reloadRing")}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </IconButton>
       }
       emptyText={
         messages.length === 0 ? wt("stream.emptyNoMessages") : wt("stream.emptyNoMatch")

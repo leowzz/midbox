@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Send } from "lucide-react";
+import { Plus, Send, Sparkles } from "lucide-react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui";
 import {
@@ -466,21 +466,27 @@ export default function KafkaWorkbench({
           ) : undefined
         }
         actions={
-          <>
-            <Button size="sm" disabled={!running} onClick={() => setNewTopicOpen(true)}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>{wt("btn.newTopic")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!running}
-              onClick={() => setProduceOpen(true)}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{wt("btn.produce")}</span>
-            </Button>
-          </>
+          activeTab !== "runtime" ? (
+            <>
+              <Button size="sm" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
+              </Button>
+              <Button size="sm" disabled={!running} onClick={() => setNewTopicOpen(true)}>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newTopic")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => setProduceOpen(true)}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{wt("btn.produce")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}

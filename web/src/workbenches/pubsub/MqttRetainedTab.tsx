@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Pin, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Pin, RefreshCw, Trash2 } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import { Button, IconButton } from "@/components/ui";
 import { ResourceTable } from "@/components/workbench";
@@ -11,20 +11,16 @@ import { compactPreview, formatClock } from "./utils";
 interface MqttRetainedTabProps {
   retained: MqttRetainedItem[];
   selectedRetainedTopic: string | null;
-  seeding: boolean;
   onSelectRetained: (row: MqttRetainedItem) => void;
   onDeleteRetained: (topic: string) => void;
-  onSeedDemo: () => void;
   onRefresh: () => void;
 }
 
 export function MqttRetainedTab({
   retained,
   selectedRetainedTopic,
-  seeding,
   onSelectRetained,
   onDeleteRetained,
-  onSeedDemo,
   onRefresh,
 }: MqttRetainedTabProps) {
   const { t } = useI18n();
@@ -53,20 +49,14 @@ export function MqttRetainedTab({
         total: retained.length,
       })}
       actions={
-        <>
-          <Button size="sm" onClick={onSeedDemo} disabled={seeding}>
-            <Sparkles className="w-3 h-3" />
-            <span>{t("common.seedDemo")}</span>
-          </Button>
-          <IconButton
-            subtle
-            onClick={onRefresh}
-            title={wt("retained.refresh")}
-            aria-label={wt("retained.refresh")}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </IconButton>
-        </>
+        <IconButton
+          subtle
+          onClick={onRefresh}
+          title={wt("retained.refresh")}
+          aria-label={wt("retained.refresh")}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </IconButton>
       }
       columns={[
         {

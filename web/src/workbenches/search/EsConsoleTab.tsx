@@ -7,7 +7,7 @@ import {
   StructuredTable,
   type TableColumn,
 } from "@/components/workbench";
-import { useI18n, useScopedT } from "@/i18n";
+import { useScopedT } from "@/i18n";
 import { esMessages } from "@/i18n/workbenches/es";
 import type {
   ConsoleResultTab,
@@ -53,7 +53,6 @@ export function EsConsoleTab({
   onSeedDemo,
   onCopy,
 }: EsConsoleTabProps) {
-  const { t } = useI18n();
   const wt = useScopedT(esMessages);
 
   const hitsMeta = useMemo(
@@ -254,25 +253,17 @@ export function EsConsoleTab({
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 gap-2.5">
       {/* Preset query chips */}
-      <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {QUERY_PRESETS.map((preset) => (
-            <Button
-              key={preset.id}
-              size="xs"
-              variant="default"
-              onClick={() => onApplyPreset(preset)}
-            >
-              {wt(preset.labelKey)}
-            </Button>
-          ))}
-        </div>
-        {indicesCount === 0 && (
-          <Button size="xs" variant="subtle" onClick={onSeedDemo}>
-            <Sparkles className="w-3 h-3" />
-            <span>{t("common.seedDemo")}</span>
+      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+        {QUERY_PRESETS.map((preset) => (
+          <Button
+            key={preset.id}
+            size="xs"
+            variant="default"
+            onClick={() => onApplyPreset(preset)}
+          >
+            {wt(preset.labelKey)}
           </Button>
-        )}
+        ))}
       </div>
 
       <QueryStudio

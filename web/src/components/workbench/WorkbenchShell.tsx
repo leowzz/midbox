@@ -37,6 +37,7 @@ interface WorkbenchShellProps {
   tabs?: SegmentedTabItem[];
   activeTab?: string;
   onTabChange?: (id: string) => void;
+  headerMeta?: ReactNode;
   contextSlot?: ReactNode;
   actions?: ReactNode;
   dock?: WorkbenchDockConfig;
@@ -52,6 +53,7 @@ export function WorkbenchShell({
   tabs,
   activeTab,
   onTabChange,
+  headerMeta,
   contextSlot,
   actions,
   dock,
@@ -95,6 +97,7 @@ export function WorkbenchShell({
 
   const hasDock = Boolean(dock);
   const isDockOpen = Boolean(dock?.open);
+  const showSubbar = running && Boolean(contextSlot || actions);
 
   // Global ⌘J / Ctrl+J toggles BottomDock when provided
   useEffect(() => {
@@ -149,7 +152,7 @@ export function WorkbenchShell({
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
-      {/* Unified 48px Service Context Strip */}
+      {/* L1: Unified Service Header (identity, navigation, lifecycle only) */}
       <header className="min-h-[50px] px-4 md:px-5 py-2 border-b border-line bg-surface flex items-center justify-between gap-2.5 flex-wrap shrink-0 max-w-full overflow-x-hidden">
         <div className="flex items-center gap-2.5 flex-wrap min-w-0 max-w-full">
           <div className="flex items-center gap-2 min-w-0">
@@ -160,17 +163,13 @@ export function WorkbenchShell({
           </div>
           <StatusPill state={starting && !running ? "starting" : service.state} />
           <AddrChip addr={addr} onCopy={onCopy} />
+          {headerMeta}
           {tabs && tabs.length > 0 && activeTab && onTabChange && (
             <SegmentedTabs items={tabs} value={activeTab} onChange={onTabChange} />
           )}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
-          {contextSlot}
-          {actions}
-          {(contextSlot || actions) && (
-            <span className="hidden sm:inline-block w-px h-4 bg-line mx-0.5" aria-hidden="true" />
-          )}
           <IconButton
             subtle
             disabled={starting || stopping}
@@ -223,6 +222,24 @@ export function WorkbenchShell({
           )}
         </div>
       </header>
+
+      {/* L2: Workspace Data Context & Action Strip */}
+      {showSubbar && (
+        <div className="min-h-[42px] px-4 md:px-5 py-1.5 border-b border-line bg-subtle flex items-center justify-between gap-2.5 flex-wrap shrink-0 max-w-full overflow-x-hidden">
+          {contextSlot ? (
+            <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
+              {contextSlot}
+            </div>
+          ) : (
+            <div />
+          )}
+          {actions && (
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full ml-auto">
+              {actions}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Workbench Canvas */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden p-3.5 md:p-4 gap-3">

@@ -363,26 +363,28 @@ export default function MailWorkbench({
         }}
         allowWhenStopped={activeTab === "quickstart"}
         actions={
-          <>
-            <Button
-              size="sm"
-              disabled={!running}
-              onClick={() => void handleSeedDemo()}
-              title={wt("btn.seedDemoTitle")}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{t("common.seedDemo")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!running}
-              onClick={() => setComposerOpen(true)}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{wt("btn.sendTestEmail")}</span>
-            </Button>
-          </>
+          activeTab !== "quickstart" ? (
+            <>
+              <Button
+                size="sm"
+                disabled={!running}
+                onClick={() => void handleSeedDemo()}
+                title={wt("btn.seedDemoTitle")}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => setComposerOpen(true)}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{wt("btn.sendTestEmail")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}

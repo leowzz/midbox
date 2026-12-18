@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Code2, Sparkles, Table2 } from "lucide-react";
+import { Code2, RefreshCw, Sparkles, Table2 } from "lucide-react";
 import { formatBytes } from "@/api/client";
-import { Button, EmptyState, SegmentedTabs } from "@/components/ui";
+import { Button, EmptyState, IconButton, SegmentedTabs } from "@/components/ui";
 import { SplitBrowser, type BrowserItem } from "@/components/workbench";
 import { useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
 import {
   PAGE_SIZE,
   type BrowserDetailMode,
-  type SqlDatabaseEntry,
   type SqlInspectFn,
   type SqlResultColumn,
   type SqlTableEntry,
@@ -17,23 +16,17 @@ import {
   type SqlTablesResult,
 } from "../types";
 import { quoteIdent } from "../utils";
-import { DatabaseBar } from "./DatabaseBar";
-import {
-  SqlCreateDbModal,
-  SqlDropDbModal,
-  SqlRowDetailDrawer,
-  SqlSchemaView,
-} from "./SchemaAndModals";
+import { SqlRowDetailDrawer, SqlSchemaView } from "./SchemaAndModals";
 import { TableDataFooter, TableDataPane } from "./TableDataPane";
 
 interface BrowserTabProps {
   running: boolean;
   activeDb: string;
-  databases: SqlDatabaseEntry[];
+  selectedSchema: string;
   refreshSeq: number;
   seeding: boolean;
   inspect: SqlInspectFn;
-  onActiveDbChange: (db: string) => void;
+  onSchemasChange: (schemas: string[]) => void;
   onRefreshDatabases: () => Promise<void>;
   onSeed: () => Promise<void>;
   onOpenInQuery: (sql: string, db: string) => void;
@@ -45,11 +38,11 @@ interface BrowserTabProps {
 export function BrowserTab({
   running,
   activeDb,
-  databases,
+  selectedSchema,
   refreshSeq,
   seeding,
   inspect,
-  onActiveDbChange,
+  onSchemasChange,
   onRefreshDatabases,
   onSeed,
   onOpenInQuery,
@@ -59,8 +52,6 @@ export function BrowserTab({
 }: BrowserTabProps) {
   const wt = useScopedT(sqlMessages);
 
-  const [schemas, setSchemas] = useState<string[]>([]);
-  const [selectedSchema, setSelectedSchema] = useState<string>("");
   const [tables, setTables] = useState<SqlTableEntry[]>([]);
   const [tablesVersion, setTablesVersion] = useState(0);
   const [tableFilter, setTableFilter] = useState("");
@@ -80,8 +71,6 @@ export function BrowserTab({
   const [tableSchema, setTableSchema] = useState<SqlTableSchemaResult | null>(null);
   const [loadingSchema, setLoadingSchema] = useState(false);
 
-  const [createDbOpen, setCreateDbOpen] = useState(false);
-  const [dropDbTarget, setDropDbTarget] = useState<string | null>(null);
   const [inspectedRow, setInspectedRow] = useState<unknown[] | null>(null);
 
   const tablesReqRef = useRef(0);
@@ -106,7 +95,7 @@ export function BrowserTab({
         const res = await inspect<SqlTablesResult>("tables", params);
         if (reqId !== tablesReqRef.current) return;
         const list = res.tables || [];
-        setSchemas(res.schemas || []);
+        onSchemasChange(res.schemas || []);
         setTables(list);
         onTableCountChange(list.length);
         setSelectedTableId((prev) => {
@@ -121,7 +110,7 @@ export function BrowserTab({
         onToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeDb, inspect, onTableCountChange, onToast, running, selectedSchema],
+    [activeDb, inspect, onSchemasChange, onTableCountChange, onToast, running, selectedSchema],
   );
 
   const loadRows = useCallback(
@@ -211,9 +200,10 @@ export function BrowserTab({
 
   useEffect(() => {
     if (running) {
+      setSelectedTableId(null);
       void loadTables();
     } else {
-      setSchemas([]);
+      onSchemasChange([]);
       setTables([]);
       setSelectedTableId(null);
       setColumns([]);
@@ -283,70 +273,8 @@ export function BrowserTab({
     void loadRows(selectedTable, { page: 0, orderBy: nextCol, orderDir: nextDir });
   };
 
-  const handleCreateDb = async (name: string) => {
-    try {
-      await inspect("database.create", { name });
-      setCreateDbOpen(false);
-      onToast(wt("toast.dbCreated", { name }));
-      await onRefreshDatabases();
-      onActiveDbChange(name);
-      setSelectedSchema("");
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleDropDb = async (name: string) => {
-    try {
-      await inspect("database.drop", { name });
-      setDropDbTarget(null);
-      onToast(wt("toast.dbDropped", { name }));
-      const fallback = databases.find((d) => d.name !== name)?.name || "postgres";
-      if (activeDb === name) {
-        onActiveDbChange(fallback);
-        setSelectedSchema("");
-      }
-      await onRefreshDatabases();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const dbOptions = useMemo(() => {
-    const map = new Map<string, SqlDatabaseEntry>();
-    for (const d of databases) map.set(d.name, d);
-    if (activeDb && !map.has(activeDb)) {
-      map.set(activeDb, { name: activeDb, size_bytes: 0, tables_count: 0, current: true });
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [activeDb, databases]);
-
   return (
-    <div className="flex flex-col flex-1 min-w-0 min-h-0 gap-2.5">
-      <DatabaseBar
-        activeDb={activeDb}
-        dbOptions={dbOptions}
-        schemas={schemas}
-        selectedSchema={selectedSchema}
-        canDropActiveDb={Boolean(activeDb) && activeDb !== "postgres"}
-        onSelectDb={(db) => {
-          onActiveDbChange(db);
-          setSelectedSchema("");
-          setSelectedTableId(null);
-        }}
-        onSelectSchema={setSelectedSchema}
-        onOpenCreateDb={() => setCreateDbOpen(true)}
-        onOpenDropDb={() => setDropDbTarget(activeDb)}
-        onRefresh={() => {
-          void onRefreshDatabases();
-          void loadTables();
-          if (selectedTable) {
-            void loadRows(selectedTable);
-            void loadSchema(selectedTable);
-          }
-        }}
-      />
-
+    <div className="flex flex-col flex-1 min-w-0 min-h-0">
       <SplitBrowser
         filter={tableFilter}
         filterPlaceholder={wt("browser.filterTables")}
@@ -355,6 +283,23 @@ export function BrowserTab({
         onFilterChange={setTableFilter}
         onFilterSubmit={() => void loadTables()}
         countLabel={wt("browser.tableCount", { count: tables.length, db: activeDb })}
+        toolbarExtra={
+          <IconButton
+            subtle
+            onClick={() => {
+              void onRefreshDatabases();
+              void loadTables();
+              if (selectedTable) {
+                void loadRows(selectedTable);
+                void loadSchema(selectedTable);
+              }
+            }}
+            title={wt("browser.refreshTables")}
+            aria-label={wt("browser.refreshTables")}
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </IconButton>
+        }
         items={browserItems}
         selectedId={selectedTableId}
         emptyText={wt("browser.emptyTables", { db: activeDb })}
@@ -500,18 +445,6 @@ export function BrowserTab({
         row={inspectedRow}
         onClose={() => setInspectedRow(null)}
         onCopy={onCopy}
-      />
-
-      <SqlCreateDbModal
-        open={createDbOpen}
-        onClose={() => setCreateDbOpen(false)}
-        onCreate={handleCreateDb}
-      />
-
-      <SqlDropDbModal
-        dbName={dropDbTarget}
-        onClose={() => setDropDbTarget(null)}
-        onConfirm={handleDropDb}
       />
     </div>
   );

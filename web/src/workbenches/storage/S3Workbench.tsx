@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Trash2, Upload } from "lucide-react";
+import { Box, Plus, Sparkles, Trash2, Upload } from "lucide-react";
 import { api } from "@/api/client";
 import { Button, IconButton } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
@@ -334,56 +334,83 @@ export default function S3Workbench({
         }}
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
-          <div className="flex items-center gap-1.5">
-            <select
-              aria-label={wt("aria.s3Bucket")}
-              value={selectedBucket}
-              onChange={(e) => {
-                setSelectedBucket(e.target.value);
-                setPrefix("");
-                setFilterText("");
-                setAppliedFilter("");
-              }}
-              disabled={!running || buckets.length === 0}
-              className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs min-w-[140px]"
-            >
-              {buckets.length === 0 ? (
-                <option value="">{wt("select.noBuckets")}</option>
-              ) : (
-                buckets.map((b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.name} ({b.object_count})
-                  </option>
-                ))
-              )}
-            </select>
-            <Button size="sm" disabled={!running} onClick={() => setNewBucketOpen(true)}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>{wt("btn.newBucket")}</span>
-            </Button>
-            {currentBucketInfo && (
-              <IconButton
-                subtle
-                disabled={!running}
-                onClick={() => setDeleteTarget(currentBucketInfo)}
-                title={wt("btn.deleteBucketTitle", { name: currentBucketInfo.name })}
-                aria-label={wt("btn.deleteBucketTitle", { name: currentBucketInfo.name })}
+          activeTab === "objects" ? (
+            <div className="flex items-center gap-1.5">
+              <Box className="w-3.5 h-3.5 text-muted shrink-0" />
+              <select
+                aria-label={wt("aria.s3Bucket")}
+                value={selectedBucket}
+                onChange={(e) => {
+                  setSelectedBucket(e.target.value);
+                  setPrefix("");
+                  setFilterText("");
+                  setAppliedFilter("");
+                }}
+                disabled={!running || buckets.length === 0}
+                className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs min-w-[140px]"
               >
-                <Trash2 className="w-3.5 h-3.5 text-err" />
-              </IconButton>
-            )}
-          </div>
+                {buckets.length === 0 ? (
+                  <option value="">{wt("select.noBuckets")}</option>
+                ) : (
+                  buckets.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name} ({b.object_count})
+                    </option>
+                  ))
+                )}
+              </select>
+              <Button size="sm" disabled={!running} onClick={() => setNewBucketOpen(true)}>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newBucket")}</span>
+              </Button>
+              {currentBucketInfo && (
+                <IconButton
+                  subtle
+                  disabled={!running}
+                  onClick={() => setDeleteTarget(currentBucketInfo)}
+                  title={wt("btn.deleteBucketTitle", { name: currentBucketInfo.name })}
+                  aria-label={wt("btn.deleteBucketTitle", { name: currentBucketInfo.name })}
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-err" />
+                </IconButton>
+              )}
+            </div>
+          ) : undefined
         }
         actions={
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={!running || !selectedBucket}
-            onClick={() => setUploadOpen(true)}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{wt("btn.upload")}</span>
-          </Button>
+          activeTab === "objects" ? (
+            <>
+              <Button size="sm" disabled={!running} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running || !selectedBucket}
+                onClick={() => setUploadOpen(true)}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{wt("btn.upload")}</span>
+              </Button>
+            </>
+          ) : activeTab === "buckets" ? (
+            <>
+              <Button size="sm" disabled={!running} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => setNewBucketOpen(true)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{wt("btn.newBucket")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}
@@ -426,8 +453,6 @@ export default function S3Workbench({
               setPrefix("");
               setActiveTab("objects");
             }}
-            onSeedDemo={() => void handleSeedDemo()}
-            onOpenNewBucket={() => setNewBucketOpen(true)}
             onDeleteBucket={(bucket) => setDeleteTarget(bucket)}
           />
         ) : (

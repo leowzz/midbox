@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { Plus, Sparkles } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import { Button } from "@/components/ui";
 import { ResourceTable } from "@/components/workbench";
@@ -13,8 +12,6 @@ interface S3BucketsTabProps {
   selectedBucket: string;
   totalBytes: number;
   onBrowseBucket: (bucketName: string) => void;
-  onSeedDemo: () => void;
-  onOpenNewBucket: () => void;
   onDeleteBucket: (bucket: S3BucketInfo) => void;
 }
 
@@ -23,8 +20,6 @@ export function S3BucketsTab({
   selectedBucket,
   totalBytes,
   onBrowseBucket,
-  onSeedDemo,
-  onOpenNewBucket,
   onDeleteBucket,
 }: S3BucketsTabProps) {
   const { t } = useI18n();
@@ -47,18 +42,6 @@ export function S3BucketsTab({
         count: buckets.length,
         size: formatBytes(totalBytes),
       })}
-      actions={
-        <>
-          <Button size="sm" onClick={onSeedDemo}>
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t("common.seedDemo")}</span>
-          </Button>
-          <Button size="sm" variant="primary" onClick={onOpenNewBucket}>
-            <Plus className="w-3.5 h-3.5" />
-            <span>{wt("btn.newBucket")}</span>
-          </Button>
-        </>
-      }
       columns={[
         {
           key: "name",

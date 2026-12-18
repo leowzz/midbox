@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { RefreshCw, Trash2 } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import { Button, IconButton } from "@/components/ui";
 import { ResourceTable, type TableColumn } from "@/components/workbench";
-import { useI18n, useScopedT } from "@/i18n";
+import { useScopedT } from "@/i18n";
 import { esMessages } from "@/i18n/workbenches/es";
 import type { EsIndexSummary } from "./types";
 
@@ -13,7 +13,6 @@ interface EsIndicesTabProps {
   onIndexFilterChange: (value: string) => void;
   totalDocs: number;
   selectedIndexName: string | null;
-  onSeedDemo: () => void;
   onRefreshIndices: () => void;
   onSelectIndex: (indexName: string) => void;
   onQueryIndex: (indexName: string) => void;
@@ -26,13 +25,11 @@ export function EsIndicesTab({
   onIndexFilterChange,
   totalDocs,
   selectedIndexName,
-  onSeedDemo,
   onRefreshIndices,
   onSelectIndex,
   onQueryIndex,
   onRequestDeleteIndex,
 }: EsIndicesTabProps) {
-  const { t } = useI18n();
   const wt = useScopedT(esMessages);
 
   const filteredIndices = useMemo(() => {
@@ -139,20 +136,14 @@ export function EsIndicesTab({
         docs: totalDocs.toLocaleString(),
       })}
       actions={
-        <>
-          <Button size="xs" onClick={onSeedDemo}>
-            <Sparkles className="w-3 h-3" />
-            <span>{t("common.seedDemo")}</span>
-          </Button>
-          <IconButton
-            subtle
-            onClick={onRefreshIndices}
-            title={wt("idx.refresh")}
-            aria-label={wt("idx.refresh")}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </IconButton>
-        </>
+        <IconButton
+          subtle
+          onClick={onRefreshIndices}
+          title={wt("idx.refresh")}
+          aria-label={wt("idx.refresh")}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </IconButton>
       }
       columns={indexColumns}
       rows={filteredIndices}

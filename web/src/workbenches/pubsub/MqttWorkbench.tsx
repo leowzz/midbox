@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Send } from "lucide-react";
+import { Send, Sparkles } from "lucide-react";
 import { api, formatBytes } from "@/api/client";
 import { Button } from "@/components/ui";
 import { WorkbenchShell } from "@/components/workbench";
@@ -423,15 +423,23 @@ export default function MqttWorkbench({
           ) : undefined
         }
         actions={
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={!running}
-            onClick={() => openPublishDrawerWith()}
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{wt("btn.publish")}</span>
-          </Button>
+          activeTab !== "runtime" ? (
+            <>
+              <Button size="sm" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t("common.seedDemo")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!running}
+                onClick={() => openPublishDrawerWith()}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{wt("btn.publish")}</span>
+              </Button>
+            </>
+          ) : undefined
         }
         onCopy={onCopy}
         onConfigure={onConfigure}
@@ -468,7 +476,6 @@ export default function MqttWorkbench({
               setPayloadViewMode(found.is_binary ? "hex" : "formatted");
               setSelectedMessage(found);
             }}
-            onSeedDemo={() => void handleSeedDemo()}
             onReloadRing={() => {
               lastSeqRef.current = 0;
               void pollMessages(true);
@@ -481,13 +488,11 @@ export default function MqttWorkbench({
           <MqttRetainedTab
             retained={retained}
             selectedRetainedTopic={selectedRetained?.topic ?? null}
-            seeding={seeding}
             onSelectRetained={(row) => {
               setRetainedViewMode(row.is_binary ? "hex" : "formatted");
               setSelectedRetained(row);
             }}
             onDeleteRetained={(topic) => void handleDeleteRetained(topic)}
-            onSeedDemo={() => void handleSeedDemo()}
             onRefresh={() => void loadRetained()}
           />
         )}

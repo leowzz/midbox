@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { CheckCircle2, Clock, Copy, History, Table2, Trash2 } from "lucide-react";
 import { Button, EmptyState } from "@/components/ui";
 import { JsonCodeBlock, QueryStudio } from "@/components/workbench";
@@ -7,7 +7,6 @@ import { sqlMessages } from "@/i18n/workbenches/sql";
 import type {
   QueryHistoryEntry,
   QueryResultView,
-  SqlDatabaseEntry,
   SqlInspectFn,
   SqlQueryResult,
 } from "../types";
@@ -24,7 +23,7 @@ import { SqlDataGrid } from "./SqlDataGrid";
 
 interface QueryTabProps {
   activeDb: string;
-  databases: SqlDatabaseEntry[];
+  onActiveDbChange: (db: string) => void;
   sqlText: string;
   onSqlTextChange: (sql: string) => void;
   inspect: SqlInspectFn;
@@ -38,7 +37,7 @@ const LIMIT_OPTIONS = [100, 500, 1000];
 
 export function QueryTab({
   activeDb,
-  databases,
+  onActiveDbChange,
   sqlText,
   onSqlTextChange,
   inspect,
@@ -49,7 +48,6 @@ export function QueryTab({
   const { locale } = useI18n();
   const wt = useScopedT(sqlMessages);
 
-  const [queryDb, setQueryDb] = useState(activeDb);
   const [rowLimit, setRowLimit] = useState(500);
   const [executing, setExecuting] = useState(false);
   const [result, setResult] = useState<SqlQueryResult | null>(null);
@@ -59,27 +57,13 @@ export function QueryTab({
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
   const [inspectedRow, setInspectedRow] = useState<unknown[] | null>(null);
 
-  useEffect(() => {
-    if (activeDb) {
-      setQueryDb(activeDb);
-    }
-  }, [activeDb]);
-
-  const dbOptions = useMemo(() => {
-    const names = new Set<string>();
-    if (activeDb) names.add(activeDb);
-    if (queryDb) names.add(queryDb);
-    for (const d of databases) names.add(d.name);
-    return Array.from(names).sort();
-  }, [activeDb, databases, queryDb]);
-
   const handleRun = async () => {
     const trimmed = sqlText.trim();
     if (!trimmed || executing) return;
     setExecuting(true);
     setError(null);
     setInspectedRow(null);
-    const targetDb = queryDb || activeDb;
+    const targetDb = activeDb;
     const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const nowIso = new Date().toISOString();
 
@@ -156,19 +140,6 @@ export function QueryTab({
           defaultEditorHeight={210}
           editorToolbarExtra={
             <div className="flex items-center gap-1.5 flex-wrap">
-              <select
-                aria-label={wt("browser.dbSelectAria")}
-                value={queryDb}
-                onChange={(e) => setQueryDb(e.target.value)}
-                className="field-input font-mono h-6 !py-0 !px-2 text-[11.5px]"
-              >
-                {dbOptions.map((name) => (
-                  <option key={name} value={name}>
-                    db: {name}
-                  </option>
-                ))}
-              </select>
-
               <select
                 aria-label={wt("query.limitAria")}
                 value={rowLimit}
@@ -321,7 +292,7 @@ export function QueryTab({
                   type="button"
                   onClick={() => {
                     onSqlTextChange(item.sql);
-                    setQueryDb(item.database);
+                    onActiveDbChange(item.database);
                   }}
                   className="w-full text-left px-3 py-2.5 bg-transparent border-0 hover:bg-hover transition-colors cursor-pointer flex flex-col gap-1"
                 >
@@ -345,7 +316,7 @@ export function QueryTab({
 
       <SqlRowDetailDrawer
         open={inspectedRow !== null}
-        subtitle={queryDb}
+        subtitle={activeDb}
         columns={result?.columns || []}
         row={inspectedRow}
         onClose={() => setInspectedRow(null)}
