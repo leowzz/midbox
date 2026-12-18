@@ -252,15 +252,15 @@ func TestWantsJSONAndDescribeParams(t *testing.T) {
 		return nil
 	}
 	checks := map[[2]string]string{
-		{"s3", "put_object"}:           "body",
-		{"s3", "presign"}:              "expires_seconds",
-		{"kafka", "group_offsets"}:     "group_id",
-		{"kafka", "reset_offset"}:      "mode",
-		{"mongo", "insert_doc"}:        "document",
-		{"mqtt", "messages"}:           "topic_filter",
-		{"mqtt", "retained"}:           "filter",
+		{"s3", "put_object"}:             "body",
+		{"s3", "presign"}:                "expires_seconds",
+		{"kafka", "group_offsets"}:       "group_id",
+		{"kafka", "reset_offset"}:        "mode",
+		{"mongo", "insert_doc"}:          "document",
+		{"mqtt", "messages"}:             "topic_filter",
+		{"mqtt", "retained"}:             "filter",
 		{"rabbitmq", "declare_exchange"}: "type",
-		{"rabbitmq", "peek"}:           "limit",
+		{"rabbitmq", "peek"}:             "limit",
 	}
 	for k, wantParam := range checks {
 		params := findAction(k[0], k[1])

@@ -1,0 +1,139 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"time"
+)
+
+// SystemOverview provides host process telemetry for the console header.
+type SystemOverview struct {
+	Version             string  `json:"version"`
+	ActiveProject       string  `json:"active_project"`
+	RunningCount        int     `json:"running_count"`
+	TotalServices       int     `json:"total_services"`
+	TotalOps            int64   `json:"total_ops"`
+	OpsPerSec           float64 `json:"ops_per_sec"`
+	Connections         int64   `json:"connections"`
+	MemoryMB            float64 `json:"memory_mb"`
+	Goroutines          int     `json:"goroutines"`
+	UptimeSeconds       int64   `json:"uptime_seconds"`
+	ConfigPath          string  `json:"config_path"`
+	NamespacesDir       string  `json:"namespaces_dir"`
+	NamespaceConfigPath string  `json:"namespace_config_path"`
+	DataDir             string  `json:"data_dir"`
+	TLSCACertPath       string  `json:"tls_ca_cert,omitempty"`
+}
+
+// InspectService delegates a console inspection/command action to a running service.
+func (s *Supervisor) InspectService(ctx context.Context, project, serviceType, action string, params map[string]any) (any, error) {
+	s.mu.RLock()
+	inst, exists := s.instances[instanceKey{project: project, service: serviceType}]
+	s.mu.RUnlock()
+	if !exists || inst.state != StateRunning {
+		return nil, fmt.Errorf("service %s/%s is not running", project, serviceType)
+	}
+	inspector, ok := inst.service.(Inspector)
+	if !ok {
+		return nil, fmt.Errorf("service %q does not support console inspection", serviceType)
+	}
+	return inspector.Inspect(ctx, action, params)
+}
+
+// ListServices returns live snapshots for every registered middleware in the given project.
+func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
+	cfg := s.cfgMgr.Snapshot()
+	if project == "" {
+		project = cfg.ActiveProject
+	}
+	proj, ok := cfg.Projects[project]
+	if !ok {
+		return nil, fmt.Errorf("project %q does not exist", project)
+	}
+
+	metas := s.registry.List()
+	out := make([]ServiceSnapshot, 0, len(metas))
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, meta := range metas {
+		sc, hasCfg := proj.Services[meta.Type]
+		if !hasCfg {
+			sc = defaultServiceConfig(meta)
+		}
+		if sc.Host == "" {
+			sc.Host = meta.DefaultHost
+		}
+		if sc.Port <= 0 {
+			sc.Port = meta.DefaultPort
+		}
+		snap := ServiceSnapshot{
+			Project: project,
+			Meta:    meta,
+			Enabled: sc.Enabled,
+			Host:    sc.Host,
+			Port:    sc.Port,
+			Options: mergeDefaults(meta, sc.Options),
+			DataDir: filepath.Join(cfg.DataDir, project, meta.Type),
+			State:   StateStopped,
+		}
+		if inst, ok := s.instances[instanceKey{project: project, service: meta.Type}]; ok {
+			snap.State = inst.state
+			snap.LastError = inst.lastError
+			snap.StartedAt = inst.startedAt
+			if inst.state == StateRunning {
+				snap.Metrics = inst.service.Metrics()
+				if inst.startedAt != nil {
+					snap.Metrics.UptimeSeconds = int64(time.Since(*inst.startedAt).Seconds())
+				}
+				_, snap.Inspectable = inst.service.(Inspector)
+			}
+		}
+		out = append(out, snap)
+	}
+	return out, nil
+}
+
+// Overview returns aggregated telemetry across all running services.
+func (s *Supervisor) Overview() SystemOverview {
+	cfg := s.cfgMgr.Snapshot()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+
+	s.mu.RLock()
+	running := 0
+	var totalOps, totalConns int64
+	var opsPerSec float64
+	for key, inst := range s.instances {
+		if key.project != cfg.ActiveProject || inst.state != StateRunning {
+			continue
+		}
+		running++
+		m := inst.service.Metrics()
+		totalOps += m.TotalOps
+		totalConns += m.Connections
+		opsPerSec += m.OpsPerSec
+	}
+	s.mu.RUnlock()
+
+	return SystemOverview{
+		Version:             s.version,
+		ActiveProject:       cfg.ActiveProject,
+		RunningCount:        running,
+		TotalServices:       len(s.registry.List()),
+		TotalOps:            totalOps,
+		OpsPerSec:           opsPerSec,
+		Connections:         totalConns,
+		MemoryMB:            float64(mem.Alloc) / (1024 * 1024),
+		Goroutines:          runtime.NumGoroutine(),
+		UptimeSeconds:       int64(time.Since(s.startedAt).Seconds()),
+		ConfigPath:          s.cfgMgr.Path(),
+		NamespacesDir:       s.cfgMgr.NamespacesDir(),
+		NamespaceConfigPath: s.cfgMgr.NamespacePath(cfg.ActiveProject),
+		DataDir:             cfg.DataDir,
+		TLSCACertPath:       s.TLSCACertPath(),
+	}
+}
