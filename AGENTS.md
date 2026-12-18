@@ -9,8 +9,10 @@
 | `cmd/midbox/` | CLI 入口、守护进程、子命令与实例管理 |
 | `internal/config/` | Workspace 与中间件配置定义与读写 |
 | `internal/core/` | `Registry`、`Supervisor`、自监控遥测、自动 TLS / Dev Root CA 与公共运行时 |
+| `internal/runtime/` | 托管原生二进制运行时解析、下载缓存、离线导入与系统 PATH 探测 |
+| `internal/snapshot/` | 跨平台 CoW 目录快照与原子回滚引擎（APFS / Linux reflink / 兜底拷贝） |
 | `internal/console/` | 控制面 REST API 与 `embed.FS` 控制台静态托管（`internal/console/dist/` 为前端构建产物） |
-| `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`rabbitmq`、`nats`、`otlp`） |
+| `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`postgres`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`rabbitmq`、`nats`、`otlp`） |
 | `web/src/` | React 19 + TypeScript + Vite + Tailwind 控制台前端（`app/`、`api/`、`components/`、`i18n/`、`workbenches/`） |
 | `test/smoke/` | 真实 wire protocol 端到端冒烟测试 |
 | `scripts/` | 零外部依赖的 Go 工程脚本（`dev-reload.go`、`check-filesize.go`） |

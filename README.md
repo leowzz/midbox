@@ -38,10 +38,10 @@
 | **RabbitMQ (AMQP)**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish & Activity |
 | **NATS Core**（`nats`） | `:4222` | Core NATS Wire（`*`/`>`、Queue Group、`HPUB`/`HMSG`） | Subject Trie 路由 + 历史环形日志 `history.jsonl` | Live Stream / Subscriptions / Clients |
 | **OTLP Telemetry**（`otlp`） | `:4318` | OTLP/HTTP（JSON & Protobuf + gzip） | 环形存储 + `traces`/`metrics`/`logs.jsonl` WAL + 自监控 | Traces Waterfall / Metrics / Logs |
-| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 托管原生 PG 16/17/18 + CoW 快照与秒级回滚 | Browser / Query / Snapshots |
+| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（明文 + SSL/TLS 同端口） | 托管原生 PG 16/17/18 + CoW 快照与秒级回滚 | Browser / Query / Snapshots / Quick Start |
 
-- **详细能力与边界**：各引擎支持的命令/API/查询聚合操作符、配置参数以及明确不支持的特性，详见 [**中间件功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)。
-- **规划扩展**：MySQL（SQLite WAL + Group Commit）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
+- **详细能力与边界**：各引擎支持的命令/API/查询聚合操作符、配置参数以及明确不支持的特性，详见 [**中间件功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)；托管原生 PostgreSQL 运行时管理与 CoW 快照工作流详见 [**PostgreSQL 指南（`docs/postgres.md`）**](./docs/postgres.md)。
+- **规划扩展**：MySQL（托管原生二进制 + CoW 快照）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
 
 ## 快速开始
 
@@ -140,6 +140,7 @@ docs/                       功能与兼容边界清单、冒烟测试规范、�
 
 ## 文档
 
+- [**PostgreSQL 托管运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md)：PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照与回滚、多命名空间自动递增端口、SQL 工作台与 CLI 速查。
 - [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)：11 款内置中间件的完整协议版本、已实现命令/API/操作符、配置项与明确不支持的边界。
 - [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md)：12.4 MB 单文件二进制冷/热启动速度、OS RSS / 堆内存 / FD 实测与 10 款引擎微基准及真实协议压测数据（10 引擎全开默认静默仅 14.45 MB RSS、约 13 - 15 ms 启动）。
 - [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md)：全量与单中间件端到端冒烟测试运行方式、覆盖矩阵及新增中间件准入清单。

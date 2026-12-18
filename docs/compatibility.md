@@ -249,7 +249,7 @@
 
 - **默认地址**：`127.0.0.1:5432`（PG Wire v3，同端口支持明文与 SSL/TLS，默认连接串 `postgresql://postgres@127.0.0.1:5432/midbox`）
 - **配置参数（`Options`）**：`version`（`18`/`17`/`16`，默认 `18`）、`database`（string，默认 `midbox`）、`username`（string，默认 `postgres`）、`binary_dir`（string，默认空，显式指定本地 `postgres`/`initdb` 目录）、`auto_download`（bool，默认 `true`）、`shared_buffers`（string，默认 `32MB`）、`max_connections`（int `5-1000`，默认 `50`）
-- **控制台工作台（`sql`）**：Browser（多库切换与建删库、Schema/表列表、分页排序与过滤数据网格、列/索引/外键结构抽屉）、Query（SQL 控制台、`⌘↵` 执行、结果表与 JSON/CSV 导出、查询历史）、Snapshots（CoW 快照创建、一键回滚、`_last` 自动备份与 `clean` 基线重置）。
+- **控制台工作台（`sql`）**：Browser（多库切换与建删库、Schema/表列表、分页排序与过滤数据网格、列/索引/外键结构抽屉）、Query（SQL 控制台、`⌘↵` 执行、结果表与 JSON/CSV 导出、查询历史）、Snapshots（CoW 快照创建、一键回滚、`_last` 自动备份与 `clean` 基线重置）、Quick Start（实时指标、一键示例填充、多语言驱动代码片段与运行时属性表，服务未启动时亦可访问）。详细用法与排障见 [**`docs/postgres.md`**](./postgres.md)。
 
 ### 与官方 PostgreSQL 16 / 17 / 18 横向对比
 
@@ -259,7 +259,7 @@
 | **线协议与 SSL/TLS** | PG Wire v3（Simple / Extended Query）、`SSLRequest` 协商 | **✅ 已支持** | ✅ 客户端直连原生 `postgres` 端口，完整支持 Simple/Extended Query、COPY 与连接池；自动从 MidBox Dev Root CA 导出服务器证书与私钥（`0600` 权限）启用 `ssl = on`，同端口同时接受 TLS 与明文连接（若本地二进制未编译 OpenSSL 自动回退 `ssl = off`） |
 | **托管运行时管理** | 需手工安装或运行 Docker 镜像 | **✅ 托管自动解析** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`MIDBOX_RUNTIME_DIR` 或 `~/.midbox/runtimes`）-> `system` PATH（按主版本校验 `postgres`/`initdb`）-> 自动下载（Maven Central Zonky 官方二进制包：18.7.0 / 17.12.0 / 16.16.0，覆盖 macOS/Linux/Windows）四级解析；支持 `midbox runtime list\|status\|install\|import\|remove` 离线管理与本地压缩包导入 |
 | **CoW 快照与快速回滚** | 依赖手工 `pg_dump`/LVM/ZFS/容器镜像 | **✅ 一等内置能力** | ✅ 首次 `initdb` 并创建默认库后自动捕获 `clean` 系统基线快照；支持 `midbox snapshot list\|create\|apply\|delete` 与控制台一键操作。macOS APFS 使用 `cp -cRp`、Linux 使用 `cp --reflink=always` 实现零拷贝 CoW 克隆（不支持文件系统自动回退纯 Go 拷贝）；执行快照/回滚时自动 Quiesce 优雅停库 -> 原子目录切换 -> 重启就绪，回滚时自动保存 `_last` 备份，若切换或重启失败自动恢复原 `active/` 目录 |
-| **鉴权与开发态调优** | `scram-sha-256`、`pg_hba.conf`、强落盘刷盘 | **🟡 开发态调优** | ✅ 遵循 MidBox 开发态零鉴权约定：`initdb --auth=trust` 并生成 `trust` 规则 `pg_hba.conf`（任意密码直接放行）；默认开启开发态极速配置（`fsync = off`、`synchronous_commit = off`、`full_page_writes = off`、`shared_buffers = 32MB`）并自动清理残留 `postmaster.pid`<br>❌ 不做密码/角色访问控制与生产级崩溃刷盘保证 |
+| **鉴权与开发态调优** | `scram-sha-256`、`pg_hba.conf`、强落盘刷盘 | **🟡 开发态调优** | ✅ 遵循 MidBox 开发态零鉴权约定：`initdb --auth=trust` 并生成 `trust` 规则 `pg_hba.conf`（任意密码直接放行）；默认开启开发态极速配置（`fsync = off`、`synchronous_commit = off`、`full_page_writes = off`、`shared_buffers = 32MB`）；新建命名空间或目标端口被占用时自动递增分配可用端口；启动前精准识别 `postmaster.pid`，自动清理 PID 复用锁文件并优雅回收 `PPID == 1` 孤儿进程<br>❌ 不做密码/角色访问控制与生产级崩溃刷盘保证 |
 | **高可用与多节点** | 流复制、逻辑复制槽集群、Patroni/HA | **❌ 不支持** | 单机单实例开发/CI 定位；线上生产环境请直接使用官方 PostgreSQL 或托管数据库服务 |
 
 ---
