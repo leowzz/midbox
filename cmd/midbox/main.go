@@ -424,10 +424,13 @@ func cmdServe(args []string, streams ioStreams) error {
 		return runtimeError("console server failed: %v", err)
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-	supervisor.Shutdown(shutdownCtx)
+	httpShutdownCtx, httpCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	_ = srv.Shutdown(httpShutdownCtx)
+	httpCancel()
+
+	supShutdownCtx, supCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer supCancel()
+	supervisor.Shutdown(supShutdownCtx)
 	logger.Info("midbox stopped cleanly")
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -205,5 +206,22 @@ func TestWaitForUnquiesced(t *testing.T) {
 		}
 	case <-time.After(1 * time.Second):
 		t.Fatal("waitForUnquiesced did not unblock after endQuiesce")
+	}
+}
+
+func TestCleanStalePostmasterPIDReusedPID(t *testing.T) {
+	activeDir := t.TempDir()
+	pidPath := filepath.Join(activeDir, "postmaster.pid")
+	// Write current test process PID (alive, but definitely not postgres for activeDir).
+	content := strconv.Itoa(os.Getpid()) + "\n" + activeDir + "\n"
+	if err := os.WriteFile(pidPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cleanStalePostmasterPID(activeDir, nil); err != nil {
+		t.Fatalf("expected reused non-postgres PID to be cleaned, got: %v", err)
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected postmaster.pid to be removed, stat err=%v", err)
 	}
 }

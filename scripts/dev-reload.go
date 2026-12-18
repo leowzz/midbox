@@ -59,7 +59,7 @@ func main() {
 		_ = currentCmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-currentDone:
-		case <-time.After(4 * time.Second):
+		case <-time.After(7 * time.Second):
 			_ = currentCmd.Process.Kill()
 			<-currentDone
 		}

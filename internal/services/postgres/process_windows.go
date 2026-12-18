@@ -5,6 +5,7 @@ package postgres
 import (
 	"os"
 	"os/exec"
+	"time"
 )
 
 func configureProcAttr(cmd *exec.Cmd) {}
@@ -26,4 +27,12 @@ func processAlive(pid int) bool {
 	}
 	_ = proc
 	return false
+}
+
+func inspectExistingPID(pid int, _ string) existingPIDInfo {
+	return existingPIDInfo{alive: processAlive(pid)}
+}
+
+func terminateOrphanPG(_ int, _ time.Duration) error {
+	return nil
 }

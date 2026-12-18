@@ -175,6 +175,13 @@ func runInitDB(ctx context.Context, binDir, activeDir, username string, logger *
 	return nil
 }
 
+type existingPIDInfo struct {
+	alive          bool
+	isSamePostgres bool
+	ppid           int
+	command        string
+}
+
 func cleanStalePostmasterPID(activeDir string, logger *core.ServiceLogger) error {
 	pidPath := filepath.Join(activeDir, "postmaster.pid")
 	data, err := os.ReadFile(pidPath)
@@ -187,8 +194,31 @@ func cleanStalePostmasterPID(activeDir string, logger *core.ServiceLogger) error
 
 	firstLine := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
 	pid, parseErr := strconv.Atoi(firstLine)
-	if parseErr == nil && pid > 0 && processAlive(pid) {
-		return fmt.Errorf("postmaster.pid indicates PostgreSQL is already running (pid %d)", pid)
+	if parseErr == nil && pid > 0 {
+		info := inspectExistingPID(pid, activeDir)
+		if info.alive && info.isSamePostgres {
+			if info.ppid == 1 {
+				// Orphaned PostgreSQL process left behind by a previously force-killed MidBox instance.
+				if logger != nil {
+					logger.Warn("postgres.orphan_cleanup", "stopping orphaned PostgreSQL process for active PGDATA", map[string]any{
+						"pid": pid,
+						"dir": activeDir,
+					})
+				}
+				if termErr := terminateOrphanPG(pid, pgStopGraceTimeout); termErr != nil {
+					return fmt.Errorf("stop orphaned PostgreSQL (pid %d): %w", pid, termErr)
+				}
+			} else if info.ppid > 1 {
+				return fmt.Errorf("PostgreSQL is already running for this data directory (pid %d, parent pid %d; another MidBox instance may be sharing %s)", pid, info.ppid, activeDir)
+			} else {
+				return fmt.Errorf("postmaster.pid indicates PostgreSQL is already running (pid %d)", pid)
+			}
+		} else if info.alive && !info.isSamePostgres && logger != nil {
+			logger.Warn("postgres.stale_pid_reused", "ignoring postmaster.pid whose PID now belongs to a different process", map[string]any{
+				"pid": pid,
+				"dir": activeDir,
+			})
+		}
 	}
 
 	if err := os.Remove(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
