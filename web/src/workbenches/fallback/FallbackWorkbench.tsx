@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, formatBytes } from "@/api/client";
 import { JsonCodeBlock, KeyValueTable, QueryStudio, WorkbenchShell } from "@/components/workbench";
+import { useI18n } from "@/i18n";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 export default function FallbackWorkbench({
@@ -13,6 +14,7 @@ export default function FallbackWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
   const resolveTab = (t?: string): "inspector" | "runtime" =>
     t === "runtime" || t === "quickstart" ? "runtime" : "inspector";
   const [activeTab, setActiveTab] = useState<"inspector" | "runtime">(() => resolveTab(initialTab));
@@ -45,8 +47,8 @@ export default function FallbackWorkbench({
     <WorkbenchShell
       service={service}
       tabs={[
-        { id: "inspector", label: "Inspector" },
-        { id: "runtime", label: "Runtime" },
+        { id: "inspector", label: t("common.inspector") },
+        { id: "runtime", label: t("common.runtime") },
       ]}
       activeTab={activeTab}
       onTabChange={(id) => {
@@ -61,7 +63,7 @@ export default function FallbackWorkbench({
     >
       {activeTab === "inspector" && service.inspectable ? (
         <QueryStudio
-          title="Raw Inspector"
+          title={t("fallback.rawInspector")}
           query={paramsText}
           placeholder='{"limit": 50}'
           onQueryChange={setParamsText}
@@ -72,8 +74,8 @@ export default function FallbackWorkbench({
               type="text"
               value={action}
               onChange={(e) => setAction(e.target.value)}
-              placeholder="action"
-              aria-label="Inspect action"
+              placeholder={t("fallback.actionPlaceholder")}
+              aria-label={t("fallback.actionAria")}
               className="field-input font-mono h-7 !py-0 !px-2 text-[12px] w-[160px]"
             />
           }
@@ -83,7 +85,7 @@ export default function FallbackWorkbench({
               <JsonCodeBlock value={result} onCopy={onCopy} />
             ) : (
               <div className="text-faint text-[12.5px] py-6 text-center">
-                Execute an inspect action above to preview structured JSON output.
+                {t("fallback.emptyHint")}
               </div>
             )
           }
@@ -93,19 +95,19 @@ export default function FallbackWorkbench({
           <div className="w-full max-w-[960px] mx-auto flex flex-col gap-4 pb-4">
             <div className="grid grid-cols-3 gap-3 tnum">
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs">
-                <div className="text-[11.5px] text-muted">Items</div>
+                <div className="text-[11.5px] text-muted">{t("common.items")}</div>
                 <div className="text-[18px] font-semibold font-mono mt-1">
                   {service.metrics.item_count.toLocaleString()}
                 </div>
               </div>
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs">
-                <div className="text-[11.5px] text-muted">Ops/s</div>
+                <div className="text-[11.5px] text-muted">{t("common.opsPerSec")}</div>
                 <div className="text-[18px] font-semibold font-mono mt-1">
                   {Math.round(service.metrics.ops_per_sec).toLocaleString()}
                 </div>
               </div>
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs">
-                <div className="text-[11.5px] text-muted">Storage</div>
+                <div className="text-[11.5px] text-muted">{t("common.storage")}</div>
                 <div className="text-[18px] font-semibold font-mono mt-1">
                   {formatBytes(service.metrics.storage_bytes)}
                 </div>
@@ -113,8 +115,8 @@ export default function FallbackWorkbench({
             </div>
 
             <KeyValueTable
-              keyHeader="Service Property"
-              valueHeader="Value"
+              keyHeader={t("fallback.serviceProperty")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "type", value: service.meta.type },
                 { key: "protocol", value: service.meta.protocol },

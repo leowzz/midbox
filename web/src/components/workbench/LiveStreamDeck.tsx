@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Pause, Play, Search, Trash2 } from "lucide-react";
 import { Button, StatusPill } from "@/components/ui";
+import { useI18n } from "@/i18n";
 import type { BrowserItem } from "./SplitBrowser";
 
 export interface StreamEventRow {
@@ -44,8 +45,10 @@ export function LiveStreamDeck({
   onSelectEvent,
   summary,
   streamActions,
-  emptyText = "Waiting for incoming messages...",
+  emptyText,
 }: LiveStreamDeckProps) {
+  const { t } = useI18n();
+  const resolvedEmptyText = emptyText ?? t("wb.waitingMessages");
   return (
     <div className="grid grid-cols-1 md:grid-cols-[248px_1fr] gap-3 flex-1 min-w-0 min-h-0">
       {/* Left topics / channels */}
@@ -56,7 +59,7 @@ export function LiveStreamDeck({
         </div>
         <div className="flex-1 overflow-y-auto min-h-0">
           {channels.length === 0 ? (
-            <div className="px-3.5 py-5 text-[12.5px] text-faint">No channels yet.</div>
+            <div className="px-3.5 py-5 text-[12.5px] text-faint">{t("wb.noChannels")}</div>
           ) : (
             channels.map((ch) => {
               const active = ch.id === selectedChannel;
@@ -90,7 +93,7 @@ export function LiveStreamDeck({
           <div className="flex items-center gap-2 min-w-0">
             <StatusPill
               state={streaming ? "running" : "neutral"}
-              label={streaming ? "live" : "paused"}
+              label={streaming ? t("common.live") : t("common.paused")}
             />
             <div className="relative flex items-center w-[200px] sm:w-[240px]">
               <Search className="w-[13px] h-[13px] absolute left-2.5 text-faint pointer-events-none" />
@@ -98,7 +101,7 @@ export function LiveStreamDeck({
                 type="text"
                 value={filter}
                 onChange={(e) => onFilterChange(e.target.value)}
-                placeholder="Filter payload or key..."
+                placeholder={t("wb.filterPayloadOrKey")}
                 className="field-input font-mono w-full h-7 !py-0 !pl-7 !pr-2 text-[12px]"
               />
             </div>
@@ -111,11 +114,11 @@ export function LiveStreamDeck({
           <div className="flex items-center gap-1.5">
             <Button size="sm" onClick={onToggleStreaming}>
               {streaming ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              <span>{streaming ? "Pause" : "Resume"}</span>
+              <span>{streaming ? t("common.pause") : t("common.resume")}</span>
             </Button>
             <Button size="sm" variant="subtle" onClick={onClear}>
               <Trash2 className="w-3 h-3" />
-              <span>Clear</span>
+              <span>{t("common.clear")}</span>
             </Button>
             {streamActions}
           </div>
@@ -124,7 +127,7 @@ export function LiveStreamDeck({
         <div className="flex-1 overflow-y-auto min-h-0 divide-y divide-line/70 font-mono text-[12px] tnum">
           {events.length === 0 ? (
             <div className="px-4 py-10 text-center text-faint font-sans text-[12.5px]">
-              {emptyText}
+              {resolvedEmptyText}
             </div>
           ) : (
             events.map((ev) => {

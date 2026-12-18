@@ -19,6 +19,7 @@ import {
   StatusPill,
   type SegmentedTabItem,
 } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 export interface WorkbenchDockConfig {
   title: string;
@@ -59,6 +60,7 @@ export function WorkbenchShell({
   onServiceAction,
   children,
 }: WorkbenchShellProps) {
+  const { t } = useI18n();
   const running = service.state === "running";
   const addr = `${service.host}:${service.port}`;
 
@@ -150,8 +152,8 @@ export function WorkbenchShell({
           <IconButton
             subtle
             onClick={() => onConfigure(service)}
-            title={`Configure ${service.meta.display_name}`}
-            aria-label={`Configure ${service.meta.display_name}`}
+            title={t("wb.configureService", { name: service.meta.display_name })}
+            aria-label={t("wb.configureService", { name: service.meta.display_name })}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </IconButton>
@@ -160,8 +162,8 @@ export function WorkbenchShell({
               <IconButton
                 subtle
                 onClick={() => void onServiceAction(service.meta.type, "restart")}
-                title={`Restart ${service.meta.display_name}`}
-                aria-label={`Restart ${service.meta.display_name}`}
+                title={t("wb.restartService", { name: service.meta.display_name })}
+                aria-label={t("wb.restartService", { name: service.meta.display_name })}
               >
                 <RotateCw className="w-3.5 h-3.5" />
               </IconButton>
@@ -171,7 +173,7 @@ export function WorkbenchShell({
                 onClick={() => void onServiceAction(service.meta.type, "stop")}
               >
                 <Square className="w-3 h-3 fill-current" />
-                <span>Stop</span>
+                <span>{t("common.stop")}</span>
               </Button>
             </>
           ) : (
@@ -181,7 +183,7 @@ export function WorkbenchShell({
               onClick={() => void onServiceAction(service.meta.type, "start")}
             >
               <Play className="w-3 h-3 fill-current" />
-              <span>Start</span>
+              <span>{t("common.start")}</span>
             </Button>
           )}
         </div>
@@ -197,25 +199,27 @@ export function WorkbenchShell({
                   <EngineLogo type={service.meta.type} size={20} />
                   <strong className="text-[15px] font-semibold text-ink">
                     {service.state === "error"
-                      ? `${service.meta.display_name} failed to start`
+                      ? t("wb.failedToStart", { name: service.meta.display_name })
                       : service.state === "starting"
-                        ? `${service.meta.display_name} is starting`
-                        : `${service.meta.display_name} is stopped`}
+                        ? t("wb.isStarting", { name: service.meta.display_name })
+                        : t("wb.isStopped", { name: service.meta.display_name })}
                   </strong>
                 </div>
                 <p className="m-0 mt-1 text-muted text-[13px]">
                   {service.state === "error"
-                    ? `Update the port or options below, then retry starting ${service.meta.protocol} on ${addr}.`
-                    : `Start this embedded ${service.meta.protocol} service (${addr}) to browse data and run commands.`}
+                    ? t("wb.errorHint", { protocol: service.meta.protocol, addr })
+                    : t("wb.stoppedHint", { protocol: service.meta.protocol, addr })}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <Button onClick={() => onConfigure(service)}>Configure</Button>
+                <Button onClick={() => onConfigure(service)}>{t("common.configure")}</Button>
                 <Button
                   variant="primary"
                   onClick={() => void onServiceAction(service.meta.type, "start")}
                 >
-                  {service.state === "error" ? "Retry Start" : `Start ${service.meta.display_name}`}
+                  {service.state === "error"
+                    ? t("wb.retryStart")
+                    : t("wb.startService", { name: service.meta.display_name })}
                 </Button>
               </div>
             </div>
@@ -228,7 +232,7 @@ export function WorkbenchShell({
                     onClick={() => onConfigure(service)}
                     className="shrink-0 font-sans"
                   >
-                    Change Port
+                    {t("common.changePort")}
                   </Button>
                 )}
               </div>
@@ -250,7 +254,7 @@ export function WorkbenchShell({
             <>
               <div
                 onMouseDown={startDockResize}
-                title="Drag to resize console"
+                title={t("wb.dragResizeConsole")}
                 className="h-1 cursor-row-resize hover:bg-line-strong/70 transition-colors"
               />
               <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-line bg-subtle">
@@ -301,7 +305,7 @@ export function WorkbenchShell({
               <button
                 type="button"
                 onClick={dock.onToggle}
-                title="Expand console (⌘J)"
+                title={t("wb.expandConsole")}
                 className="inline-flex items-center gap-1.5 text-[11px] text-muted hover:text-ink cursor-pointer bg-transparent border-0 px-1.5 py-1 rounded-[5px] hover:bg-hover transition-colors shrink-0"
               >
                 <Kbd>⌘J</Kbd>

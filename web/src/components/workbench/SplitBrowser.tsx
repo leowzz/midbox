@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Search, X } from "lucide-react";
 import { Button, Kbd } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 export interface BrowserItem {
   id: string;
@@ -32,7 +33,7 @@ interface SplitBrowserProps {
 
 export function SplitBrowser({
   filter,
-  filterPlaceholder = "Filter (*)",
+  filterPlaceholder,
   filterResetValue = "*",
   liveFilter = false,
   onFilterChange,
@@ -48,6 +49,8 @@ export function SplitBrowser({
   detailFooter,
   defaultLeftWidth = 288,
 }: SplitBrowserProps) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = filterPlaceholder ?? t("wb.filterPlaceholder");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const [leftWidth, setLeftWidth] = useState(defaultLeftWidth);
@@ -110,13 +113,13 @@ export function SplitBrowser({
               onKeyDown={(e) => {
                 if (e.key === "Enter") onFilterSubmit();
               }}
-              placeholder={filterPlaceholder}
+              placeholder={resolvedPlaceholder}
               className="field-input font-mono w-full h-7 !py-0 !pl-7 !pr-7 text-[12px]"
             />
             {filter && filter !== filterResetValue ? (
               <button
                 type="button"
-                aria-label="Clear filter"
+                aria-label={t("common.clearFilter")}
                 onClick={() => {
                   onFilterChange(filterResetValue);
                   onFilterSubmit(filterResetValue);
@@ -131,7 +134,7 @@ export function SplitBrowser({
           </div>
           {!liveFilter && (
             <Button size="sm" onClick={() => onFilterSubmit()}>
-              Filter
+              {t("common.filter")}
             </Button>
           )}
           {toolbarExtra}
@@ -201,7 +204,7 @@ export function SplitBrowser({
         role="separator"
         aria-orientation="vertical"
         onMouseDown={startResize}
-        title="Drag to resize explorer"
+        title={t("wb.dragResizeExplorer")}
         className="hidden md:flex w-3 shrink-0 cursor-col-resize items-center justify-center group select-none"
       >
         <div className="w-[2px] h-8 rounded-full bg-transparent group-hover:bg-line-strong transition-colors" />

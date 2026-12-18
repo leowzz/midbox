@@ -26,6 +26,8 @@ import {
   WorkbenchShell,
   type BrowserItem,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { s3Messages } from "@/i18n/workbenches/s3";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 interface S3BucketInfo {
@@ -167,7 +169,7 @@ function inferMimeFromName(name: string): string {
   return "application/octet-stream";
 }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readFileAsBase64(file: File, fallbackErr = "Failed to read file"): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -175,7 +177,7 @@ function readFileAsBase64(file: File): Promise<string> {
       const commaIdx = result.indexOf(",");
       resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
     };
-    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.onerror = () => reject(reader.error ?? new Error(fallbackErr));
     reader.readAsDataURL(file);
   });
 }
@@ -191,6 +193,8 @@ export default function S3Workbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(s3Messages);
   const resolveTab = (t?: string): S3Tab => {
     if (t === "buckets") return "buckets";
     if (t === "runtime" || t === "quickstart") return "runtime";
@@ -378,7 +382,7 @@ export default function S3Workbench({
       list.push({
         id: `dir:${f.prefix}`,
         label: `${f.name}/`,
-        sublabel: "Folder",
+        sublabel: wt("browser.folder"),
         badge: "DIR",
         badgeClass: "badge-set",
       });
@@ -397,7 +401,7 @@ export default function S3Workbench({
       });
     }
     return list;
-  }, [appliedFilter, folders, objects]);
+  }, [appliedFilter, folders, objects, wt]);
 
   const handleBrowserSelect = (id: string) => {
     if (id.startsWith("dir:")) {
@@ -415,7 +419,7 @@ export default function S3Workbench({
   const handleSeedDemo = async () => {
     try {
       await inspect("seed_demo");
-      onToast("Seeded demo-assets & app-logs buckets");
+      onToast(wt("toast.demoSeeded"));
       await onRefresh();
       await loadOverview();
       setSelectedBucket("demo-assets");
@@ -431,20 +435,18 @@ export default function S3Workbench({
     e.preventDefault();
     const rawName = newBucketName.trim();
     if (!rawName) {
-      setBucketError("Bucket name is required.");
+      setBucketError(wt("err.bucketNameRequired"));
       return;
     }
     if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(rawName)) {
-      setBucketError(
-        "Use 3–63 lowercase letters, digits, hyphens (-), or dots (.), starting and ending with a letter or digit.",
-      );
+      setBucketError(wt("err.bucketNameInvalid"));
       return;
     }
     setBucketError(null);
     setCreatingBucket(true);
     try {
       await inspect("create_bucket", { bucket: rawName });
-      onToast(`Created bucket ${rawName}`);
+      onToast(wt("toast.bucketCreated", { name: rawName }));
       setNewBucketOpen(false);
       setNewBucketName("");
       await onRefresh();
@@ -471,7 +473,7 @@ export default function S3Workbench({
     setDeletingBucket(true);
     try {
       await inspect("delete_bucket", { bucket: deleteTarget.name, force: forceDelete });
-      onToast(`Deleted bucket ${deleteTarget.name}`);
+      onToast(wt("toast.bucketDeleted", { name: deleteTarget.name }));
       const deletedName = deleteTarget.name;
       setDeleteTarget(null);
       if (selectedBucket === deletedName) {
@@ -510,7 +512,7 @@ export default function S3Workbench({
     if (!selectedBucket) return;
     const key = uploadKey.trim().replace(/^\/+/, "");
     if (!key) {
-      onToast("Please provide an object key", true);
+      onToast(wt("toast.objectKeyRequired"), true);
       return;
     }
 
@@ -524,11 +526,11 @@ export default function S3Workbench({
     try {
       if (uploadMode === "file") {
         if (!uploadFile) {
-          onToast("Choose or drop a file to upload", true);
+          onToast(wt("toast.chooseFile"), true);
           setUploading(false);
           return;
         }
-        const b64 = await readFileAsBase64(uploadFile);
+        const b64 = await readFileAsBase64(uploadFile, wt("err.readFileFailed"));
         await inspect("put_object", {
           bucket: selectedBucket,
           key,
@@ -546,7 +548,7 @@ export default function S3Workbench({
         });
       }
 
-      onToast(`Uploaded ${key}`);
+      onToast(wt("toast.objectUploaded", { key }));
       setUploadOpen(false);
       await onRefresh();
       await loadOverview();
@@ -613,7 +615,7 @@ export default function S3Workbench({
     if (!detail) return;
     try {
       await inspect("delete_object", { bucket: detail.bucket, key: detail.key });
-      onToast(`Deleted ${detail.key}`);
+      onToast(wt("toast.objectDeleted", { key: detail.key }));
       setSelectedObjectKey(null);
       setDetail(null);
       await onRefresh();
@@ -699,17 +701,17 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
       return (
         <EmptyState
           icon={<HardDrive className="w-4 h-4" />}
-          title="No buckets yet"
-          description="Create your first S3 bucket or seed a demo bucket with JSON, Markdown, SVG, PNG, and NDJSON samples."
+          title={wt("empty.noBuckets")}
+          description={wt("empty.noBucketsDesc")}
           action={
             <>
               <Button onClick={() => void handleSeedDemo()}>
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Seed Demo Bucket</span>
+                <span>{wt("btn.seedDemoBucket")}</span>
               </Button>
               <Button variant="primary" onClick={() => setNewBucketOpen(true)}>
                 <Plus className="w-3.5 h-3.5" />
-                <span>New Bucket</span>
+                <span>{wt("btn.newBucket")}</span>
               </Button>
             </>
           }
@@ -720,7 +722,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
     if (loadingDetail && !detail) {
       return (
         <div className="text-[12.5px] text-faint py-8 text-center font-mono">
-          Loading object preview...
+          {wt("detail.loadingPreview")}
         </div>
       );
     }
@@ -731,24 +733,24 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           icon={<FolderOpen className="w-4 h-4" />}
           title={
             folders.length === 0 && objects.length === 0
-              ? `${selectedBucket}${prefix ? `/${prefix}` : ""} is empty`
-              : "Select an object to inspect"
+              ? wt("empty.pathEmpty", { path: `${selectedBucket}${prefix ? `/${prefix}` : ""}` })
+              : wt("empty.selectObject")
           }
           description={
             folders.length === 0 && objects.length === 0
-              ? "Upload a file or paste JSON/text directly into this bucket, or seed demo objects."
-              : "Click a folder to drill down or select an object to preview its content, metadata, and presigned URL."
+              ? wt("empty.pathEmptyDesc")
+              : wt("empty.selectObjectDesc")
           }
           action={
             folders.length === 0 && objects.length === 0 ? (
               <>
                 <Button onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
                 <Button variant="primary" onClick={openUploadDrawer}>
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Upload Object</span>
+                  <span>{wt("btn.uploadObject")}</span>
                 </Button>
               </>
             ) : undefined
@@ -758,12 +760,18 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
     }
 
     const metaRows: Array<{ key: string; value: React.ReactNode }> = [
-      { key: "S3 URI", value: detail.s3_uri },
-      { key: "ETag", value: `"${detail.etag}"` },
-      { key: "Size", value: `${formatBytes(detail.size)} (${detail.size.toLocaleString()} bytes)` },
-      { key: "Content-Type", value: detail.content_type },
-      { key: "Last-Modified", value: formatTimestamp(detail.last_modified) },
-      { key: "Storage Class", value: detail.storage_class || "STANDARD" },
+      { key: wt("meta.s3Uri"), value: detail.s3_uri },
+      { key: wt("meta.etag"), value: `"${detail.etag}"` },
+      {
+        key: wt("meta.size"),
+        value: wt("meta.sizeValue", {
+          formatted: formatBytes(detail.size),
+          bytes: detail.size.toLocaleString(),
+        }),
+      },
+      { key: wt("meta.contentType"), value: detail.content_type },
+      { key: wt("meta.lastModified"), value: formatTimestamp(detail.last_modified) },
+      { key: wt("meta.storageClass"), value: detail.storage_class || "STANDARD" },
     ];
     for (const [k, v] of Object.entries(detail.metadata ?? {})) {
       metaRows.push({ key: `x-amz-meta-${k}`, value: v });
@@ -779,12 +787,14 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
         {detail.truncated && (
           <div className="text-[12px] text-warn bg-warn-soft px-3 py-2 rounded-[8px] flex items-center justify-between gap-2">
             <span>
-              Preview capped at {formatBytes(detail.preview_bytes)} (full size{" "}
-              {formatBytes(detail.size)}).
+              {wt("detail.previewCapped", {
+                previewSize: formatBytes(detail.preview_bytes),
+                fullSize: formatBytes(detail.size),
+              })}
             </span>
             <Button size="xs" onClick={() => void handleDownloadObject(detail)}>
               <Download className="w-3 h-3" />
-              <span>Download Full</span>
+              <span>{wt("btn.downloadFull")}</span>
             </Button>
           </div>
         )}
@@ -807,7 +817,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
             </div>
             {detail.preview_text && (
               <JsonCodeBlock
-                label="SVG SOURCE"
+                label={wt("detail.svgSource")}
                 value={detail.preview_text}
                 onCopy={onCopy}
                 maxHeight="max-h-[220px]"
@@ -835,7 +845,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                 <FileCode2 className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-ink">Binary Object</div>
+                <div className="text-[13px] font-semibold text-ink">{wt("detail.binaryObject")}</div>
                 <div className="text-[12px] text-muted font-mono truncate">
                   {detail.content_type} · {formatBytes(detail.size)} · ETag {detail.etag.slice(0, 12)}
                 </div>
@@ -843,12 +853,12 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
             </div>
             <Button size="sm" variant="primary" onClick={() => void handleDownloadObject(detail)}>
               <Download className="w-3.5 h-3.5" />
-              <span>Download</span>
+              <span>{wt("btn.download")}</span>
             </Button>
           </div>
         )}
 
-        <KeyValueTable keyHeader="Metadata" valueHeader="Value" rows={metaRows} />
+        <KeyValueTable keyHeader={wt("detail.metadata")} valueHeader={t("common.value")} rows={metaRows} />
       </div>
     );
   };
@@ -860,15 +870,15 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
         tabs={[
           {
             id: "objects",
-            label: "Objects",
+            label: wt("tab.objects"),
             badge: running && currentBucketInfo ? currentBucketInfo.object_count : undefined,
           },
           {
             id: "buckets",
-            label: "Buckets",
+            label: wt("tab.buckets"),
             badge: running ? buckets.length : undefined,
           },
-          { id: "runtime", label: "Quick Start / Runtime" },
+          { id: "runtime", label: t("common.quickStartRuntime") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -880,7 +890,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
         contextSlot={
           <div className="flex items-center gap-1.5">
             <select
-              aria-label="S3 Bucket"
+              aria-label={wt("aria.s3Bucket")}
               value={selectedBucket}
               onChange={(e) => {
                 setSelectedBucket(e.target.value);
@@ -892,7 +902,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs min-w-[140px]"
             >
               {buckets.length === 0 ? (
-                <option value="">No buckets</option>
+                <option value="">{wt("select.noBuckets")}</option>
               ) : (
                 buckets.map((b) => (
                   <option key={b.name} value={b.name}>
@@ -907,15 +917,15 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               onClick={() => setNewBucketOpen(true)}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Bucket</span>
+              <span>{wt("btn.newBucket")}</span>
             </Button>
             {currentBucketInfo && (
               <IconButton
                 subtle
                 disabled={!running}
                 onClick={() => openDeleteBucketModal(currentBucketInfo)}
-                title={`Delete bucket ${currentBucketInfo.name}`}
-                aria-label={`Delete bucket ${currentBucketInfo.name}`}
+                title={wt("btn.deleteBucketTitle", { name: currentBucketInfo.name })}
+                aria-label={wt("btn.deleteBucketTitle", { name: currentBucketInfo.name })}
               >
                 <Trash2 className="w-3.5 h-3.5 text-err" />
               </IconButton>
@@ -930,7 +940,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
             onClick={openUploadDrawer}
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Upload</span>
+            <span>{wt("btn.upload")}</span>
           </Button>
         }
         onCopy={onCopy}
@@ -978,7 +988,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   {prefix !== "" && (
                     <Button size="xs" variant="subtle" onClick={navigateUp}>
                       <ArrowUp className="w-3 h-3" />
-                      <span>Up</span>
+                      <span>{wt("btn.up")}</span>
                     </Button>
                   )}
                   <IconButton
@@ -987,8 +997,8 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                       void loadOverview();
                       void loadObjects();
                     }}
-                    title="Refresh objects"
-                    aria-label="Refresh objects"
+                    title={wt("btn.refreshObjects")}
+                    aria-label={wt("btn.refreshObjects")}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </IconButton>
@@ -998,7 +1008,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
 
             <SplitBrowser
               filter={filterText}
-              filterPlaceholder="Filter folder/key"
+              filterPlaceholder={wt("filter.objectsPlaceholder")}
               filterResetValue=""
               onFilterChange={(v) => {
                 setFilterText(v);
@@ -1007,15 +1017,15 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               onFilterSubmit={(override) => setAppliedFilter(override ?? filterText)}
               countLabel={
                 selectedBucket
-                  ? `${folders.length} folders · ${objects.length} objects`
-                  : "No bucket selected"
+                  ? wt("filter.objectsCount", { folders: folders.length, objects: objects.length })
+                  : wt("filter.noBucketSelected")
               }
               items={browserItems}
               selectedId={selectedObjectKey ? `obj:${selectedObjectKey}` : null}
               emptyText={
                 selectedBucket
-                  ? "No objects match. Upload a file or navigate up."
-                  : "Create or seed a bucket to start browsing."
+                  ? wt("filter.objectsEmpty")
+                  : wt("filter.noBucketEmpty")
               }
               onSelect={handleBrowserSelect}
               detailHeader={
@@ -1025,7 +1035,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                       className="font-mono text-[13px] font-semibold truncate text-ink"
                       title={detail?.key}
                     >
-                      {detail ? detail.key : "Object Inspector"}
+                      {detail ? detail.key : wt("detail.inspectorTitle")}
                     </strong>
                     {detail && (
                       <>
@@ -1043,24 +1053,24 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                       <Button
                         size="sm"
                         onClick={() => void handleDownloadObject(detail)}
-                        title="Download object"
+                        title={wt("btn.downloadObjectTitle")}
                       >
                         <Download className="w-3 h-3" />
-                        <span>Download</span>
+                        <span>{wt("btn.download")}</span>
                       </Button>
                       <Button
                         size="sm"
                         onClick={() => void handleCopyPresigned(detail.bucket, detail.key)}
-                        title="Copy 1-hour SigV4 presigned URL"
+                        title={wt("btn.presignTitle")}
                       >
                         <Link2 className="w-3 h-3" />
-                        <span>Presign URL</span>
+                        <span>{wt("btn.presignUrl")}</span>
                       </Button>
                       <IconButton
                         subtle
                         onClick={() => onCopy(detail.s3_uri)}
-                        title={`Copy ${detail.s3_uri}`}
-                        aria-label="Copy S3 URI"
+                        title={wt("btn.copyS3UriTitle", { uri: detail.s3_uri })}
+                        aria-label={wt("btn.copyS3UriAria")}
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </IconButton>
@@ -1070,7 +1080,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                         onClick={() => void handleDeleteObject()}
                       >
                         <Trash2 className="w-3 h-3" />
-                        <span>Delete</span>
+                        <span>{t("common.delete")}</span>
                       </Button>
                     </div>
                   )}
@@ -1081,48 +1091,51 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           </div>
         ) : activeTab === "buckets" ? (
           <ResourceTable
-            title="Buckets"
+            title={wt("tab.buckets")}
             filter={bucketFilter}
-            filterPlaceholder="Filter buckets..."
+            filterPlaceholder={wt("filter.bucketsPlaceholder")}
             onFilterChange={setBucketFilter}
-            summary={`${buckets.length} buckets · ${formatBytes(overview?.total_bytes ?? service.metrics.storage_bytes)}`}
+            summary={wt("buckets.summary", {
+              count: buckets.length,
+              size: formatBytes(overview?.total_bytes ?? service.metrics.storage_bytes),
+            })}
             actions={
               <>
                 <Button size="sm" onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
                 <Button size="sm" variant="primary" onClick={() => setNewBucketOpen(true)}>
                   <Plus className="w-3.5 h-3.5" />
-                  <span>New Bucket</span>
+                  <span>{wt("btn.newBucket")}</span>
                 </Button>
               </>
             }
             columns={[
               {
                 key: "name",
-                header: "Bucket",
+                header: wt("col.bucket"),
                 render: (b) => (
                   <span className="font-semibold text-ink">{b.name}</span>
                 ),
               },
               {
                 key: "objects",
-                header: "Objects",
+                header: wt("col.objects"),
                 width: "110px",
                 align: "right",
                 render: (b) => b.object_count.toLocaleString(),
               },
               {
                 key: "size",
-                header: "Total Size",
+                header: wt("col.totalSize"),
                 width: "120px",
                 align: "right",
                 render: (b) => formatBytes(b.total_bytes),
               },
               {
                 key: "cors",
-                header: "CORS",
+                header: wt("col.cors"),
                 width: "90px",
                 render: (b) => (
                   <span
@@ -1132,13 +1145,13 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                         : "bg-subtle text-faint"
                     }`}
                   >
-                    {b.has_cors ? "Custom" : "Default"}
+                    {b.has_cors ? wt("cors.custom") : wt("cors.default")}
                   </span>
                 ),
               },
               {
                 key: "created",
-                header: "Created",
+                header: wt("col.created"),
                 width: "180px",
                 render: (b) => (
                   <span className="text-muted text-[11.5px]">
@@ -1148,7 +1161,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               },
               {
                 key: "actions",
-                header: "Actions",
+                header: wt("col.actions"),
                 width: "160px",
                 align: "right",
                 render: (b) => (
@@ -1164,14 +1177,14 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                         setActiveTab("objects");
                       }}
                     >
-                      Browse
+                      {wt("btn.browse")}
                     </Button>
                     <Button
                       size="xs"
                       variant="danger"
                       onClick={() => openDeleteBucketModal(b)}
                     >
-                      Delete
+                      {t("common.delete")}
                     </Button>
                   </div>
                 ),
@@ -1185,7 +1198,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               setPrefix("");
               setActiveTab("objects");
             }}
-            emptyText="No buckets yet. Click New Bucket or Seed Demo to get started."
+            emptyText={wt("buckets.empty")}
           />
         ) : (
           <div className="flex-1 overflow-y-auto min-h-0">
@@ -1193,25 +1206,25 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               {/* Live Metrics */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Buckets</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.buckets")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {buckets.length.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Total Objects</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.totalObjects")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.item_count.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Storage Used</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.storageUsed")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(service.metrics.storage_bytes)}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Throughput</div>
+                  <div className="text-[11.5px] text-muted">{t("common.throughput")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.round(service.metrics.ops_per_sec).toLocaleString()}{" "}
                     <span className="text-[11.5px] font-normal text-muted">ops/s</span>
@@ -1222,53 +1235,55 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               {/* One-click Demo Seed Card */}
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <div className="text-[13.5px] font-semibold text-ink">Demo Workspace Data</div>
+                  <div className="text-[13.5px] font-semibold text-ink">{wt("demo.title")}</div>
                   <div className="text-[12px] text-muted mt-0.5">
-                    Creates <code className="font-mono">demo-assets</code> and{" "}
-                    <code className="font-mono">app-logs</code> buckets with JSON, Markdown, SVG,
-                    PNG, YAML, and NDJSON objects.
+                    {wt("demo.descPrefix")}
+                    <code className="font-mono">demo-assets</code>
+                    {wt("demo.descMid")}
+                    <code className="font-mono">app-logs</code>
+                    {wt("demo.descSuffix")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="primary" disabled={!running} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Seed Demo Bucket</span>
+                    <span>{wt("btn.seedDemoBucket")}</span>
                   </Button>
                 </div>
               </div>
 
               {/* Credentials & Runtime Properties */}
               <KeyValueTable
-                keyHeader="S3 Connection & Runtime"
-                valueHeader="Value"
+                keyHeader={wt("runtime.connectionHeader")}
+                valueHeader={t("common.value")}
                 rows={[
                   {
-                    key: "Endpoint URL",
+                    key: wt("runtime.endpointUrl"),
                     value: (
                       <div className="flex items-center justify-between gap-2">
                         <span>{endpoint}</span>
                         <Button size="xs" variant="subtle" onClick={() => onCopy(endpoint)}>
                           <Copy className="w-3 h-3" />
-                          <span>Copy</span>
+                          <span>{t("common.copy")}</span>
                         </Button>
                       </div>
                     ),
                   },
-                  { key: "Region", value: region },
+                  { key: wt("runtime.region"), value: region },
                   {
-                    key: "Access Key ID",
+                    key: wt("runtime.accessKeyId"),
                     value: (
                       <div className="flex items-center justify-between gap-2">
                         <span>{accessKey}</span>
                         <Button size="xs" variant="subtle" onClick={() => onCopy(accessKey)}>
                           <Copy className="w-3 h-3" />
-                          <span>Copy</span>
+                          <span>{t("common.copy")}</span>
                         </Button>
                       </div>
                     ),
                   },
                   {
-                    key: "Secret Access Key",
+                    key: wt("runtime.secretAccessKey"),
                     value: (
                       <div className="flex items-center justify-between gap-2">
                         <span>{showSecret ? secretKey : "••••••••••••••••"}</span>
@@ -1276,8 +1291,8 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                           <IconButton
                             subtle
                             onClick={() => setShowSecret((v) => !v)}
-                            title={showSecret ? "Hide secret" : "Reveal secret"}
-                            aria-label={showSecret ? "Hide secret" : "Reveal secret"}
+                            title={showSecret ? wt("btn.hideSecret") : wt("btn.revealSecret")}
+                            aria-label={showSecret ? wt("btn.hideSecret") : wt("btn.revealSecret")}
                           >
                             {showSecret ? (
                               <EyeOff className="w-3.5 h-3.5" />
@@ -1287,23 +1302,23 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                           </IconButton>
                           <Button size="xs" variant="subtle" onClick={() => onCopy(secretKey)}>
                             <Copy className="w-3 h-3" />
-                            <span>Copy</span>
+                            <span>{t("common.copy")}</span>
                           </Button>
                         </div>
                       </div>
                     ),
                   },
                   {
-                    key: "Authentication",
-                    value: "Disabled (dev mode — accepts any credentials, SigV4/SigV2, presigned URLs, or anonymous requests)",
+                    key: wt("runtime.authentication"),
+                    value: wt("runtime.authDisabledDesc"),
                   },
                   {
-                    key: "Active Multipart Uploads",
+                    key: wt("runtime.activeUploads"),
                     value: String(overview?.active_uploads ?? 0),
                   },
-                  { key: "Engine", value: service.meta.engine },
-                  { key: "Data Directory", value: service.data_dir || "-" },
-                  { key: "Uptime", value: formatDuration(service.metrics.uptime_seconds || 0) },
+                  { key: wt("runtime.engine"), value: service.meta.engine },
+                  { key: wt("runtime.dataDir"), value: service.data_dir || "-" },
+                  { key: wt("runtime.uptime"), value: formatDuration(service.metrics.uptime_seconds || 0) },
                 ]}
               />
 
@@ -1311,7 +1326,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="text-[13.5px] font-semibold text-ink">
-                    Quick Start Snippets
+                    {wt("quickstart.title")}
                   </div>
                   <div
                     role="tablist"
@@ -1349,20 +1364,20 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
       {/* Upload Object SlideDrawer */}
       <SlideDrawer
         open={uploadOpen}
-        title="Upload Object"
+        title={wt("upload.title")}
         subtitle={selectedBucket ? `s3://${selectedBucket}/${prefix}` : undefined}
         size="lg"
         onClose={() => setUploadOpen(false)}
         footer={
           <>
-            <Button onClick={() => setUploadOpen(false)}>Cancel</Button>
+            <Button onClick={() => setUploadOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="s3-upload-form"
               variant="primary"
               disabled={uploading}
             >
-              {uploading ? "Uploading..." : "Upload Object"}
+              {uploading ? wt("upload.uploading") : wt("btn.uploadObject")}
             </Button>
           </>
         }
@@ -1382,7 +1397,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   : "bg-transparent text-muted hover:text-ink"
               }`}
             >
-              File Picker / Drop
+              {wt("upload.modeFile")}
             </button>
             <button
               type="button"
@@ -1393,7 +1408,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   : "bg-transparent text-muted hover:text-ink"
               }`}
             >
-              Paste Text / JSON
+              {wt("upload.modeText")}
             </button>
           </div>
 
@@ -1433,24 +1448,26 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                     {uploadFile.name}
                   </span>
                   <span className="text-[11.5px] text-muted font-mono">
-                    {formatBytes(uploadFile.size)} · {uploadFile.type || "binary"} (click to
-                    replace)
+                    {wt("upload.fileSelectedMeta", {
+                      size: formatBytes(uploadFile.size),
+                      type: uploadFile.type || "binary",
+                    })}
                   </span>
                 </div>
               ) : (
                 <div className="flex flex-col gap-0.5">
                   <span className="text-[13px] font-medium text-ink">
-                    Drop a file here or click to browse
+                    {wt("upload.dropTitle")}
                   </span>
                   <span className="text-[11.5px] text-muted">
-                    Images, JSON, logs, archives, or any binary file
+                    {wt("upload.dropDesc")}
                   </span>
                 </div>
               )}
             </div>
           ) : (
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">Payload (UTF-8 / JSON)</span>
+              <span className="text-[12px] font-medium text-muted">{wt("upload.payloadLabel")}</span>
               <textarea
                 rows={8}
                 value={uploadText}
@@ -1462,7 +1479,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           )}
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Object Key Path</span>
+            <span className="text-[12px] font-medium text-muted">{wt("upload.keyPathLabel")}</span>
             <input
               type="text"
               required
@@ -1474,7 +1491,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Content-Type</span>
+            <span className="text-[12px] font-medium text-muted">{wt("upload.contentTypeLabel")}</span>
             <input
               type="text"
               value={uploadContentType}
@@ -1487,7 +1504,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-medium text-muted">
-                Custom Metadata (x-amz-meta-*)
+                {wt("upload.customMetadataLabel")}
               </span>
               <Button
                 size="xs"
@@ -1499,7 +1516,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                 }
               >
                 <Plus className="w-3 h-3" />
-                <span>Add Header</span>
+                <span>{wt("upload.addHeader")}</span>
               </Button>
             </div>
             {uploadMetaRows.length > 0 && (
@@ -1508,7 +1525,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   <div key={row.id} className="flex items-center gap-1.5">
                     <input
                       type="text"
-                      placeholder="owner"
+                      placeholder={wt("upload.metaKeyPlaceholder")}
                       value={row.key}
                       onChange={(e) =>
                         setUploadMetaRows((prev) =>
@@ -1521,7 +1538,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                     />
                     <input
                       type="text"
-                      placeholder="value"
+                      placeholder={wt("upload.metaValPlaceholder")}
                       value={row.value}
                       onChange={(e) =>
                         setUploadMetaRows((prev) =>
@@ -1537,7 +1554,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                       onClick={() =>
                         setUploadMetaRows((prev) => prev.filter((r) => r.id !== row.id))
                       }
-                      aria-label="Remove metadata row"
+                      aria-label={wt("upload.removeMetaAria")}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </IconButton>
@@ -1552,7 +1569,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
       {/* New Bucket SlideDrawer */}
       <SlideDrawer
         open={newBucketOpen}
-        title="New Bucket"
+        title={wt("newBucket.title")}
         subtitle={endpoint}
         size="sm"
         onClose={() => {
@@ -1567,7 +1584,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                 setBucketError(null);
               }}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -1575,7 +1592,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
               variant="primary"
               disabled={creatingBucket}
             >
-              {creatingBucket ? "Creating..." : "Create Bucket"}
+              {creatingBucket ? wt("newBucket.creating") : wt("newBucket.createBtn")}
             </Button>
           </>
         }
@@ -1594,7 +1611,7 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
             </div>
           )}
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Bucket Name</span>
+            <span className="text-[12px] font-medium text-muted">{wt("newBucket.nameLabel")}</span>
             <input
               autoFocus
               type="text"
@@ -1609,9 +1626,11 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
             />
           </label>
           <p className="m-0 text-[12px] text-muted leading-relaxed">
-            3–63 characters, lowercase letters, digits, hyphens (<code className="font-mono">-</code>
-            ), or dots (<code className="font-mono">.</code>). Must start and end with a letter or
-            digit.
+            {wt("newBucket.hintPrefix")}
+            <code className="font-mono">-</code>
+            {wt("newBucket.hintMid")}
+            <code className="font-mono">.</code>
+            {wt("newBucket.hintSuffix")}
           </p>
         </form>
       </SlideDrawer>
@@ -1619,15 +1638,18 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
       {/* Delete Bucket Confirmation Modal */}
       <Modal
         open={deleteTarget !== null}
-        title="Delete Bucket"
+        title={wt("deleteBucket.title")}
         onClose={() => setDeleteTarget(null)}
       >
         {deleteTarget && (
           <div className="px-[18px] py-4 flex flex-col gap-4">
             <p className="m-0 text-[13px] text-muted leading-relaxed">
-              Delete bucket <strong className="font-mono text-ink">{deleteTarget.name}</strong> (
-              {deleteTarget.object_count.toLocaleString()} objects,{" "}
-              {formatBytes(deleteTarget.total_bytes)})?
+              {wt("deleteBucket.promptPrefix")}
+              <strong className="font-mono text-ink">{deleteTarget.name}</strong>
+              {wt("deleteBucket.promptSuffix", {
+                count: deleteTarget.object_count.toLocaleString(),
+                size: formatBytes(deleteTarget.total_bytes),
+              })}
             </p>
             {deleteTarget.object_count > 0 && (
               <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-[8px] bg-err-soft text-err text-[12.5px] cursor-pointer">
@@ -1638,19 +1660,20 @@ s3.put_object(Bucket="${sampleBucket}", Key="hello.txt", Body=b"hello midbox")`,
                   className="mt-0.5"
                 />
                 <span>
-                  Force delete all {deleteTarget.object_count.toLocaleString()} objects inside this
-                  bucket permanently.
+                  {wt("deleteBucket.forceLabel", {
+                    count: deleteTarget.object_count.toLocaleString(),
+                  })}
                 </span>
               </label>
             )}
             <div className="flex items-center justify-end gap-2">
-              <Button onClick={() => setDeleteTarget(null)}>Cancel</Button>
+              <Button onClick={() => setDeleteTarget(null)}>{t("common.cancel")}</Button>
               <Button
                 variant="danger"
                 disabled={deletingBucket || (deleteTarget.object_count > 0 && !forceDelete)}
                 onClick={() => void handleConfirmDeleteBucket()}
               >
-                {deletingBucket ? "Deleting..." : "Delete Bucket"}
+                {deletingBucket ? t("common.deleting") : wt("deleteBucket.confirmBtn")}
               </Button>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { Button } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 export function JsonCodeBlock({
   value,
@@ -13,6 +14,7 @@ export function JsonCodeBlock({
   onCopy?: (text: string) => void;
   maxHeight?: string;
 }) {
+  const { t } = useI18n();
   let formatted: string;
   let isJson = false;
 
@@ -40,7 +42,7 @@ export function JsonCodeBlock({
           {onCopy && (
             <Button size="xs" variant="subtle" onClick={() => onCopy(formatted)}>
               <Copy className="w-3 h-3" />
-              <span>Copy</span>
+              <span>{t("common.copy")}</span>
             </Button>
           )}
         </div>
@@ -58,23 +60,26 @@ export function JsonCodeBlock({
 
 export function KeyValueTable({
   rows,
-  keyHeader = "Field",
-  valueHeader = "Value",
+  keyHeader,
+  valueHeader,
 }: {
   rows: Array<{ key: string; value: ReactNode }>;
   keyHeader?: string;
   valueHeader?: string;
 }) {
+  const { t } = useI18n();
+  const resolvedKeyHeader = keyHeader ?? t("common.field");
+  const resolvedValueHeader = valueHeader ?? t("common.value");
   return (
     <div className="border border-line rounded-[8px] overflow-x-auto bg-surface">
       <table className="w-full border-collapse font-mono text-[12.5px]">
         <thead>
           <tr>
             <th className="text-left px-3 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em] w-[34%]">
-              {keyHeader}
+              {resolvedKeyHeader}
             </th>
             <th className="text-left px-3 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-              {valueHeader}
+              {resolvedValueHeader}
             </th>
           </tr>
         </thead>
@@ -109,7 +114,7 @@ export function StructuredTable<T>({
   rowKey,
   selectedKey,
   onRowClick,
-  emptyText = "No records.",
+  emptyText,
 }: {
   columns: TableColumn<T>[];
   rows: T[];
@@ -118,10 +123,11 @@ export function StructuredTable<T>({
   onRowClick?: (row: T) => void;
   emptyText?: string;
 }) {
+  const { t } = useI18n();
   if (rows.length === 0) {
     return (
       <div className="border border-line rounded-[8px] px-4 py-8 text-center text-[12.5px] text-faint bg-surface">
-        {emptyText}
+        {emptyText ?? t("common.noRecords")}
       </div>
     );
   }

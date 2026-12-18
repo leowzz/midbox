@@ -30,6 +30,8 @@ import {
   type BrowserItem,
   type StreamEventRow,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { rabbitmqMessages } from "@/i18n/workbenches/rabbitmq";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 interface RabbitOverview {
@@ -163,8 +165,8 @@ interface QuickPublishLog {
 type AmqpTab = "queues" | "exchanges" | "publish" | "quickstart";
 type SnippetLang = "go" | "python" | "node" | "spring";
 
-function displayExchangeName(name: string): string {
-  return name === "" ? "(AMQP default)" : name;
+function formatExchangeName(name: string, defaultLabel: string): string {
+  return name === "" ? defaultLabel : name;
 }
 
 function sampleRoutingKeyForPattern(pattern: string): string {
@@ -239,10 +241,16 @@ export default function RabbitMQWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const resolveTab = (t?: string): AmqpTab => {
-    if (t === "exchanges") return "exchanges";
-    if (t === "publish") return "publish";
-    if (t === "quickstart" || t === "runtime") return "quickstart";
+  const { t } = useI18n();
+  const wt = useScopedT(rabbitmqMessages);
+  const displayExchangeName = useCallback(
+    (name: string) => formatExchangeName(name, wt("display.defaultExchange")),
+    [wt],
+  );
+  const resolveTab = (tab?: string): AmqpTab => {
+    if (tab === "exchanges") return "exchanges";
+    if (tab === "publish") return "publish";
+    if (tab === "quickstart" || tab === "runtime") return "quickstart";
     return "queues";
   };
 
@@ -468,7 +476,7 @@ export default function RabbitMQWorkbench({
     try {
       await inspect("seed_demo");
       pubInitializedRef.current = false;
-      onToast("Seeded demo RabbitMQ exchanges, queues, bindings & messages");
+      onToast(wt("toast.demoSeeded"));
       await onRefresh();
       await loadAll();
       setActiveTab("queues");
@@ -498,7 +506,7 @@ export default function RabbitMQWorkbench({
       setNqDlx("");
       setNqDlxRK("");
       setNqTtl("");
-      onToast(`Declared queue ${res.name}`);
+      onToast(wt("toast.queueDeclared", { name: res.name }));
       await loadAll();
       await onRefresh();
     } catch (err) {
@@ -522,7 +530,7 @@ export default function RabbitMQWorkbench({
       });
       setNewExchangeOpen(false);
       setNeName("");
-      onToast(`Declared ${neType} exchange ${name}`);
+      onToast(wt("toast.exchangeDeclared", { type: neType, name }));
       await loadAll();
       await onRefresh();
     } catch (err) {
@@ -539,7 +547,7 @@ export default function RabbitMQWorkbench({
     args?: Record<string, unknown>,
   ) => {
     if (!exchange || !queue) {
-      onToast("Select both exchange and queue", true);
+      onToast(wt("toast.selectExchangeAndQueue"), true);
       return;
     }
     try {
@@ -549,7 +557,7 @@ export default function RabbitMQWorkbench({
         routing_key: routingKey,
         arguments: args,
       });
-      onToast(`Bound ${queue} <- ${exchange} (${routingKey || "*"})`);
+      onToast(wt("toast.bound", { queue, exchange, rk: routingKey || "*" }));
       await loadAll();
       await onRefresh();
     } catch (err) {
@@ -587,7 +595,7 @@ export default function RabbitMQWorkbench({
         routing_key: b.routing_key,
         arguments: b.arguments,
       });
-      onToast(`Unbound ${b.queue} from ${b.exchange}`);
+      onToast(wt("toast.unbound", { queue: b.queue, exchange: b.exchange }));
       await loadAll();
       await onRefresh();
     } catch (err) {
@@ -598,7 +606,7 @@ export default function RabbitMQWorkbench({
   const handlePurgeQueue = async (queueName: string) => {
     try {
       const res = await inspect<{ purged: number }>("purge_queue", { name: queueName });
-      onToast(`Purged ${res.purged} message(s) from ${queueName}`);
+      onToast(wt("toast.purged", { count: res.purged, queue: queueName }));
       await loadAll();
       if (selectedQueue?.name === queueName) {
         await loadPeek(queueName);
@@ -613,7 +621,7 @@ export default function RabbitMQWorkbench({
     setDeletingQueue(true);
     try {
       await inspect("delete_queue", { name: queueName });
-      onToast(`Deleted queue ${queueName}`);
+      onToast(wt("toast.queueDeleted", { name: queueName }));
       setConfirmDeleteQueue(null);
       if (selectedQueue?.name === queueName) {
         setSelectedQueue(null);
@@ -632,7 +640,7 @@ export default function RabbitMQWorkbench({
     setDeletingExchange(true);
     try {
       await inspect("delete_exchange", { name: exName });
-      onToast(`Deleted exchange ${exName}`);
+      onToast(wt("toast.exchangeDeleted", { name: exName }));
       setConfirmDeleteExchange(null);
       if (selectedExchange?.name === exName) {
         setSelectedExchange(null);
@@ -666,8 +674,13 @@ export default function RabbitMQWorkbench({
       });
       onToast(
         res.routed_queues > 0
-          ? `Published to ${displayExchangeName(pubExchange)} -> ${res.routed_queues} queue(s)`
-          : `Published to ${displayExchangeName(pubExchange)} (unrouted: 0 queues matched)`,
+          ? wt("toast.publishedRouted", {
+              exchange: displayExchangeName(pubExchange),
+              count: res.routed_queues,
+            })
+          : wt("toast.publishedUnrouted", {
+              exchange: displayExchangeName(pubExchange),
+            }),
         res.routed_queues === 0,
       );
       await loadAll();
@@ -703,7 +716,11 @@ export default function RabbitMQWorkbench({
         },
       ]);
       onToast(
-        `Published to ${displayExchangeName(qpExchange)} (${qpRoutingKey.trim() || "*"}) -> ${res.routed_queues} queue(s)`,
+        wt("toast.quickPublished", {
+          exchange: displayExchangeName(qpExchange),
+          rk: qpRoutingKey.trim() || "*",
+          count: res.routed_queues,
+        }),
       );
       await loadAll();
       await onRefresh();
@@ -731,7 +748,7 @@ export default function RabbitMQWorkbench({
         displayExchangeName(ex.name).toLowerCase().includes(q) ||
         ex.type.toLowerCase().includes(q),
     );
-  }, [exchangeFilter, exchanges]);
+  }, [displayExchangeName, exchangeFilter, exchanges]);
 
   const selectedQueueBindings = useMemo(
     () => (selectedQueue ? bindings.filter((b) => b.queue === selectedQueue.name) : []),
@@ -748,19 +765,18 @@ export default function RabbitMQWorkbench({
     const counts = new Map<string, number>();
     for (const ev of activity) {
       if (ev.seq <= clearedActivitySeq) continue;
-      const key = ev.exchange === "" ? "(AMQP default)" : ev.exchange;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+      counts.set(ev.exchange, (counts.get(ev.exchange) ?? 0) + 1);
     }
     const items: BrowserItem[] = [
       {
         id: "__all__",
-        label: "All Activity",
+        label: wt("activity.all"),
         badge: String(activity.filter((e) => e.seq > clearedActivitySeq).length),
       },
     ];
     for (const ex of exchanges) {
       const label = displayExchangeName(ex.name);
-      const cnt = counts.get(label) ?? 0;
+      const cnt = counts.get(ex.name) ?? 0;
       if (cnt > 0 || !ex.built_in) {
         items.push({
           id: ex.name,
@@ -770,7 +786,7 @@ export default function RabbitMQWorkbench({
       }
     }
     return items;
-  }, [activity, clearedActivitySeq, exchanges]);
+  }, [activity, clearedActivitySeq, displayExchangeName, exchanges, wt]);
 
   const filteredActivity = useMemo(() => {
     const q = activityFilter.trim().toLowerCase();
@@ -806,7 +822,7 @@ export default function RabbitMQWorkbench({
         source: `${displayExchangeName(ev.exchange)} / ${ev.routing_key || "*"}`,
         preview: ev.payload.replace(/\s+/g, " ").trim(),
       })),
-    [filteredActivity],
+    [displayExchangeName, filteredActivity],
   );
 
   // Quick Start Snippets
@@ -915,7 +931,7 @@ await ch.consume("${sampleQueue}", (msg) => {
             <span>{amqpUrl}</span>
             <Button size="xs" variant="subtle" onClick={() => onCopy(amqpUrl)}>
               <Copy className="w-3 h-3" />
-              <span>Copy</span>
+              <span>{t("common.copy")}</span>
             </Button>
           </div>
         ),
@@ -941,7 +957,7 @@ await ch.consume("${sampleQueue}", (msg) => {
       });
     }
     return rows;
-  }, [amqpUrl, onCopy, overview, service, vhost]);
+  }, [amqpUrl, onCopy, overview, service, t, vhost]);
 
   const nonDefaultExchanges = useMemo(
     () => exchanges.filter((e) => e.name !== ""),
@@ -967,7 +983,7 @@ await ch.consume("${sampleQueue}", (msg) => {
       }`}
     >
       <select
-        aria-label="Quick publish exchange"
+        aria-label={wt("aria.quickPublishExchange")}
         value={qpExchange}
         onChange={(e) => {
           const next = e.target.value;
@@ -986,7 +1002,7 @@ await ch.consume("${sampleQueue}", (msg) => {
         type="text"
         value={qpRoutingKey}
         onChange={(e) => setQpRoutingKey(e.target.value)}
-        placeholder="routing.key"
+        placeholder={wt("dock.routingKeyPlaceholder")}
         className="w-[120px] sm:w-[150px] shrink-0 border-0 bg-transparent outline-none font-mono text-[12px] text-muted placeholder:text-faint"
       />
       <span className="text-line-strong select-none">|</span>
@@ -996,7 +1012,7 @@ await ch.consume("${sampleQueue}", (msg) => {
         value={qpPayload}
         onChange={(e) => setQpPayload(e.target.value)}
         autoComplete="off"
-        placeholder='{"event":"hello"} — press Enter to publish'
+        placeholder={wt("dock.payloadPlaceholder")}
         className="flex-1 min-w-0 border-0 bg-transparent outline-none font-mono text-[12px] text-ink placeholder:text-faint"
       />
       <Button
@@ -1006,7 +1022,7 @@ await ch.consume("${sampleQueue}", (msg) => {
         disabled={!qpPayload.trim()}
       >
         <Send className="w-3 h-3" />
-        <span>Publish</span>
+        <span>{wt("btn.publish")}</span>
       </Button>
     </form>
   );
@@ -1018,10 +1034,10 @@ await ch.consume("${sampleQueue}", (msg) => {
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "queues", label: "Queues", badge: running ? queues.length : undefined },
-          { id: "exchanges", label: "Exchanges", badge: running ? exchanges.length : undefined },
-          { id: "publish", label: "Publish" },
-          { id: "quickstart", label: "Quick Start" },
+          { id: "queues", label: wt("tab.queues"), badge: running ? queues.length : undefined },
+          { id: "exchanges", label: wt("tab.exchanges"), badge: running ? exchanges.length : undefined },
+          { id: "publish", label: wt("tab.publish") },
+          { id: "quickstart", label: t("common.quickStart") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -1036,14 +1052,14 @@ await ch.consume("${sampleQueue}", (msg) => {
               size="sm"
               disabled={!running || seeding}
               onClick={() => void handleSeedDemo()}
-              title="Seed demo exchanges, queues, bindings, and messages"
+              title={wt("action.seedDemoTitle")}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{seeding ? "Seeding..." : "Seed Demo"}</span>
+              <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
             </Button>
             <Button size="sm" disabled={!running} onClick={() => setNewExchangeOpen(true)}>
               <Plus className="w-3.5 h-3.5" />
-              <span>New Exchange</span>
+              <span>{wt("btn.newExchange")}</span>
             </Button>
             <Button
               size="sm"
@@ -1052,7 +1068,7 @@ await ch.consume("${sampleQueue}", (msg) => {
               onClick={() => setNewQueueOpen(true)}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Queue</span>
+              <span>{wt("btn.newQueue")}</span>
             </Button>
           </>
         }
@@ -1060,7 +1076,7 @@ await ch.consume("${sampleQueue}", (msg) => {
         onConfigure={onConfigure}
         onServiceAction={onServiceAction}
         dock={{
-          title: "Quick Publish",
+          title: wt("dock.title"),
           summary: lastQuick
             ? `${displayExchangeName(lastQuick.exchange)}/${lastQuick.routingKey || "*"} -> ${lastQuick.routed}q`
             : undefined,
@@ -1074,9 +1090,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 className="flex-1 overflow-y-auto px-3.5 py-2.5 font-mono text-[12px] flex flex-col gap-1.5 min-h-0"
               >
                 {qpLog.length === 0 ? (
-                  <div className="text-faint text-[12px]">
-                    Publish quick AMQP messages below (Enter to send).
-                  </div>
+                  <div className="text-faint text-[12px]">{wt("dock.emptyHint")}</div>
                 ) : (
                   qpLog.map((entry) => (
                     <div key={entry.id} className="flex items-center gap-2.5 min-w-0 tnum">
@@ -1099,17 +1113,17 @@ await ch.consume("${sampleQueue}", (msg) => {
           queues.length === 0 ? (
             <div className="flex-1 bg-surface border border-line rounded-[10px] shadow-xs grid place-items-center">
               <EmptyState
-                title="No AMQP queues declared yet"
-                description="Create a durable queue, seed demo exchanges & queues with a dead-letter topology, or connect any AMQP 0-9-1 client."
+                title={wt("empty.noQueuesTitle")}
+                description={wt("empty.noQueuesDesc")}
                 action={
                   <>
                     <Button disabled={seeding} onClick={() => void handleSeedDemo()}>
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>{seeding ? "Seeding..." : "Seed Demo"}</span>
+                      <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
                     </Button>
                     <Button variant="primary" onClick={() => setNewQueueOpen(true)}>
                       <Plus className="w-3.5 h-3.5" />
-                      <span>New Queue</span>
+                      <span>{wt("btn.newQueue")}</span>
                     </Button>
                   </>
                 }
@@ -1117,22 +1131,26 @@ await ch.consume("${sampleQueue}", (msg) => {
             </div>
           ) : (
             <ResourceTable
-              title="Queues"
+              title={wt("queues.title")}
               filter={queueFilter}
-              filterPlaceholder="Filter queues or DLX..."
+              filterPlaceholder={wt("queues.filterPlaceholder")}
               onFilterChange={setQueueFilter}
-              summary={`${filteredQueues.length} queues · ${overview?.ready ?? 0} ready · ${overview?.unacked ?? 0} unacked`}
+              summary={wt("queues.summary", {
+                queues: filteredQueues.length,
+                ready: overview?.ready ?? 0,
+                unacked: overview?.unacked ?? 0,
+              })}
               actions={
                 <>
                   <Button size="sm" onClick={() => setNewBindingOpen(true)}>
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>Add Binding</span>
+                    <span>{wt("btn.addBinding")}</span>
                   </Button>
                   <IconButton
                     subtle
                     onClick={() => void loadAll()}
-                    title="Refresh queues"
-                    aria-label="Refresh queues"
+                    title={wt("action.refreshQueues")}
+                    aria-label={wt("action.refreshQueues")}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </IconButton>
@@ -1141,12 +1159,12 @@ await ch.consume("${sampleQueue}", (msg) => {
               columns={[
                 {
                   key: "name",
-                  header: "Queue Name",
+                  header: wt("col.queueName"),
                   render: (q) => <span className="font-semibold text-ink">{q.name}</span>,
                 },
                 {
                   key: "features",
-                  header: "Features",
+                  header: wt("col.features"),
                   render: (q) => (
                     <div className="flex items-center gap-1 flex-wrap">
                       {q.durable && (
@@ -1182,7 +1200,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 },
                 {
                   key: "ready",
-                  header: "Ready",
+                  header: wt("col.ready"),
                   width: "90px",
                   align: "right",
                   render: (q) => (
@@ -1193,7 +1211,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 },
                 {
                   key: "unacked",
-                  header: "Unacked",
+                  header: wt("col.unacked"),
                   width: "96px",
                   align: "right",
                   render: (q) => (
@@ -1204,7 +1222,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 },
                 {
                   key: "consumers",
-                  header: "Consumers",
+                  header: wt("col.consumers"),
                   width: "105px",
                   align: "right",
                   render: (q) =>
@@ -1216,7 +1234,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 },
                 {
                   key: "total",
-                  header: "Total",
+                  header: wt("col.total"),
                   width: "90px",
                   align: "right",
                   render: (q) => q.total.toLocaleString(),
@@ -1226,27 +1244,30 @@ await ch.consume("${sampleQueue}", (msg) => {
               rowKey={(q) => q.name}
               selectedKey={selectedQueue?.name ?? null}
               onRowClick={openQueueDrawer}
-              emptyText="No queues match the current filter."
+              emptyText={wt("queues.emptyFilter")}
             />
           )
         ) : activeTab === "exchanges" ? (
           <ResourceTable
-            title="Exchanges"
+            title={wt("exchanges.title")}
             filter={exchangeFilter}
-            filterPlaceholder="Filter exchanges or type..."
+            filterPlaceholder={wt("exchanges.filterPlaceholder")}
             onFilterChange={setExchangeFilter}
-            summary={`${filteredExchanges.length} exchanges · ${bindings.length} bindings`}
+            summary={wt("exchanges.summary", {
+              exchanges: filteredExchanges.length,
+              bindings: bindings.length,
+            })}
             actions={
               <>
                 <Button size="sm" onClick={() => setNewBindingOpen(true)}>
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>Add Binding</span>
+                  <span>{wt("btn.addBinding")}</span>
                 </Button>
                 <IconButton
                   subtle
                   onClick={() => void loadAll()}
-                  title="Refresh exchanges"
-                  aria-label="Refresh exchanges"
+                  title={wt("action.refreshExchanges")}
+                  aria-label={wt("action.refreshExchanges")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
@@ -1255,14 +1276,14 @@ await ch.consume("${sampleQueue}", (msg) => {
             columns={[
               {
                 key: "name",
-                header: "Exchange",
+                header: wt("col.exchange"),
                 render: (ex) => (
                   <span className="font-semibold text-ink">{displayExchangeName(ex.name)}</span>
                 ),
               },
               {
                 key: "type",
-                header: "Type",
+                header: wt("col.type"),
                 width: "110px",
                 render: (ex) => (
                   <span className="text-[11px] font-mono px-2 py-0.5 rounded-[5px] bg-subtle border border-line text-ink">
@@ -1272,7 +1293,7 @@ await ch.consume("${sampleQueue}", (msg) => {
               },
               {
                 key: "flags",
-                header: "Features",
+                header: wt("col.features"),
                 render: (ex) => (
                   <div className="flex items-center gap-1">
                     {ex.durable && (
@@ -1287,7 +1308,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                     )}
                     {ex.built_in && (
                       <span className="text-[10.5px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-faint">
-                        built-in
+                        {wt("badge.builtIn")}
                       </span>
                     )}
                   </div>
@@ -1295,12 +1316,12 @@ await ch.consume("${sampleQueue}", (msg) => {
               },
               {
                 key: "bindings",
-                header: "Bindings",
+                header: wt("col.bindings"),
                 width: "100px",
                 align: "right",
                 render: (ex) =>
                   ex.name === "" ? (
-                    <span className="text-faint">implicit</span>
+                    <span className="text-faint">{wt("badge.implicit")}</span>
                   ) : (
                     ex.bindings.toLocaleString()
                   ),
@@ -1310,7 +1331,7 @@ await ch.consume("${sampleQueue}", (msg) => {
             rowKey={(ex) => ex.name || "__default__"}
             selectedKey={selectedExchange ? selectedExchange.name || "__default__" : null}
             onRowClick={openExchangeDrawer}
-            emptyText="No exchanges match the current filter."
+            emptyText={wt("exchanges.emptyFilter")}
           />
         ) : activeTab === "publish" ? (
           <div className="flex-1 flex flex-col gap-3 min-w-0 min-h-0 overflow-hidden">
@@ -1321,7 +1342,7 @@ await ch.consume("${sampleQueue}", (msg) => {
             >
               <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Exchange</span>
+                  <span className="text-[11.5px] text-muted">{wt("field.exchange")}</span>
                   <select
                     value={pubExchange}
                     onChange={(e) => {
@@ -1339,29 +1360,29 @@ await ch.consume("${sampleQueue}", (msg) => {
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Routing Key</span>
+                  <span className="text-[11.5px] text-muted">{wt("field.routingKey")}</span>
                   <input
                     type="text"
                     value={pubRoutingKey}
                     onChange={(e) => setPubRoutingKey(e.target.value)}
-                    placeholder="order.created.us (or queue name for default)"
+                    placeholder={wt("placeholder.pubRoutingKey")}
                     className="field-input font-mono text-[12px]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Delivery Mode</span>
+                  <span className="text-[11.5px] text-muted">{wt("field.deliveryMode")}</span>
                   <select
                     value={pubDeliveryMode}
                     onChange={(e) => setPubDeliveryMode(Number(e.target.value) as 1 | 2)}
                     className="field-input font-mono text-[12px]"
                   >
-                    <option value={2}>Persistent (2)</option>
-                    <option value={1}>Transient (1)</option>
+                    <option value={2}>{wt("deliveryMode.persistent")}</option>
+                    <option value={1}>{wt("deliveryMode.transient")}</option>
                   </select>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <label className="flex flex-col gap-1">
-                    <span className="text-[11.5px] text-muted">Content-Type</span>
+                    <span className="text-[11.5px] text-muted">{wt("field.contentType")}</span>
                     <input
                       type="text"
                       value={pubContentType}
@@ -1370,12 +1391,12 @@ await ch.consume("${sampleQueue}", (msg) => {
                     />
                   </label>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[11.5px] text-muted">TTL (ms)</span>
+                    <span className="text-[11.5px] text-muted">{wt("field.ttlMs")}</span>
                     <input
                       type="text"
                       value={pubExpiration}
                       onChange={(e) => setPubExpiration(e.target.value)}
-                      placeholder="optional"
+                      placeholder={wt("placeholder.optional")}
                       className="field-input font-mono text-[12px]"
                     />
                   </label>
@@ -1384,7 +1405,7 @@ await ch.consume("${sampleQueue}", (msg) => {
 
               <div className="grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-3">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Payload</span>
+                  <span className="text-[11.5px] text-muted">{wt("field.payload")}</span>
                   <textarea
                     rows={3}
                     value={pubPayload}
@@ -1396,7 +1417,7 @@ await ch.consume("${sampleQueue}", (msg) => {
 
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11.5px] text-muted">Headers</span>
+                    <span className="text-[11.5px] text-muted">{wt("field.headers")}</span>
                     <Button
                       size="xs"
                       variant="subtle"
@@ -1405,7 +1426,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                       }
                     >
                       <Plus className="w-3 h-3" />
-                      <span>Header</span>
+                      <span>{wt("btn.addHeaderShort")}</span>
                     </Button>
                   </div>
                   <div className="flex flex-col gap-1.5 max-h-[76px] overflow-y-auto">
@@ -1413,7 +1434,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                       <div key={h.id} className="grid grid-cols-[1fr_1fr_auto] gap-1 items-center">
                         <input
                           type="text"
-                          placeholder="key"
+                          placeholder={wt("placeholder.key")}
                           value={h.key}
                           onChange={(e) =>
                             setPubHeaders((prev) =>
@@ -1424,7 +1445,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                         />
                         <input
                           type="text"
-                          placeholder="value"
+                          placeholder={wt("placeholder.value")}
                           value={h.value}
                           onChange={(e) =>
                             setPubHeaders((prev) =>
@@ -1436,7 +1457,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                         <IconButton
                           subtle
                           onClick={() => setPubHeaders((prev) => prev.filter((x) => x.id !== h.id))}
-                          aria-label="Remove header"
+                          aria-label={wt("aria.removeHeader")}
                         >
                           <Trash2 className="w-3 h-3" />
                         </IconButton>
@@ -1448,19 +1469,21 @@ await ch.consume("${sampleQueue}", (msg) => {
 
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11.5px] text-faint font-mono">
-                  Publishing to {displayExchangeName(pubExchange)} · routing_key=
-                  {pubRoutingKey || "(empty)"}
+                  {wt("publish.statusLine", {
+                    exchange: displayExchangeName(pubExchange),
+                    rk: pubRoutingKey || wt("display.empty"),
+                  })}
                 </span>
                 <Button type="submit" size="sm" variant="primary" disabled={publishing}>
                   <Send className="w-3.5 h-3.5" />
-                  <span>{publishing ? "Publishing..." : "Publish Message"}</span>
+                  <span>{publishing ? wt("btn.publishing") : wt("btn.publishMessage")}</span>
                 </Button>
               </div>
             </form>
 
             {/* Recent Broker Activity */}
             <LiveStreamDeck
-              channelTitle="Exchanges"
+              channelTitle={wt("activity.channelTitle")}
               channels={activityChannels}
               selectedChannel={activityChannel}
               onSelectChannel={(id) => setActivityChannel(id)}
@@ -1476,13 +1499,13 @@ await ch.consume("${sampleQueue}", (msg) => {
               events={streamEvents}
               selectedEventId={selectedActivity ? String(selectedActivity.seq) : null}
               onSelectEvent={(ev) => setSelectedActivity(activityById.get(ev.id) ?? null)}
-              emptyText="No broker activity recorded yet. Publish a message above or click Seed Demo."
+              emptyText={wt("activity.empty")}
               streamActions={
                 <IconButton
                   subtle
                   onClick={() => void loadAll()}
-                  title="Refresh activity"
-                  aria-label="Refresh activity"
+                  title={wt("action.refreshActivity")}
+                  aria-label={wt("action.refreshActivity")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
@@ -1495,7 +1518,7 @@ await ch.consume("${sampleQueue}", (msg) => {
               {/* Broker Metrics KPI Strip */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Exchanges / Bindings</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.exchangesBindings")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {overview?.exchanges ?? exchanges.length}{" "}
                     <span className="text-[12px] font-normal text-muted">
@@ -1504,13 +1527,13 @@ await ch.consume("${sampleQueue}", (msg) => {
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Queues</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.queues")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {overview?.queues ?? queues.length}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Ready / Unacked</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.readyUnacked")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {(overview?.ready ?? 0).toLocaleString()}{" "}
                     <span className="text-[12px] font-normal text-muted">
@@ -1519,7 +1542,9 @@ await ch.consume("${sampleQueue}", (msg) => {
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Connections / Consumers</div>
+                  <div className="text-[11.5px] text-muted">
+                    {wt("metric.connectionsConsumers")}
+                  </div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {overview?.connections ?? service.metrics.connections}{" "}
                     <span className="text-[12px] font-normal text-muted">
@@ -1532,11 +1557,8 @@ await ch.consume("${sampleQueue}", (msg) => {
               {/* One-click Seed Demo Card */}
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <div className="text-[13.5px] font-semibold text-ink">Quick Start Demo Topology</div>
-                  <div className="text-[12px] text-muted mt-0.5">
-                    Seed topic/fanout/DLX exchanges (orders.topic, notifications.fanout,
-                    dlx.dead-letters), bound queues, and sample JSON messages.
-                  </div>
+                  <div className="text-[13.5px] font-semibold text-ink">{wt("maint.title")}</div>
+                  <div className="text-[12px] text-muted mt-0.5">{wt("maint.desc")}</div>
                 </div>
                 <Button
                   size="sm"
@@ -1545,7 +1567,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                   onClick={() => void handleSeedDemo()}
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{seeding ? "Seeding..." : "Seed Demo"}</span>
+                  <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
                 </Button>
               </div>
 
@@ -1553,10 +1575,13 @@ await ch.consume("${sampleQueue}", (msg) => {
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <div className="text-[13.5px] font-semibold text-ink">Client Snippets</div>
+                    <div className="text-[13.5px] font-semibold text-ink">
+                      {wt("quickstart.title")}
+                    </div>
                     <div className="text-[12px] text-muted mt-0.5">
-                      Connect standard AMQP 0-9-1 drivers directly to{" "}
-                      <span className="font-mono text-ink">{brokerAddr}</span>.
+                      {wt("quickstart.descPrefix")}
+                      <span className="font-mono text-ink">{brokerAddr}</span>
+                      {wt("quickstart.descSuffix")}
                     </div>
                   </div>
                   <SegmentedTabs
@@ -1580,24 +1605,32 @@ await ch.consume("${sampleQueue}", (msg) => {
               {/* Active Connections */}
               <div className="flex flex-col gap-2">
                 <div className="text-[12.5px] font-semibold text-ink">
-                  Active AMQP Connections ({connections.length})
+                  {wt("conns.title", { count: connections.length })}
                 </div>
                 <StructuredTable
                   columns={[
-                    { key: "id", header: "ID", width: "60px", render: (c) => `#${c.id}` },
-                    { key: "addr", header: "Remote", render: (c) => c.remote_addr },
-                    { key: "user", header: "User", render: (c) => c.username || "(anon)" },
-                    { key: "product", header: "Client", render: (c) => c.client_product || "-" },
+                    { key: "id", header: wt("col.id"), width: "60px", render: (c) => `#${c.id}` },
+                    { key: "addr", header: wt("col.remote"), render: (c) => c.remote_addr },
+                    {
+                      key: "user",
+                      header: wt("col.user"),
+                      render: (c) => c.username || wt("display.anon"),
+                    },
+                    {
+                      key: "product",
+                      header: wt("col.client"),
+                      render: (c) => c.client_product || "-",
+                    },
                     {
                       key: "ch",
-                      header: "Channels",
+                      header: wt("col.channels"),
                       width: "90px",
                       align: "right",
                       render: (c) => c.channels,
                     },
                     {
                       key: "cons",
-                      header: "Consumers",
+                      header: wt("col.consumers"),
                       width: "96px",
                       align: "right",
                       render: (c) => c.consumers,
@@ -1605,14 +1638,14 @@ await ch.consume("${sampleQueue}", (msg) => {
                   ]}
                   rows={connections}
                   rowKey={(c) => String(c.id)}
-                  emptyText="No active AMQP client connections."
+                  emptyText={wt("conns.empty")}
                 />
               </div>
 
               {/* Runtime Properties */}
               <KeyValueTable
-                keyHeader="Broker Runtime Property"
-                valueHeader="Value"
+                keyHeader={wt("runtime.property")}
+                valueHeader={t("common.value")}
                 rows={runtimeRows}
               />
             </div>
@@ -1624,10 +1657,14 @@ await ch.consume("${sampleQueue}", (msg) => {
       <SlideDrawer
         open={selectedQueue !== null}
         size="lg"
-        title={selectedQueue ? selectedQueue.name : "Queue"}
+        title={selectedQueue ? selectedQueue.name : wt("drawer.queueTitle")}
         subtitle={
           selectedQueue
-            ? `Ready ${selectedQueue.ready} · Unacked ${selectedQueue.unacked} · Consumers ${selectedQueue.consumers}`
+            ? wt("drawer.queueSubtitle", {
+                ready: selectedQueue.ready,
+                unacked: selectedQueue.unacked,
+                consumers: selectedQueue.consumers,
+              })
             : undefined
         }
         headerActions={
@@ -1639,7 +1676,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 disabled={peekLoading}
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>Peek</span>
+                <span>{wt("btn.peek")}</span>
               </Button>
               <Button
                 size="xs"
@@ -1647,7 +1684,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 disabled={selectedQueue.ready === 0}
               >
                 <Eraser className="w-3 h-3" />
-                <span>Purge</span>
+                <span>{wt("btn.purge")}</span>
               </Button>
               <Button
                 size="xs"
@@ -1655,7 +1692,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 onClick={() => setConfirmDeleteQueue(selectedQueue.name)}
               >
                 <Trash2 className="w-3 h-3" />
-                <span>Delete</span>
+                <span>{t("common.delete")}</span>
               </Button>
             </>
           )
@@ -1665,8 +1702,8 @@ await ch.consume("${sampleQueue}", (msg) => {
         {selectedQueue && (
           <div className="flex flex-col gap-5">
             <KeyValueTable
-              keyHeader="Queue Property"
-              valueHeader="Value"
+              keyHeader={wt("drawer.queueProperty")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "durable", value: String(selectedQueue.durable) },
                 { key: "exclusive", value: String(selectedQueue.exclusive) },
@@ -1696,19 +1733,19 @@ await ch.consume("${sampleQueue}", (msg) => {
             {/* Bindings on this queue */}
             <div className="flex flex-col gap-2">
               <div className="text-[12px] font-semibold text-ink">
-                Bindings ({selectedQueueBindings.length})
+                {wt("drawer.bindingsCount", { count: selectedQueueBindings.length })}
               </div>
               <StructuredTable
                 columns={[
                   {
                     key: "ex",
-                    header: "Exchange",
+                    header: wt("col.exchange"),
                     render: (b) => displayExchangeName(b.exchange),
                   },
                   {
                     key: "rk",
-                    header: "Routing Key",
-                    render: (b) => b.routing_key || "(empty)",
+                    header: wt("col.routingKey"),
+                    render: (b) => b.routing_key || wt("display.empty"),
                   },
                   {
                     key: "act",
@@ -1719,8 +1756,8 @@ await ch.consume("${sampleQueue}", (msg) => {
                       <IconButton
                         subtle
                         onClick={() => void handleUnbindQueue(b)}
-                        title="Unbind"
-                        aria-label="Unbind"
+                        title={wt("action.unbind")}
+                        aria-label={wt("action.unbind")}
                       >
                         <Unlink className="w-3.5 h-3.5 text-err" />
                       </IconButton>
@@ -1729,7 +1766,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 ]}
                 rows={selectedQueueBindings}
                 rowKey={(b, i) => `${b.exchange}:${b.routing_key}:${i}`}
-                emptyText="No explicit bindings (still routable via default exchange using queue name)."
+                emptyText={wt("drawer.noQueueBindings")}
               />
               <form
                 onSubmit={(e) => {
@@ -1753,12 +1790,12 @@ await ch.consume("${sampleQueue}", (msg) => {
                   type="text"
                   value={qBindRK}
                   onChange={(e) => setQBindRK(e.target.value)}
-                  placeholder="routing.key"
+                  placeholder={wt("dock.routingKeyPlaceholder")}
                   className="field-input font-mono text-[12px] h-7 !py-0"
                 />
                 <Button type="submit" size="sm">
                   <Link2 className="w-3 h-3" />
-                  <span>Bind</span>
+                  <span>{wt("btn.bind")}</span>
                 </Button>
               </form>
             </div>
@@ -1767,13 +1804,13 @@ await ch.consume("${sampleQueue}", (msg) => {
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold text-ink">
-                  Peek Messages ({peekMessages.length}) — non-destructive
+                  {wt("drawer.peekTitle", { count: peekMessages.length })}
                 </span>
-                {peekLoading && <span className="text-[11px] text-faint">Loading...</span>}
+                {peekLoading && <span className="text-[11px] text-faint">{wt("drawer.loading")}</span>}
               </div>
               {peekMessages.length === 0 ? (
                 <div className="border border-line rounded-[8px] px-4 py-6 text-center text-[12.5px] text-faint bg-surface">
-                  Queue has no ready messages to peek.
+                  {wt("drawer.noReadyMessages")}
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -1798,7 +1835,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                             </span>
                             {msg.redelivered && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-err-soft text-err">
-                                redelivered
+                                {wt("badge.redelivered")}
                               </span>
                             )}
                           </div>
@@ -1817,8 +1854,8 @@ await ch.consume("${sampleQueue}", (msg) => {
                             {msg.properties.headers &&
                               Object.keys(msg.properties.headers).length > 0 && (
                                 <KeyValueTable
-                                  keyHeader="Header"
-                                  valueHeader="Value"
+                                  keyHeader={wt("drawer.headerCol")}
+                                  valueHeader={t("common.value")}
                                   rows={Object.entries(msg.properties.headers).map(([k, v]) => ({
                                     key: k,
                                     value: typeof v === "object" ? JSON.stringify(v) : String(v),
@@ -1841,10 +1878,17 @@ await ch.consume("${sampleQueue}", (msg) => {
       <SlideDrawer
         open={selectedExchange !== null}
         size="lg"
-        title={selectedExchange ? displayExchangeName(selectedExchange.name) : "Exchange"}
+        title={
+          selectedExchange
+            ? displayExchangeName(selectedExchange.name)
+            : wt("drawer.exchangeTitle")
+        }
         subtitle={
           selectedExchange
-            ? `Type: ${selectedExchange.type} · Bindings: ${selectedExchangeBindings.length}`
+            ? wt("drawer.exchangeSubtitle", {
+                type: selectedExchange.type,
+                count: selectedExchangeBindings.length,
+              })
             : undefined
         }
         headerActions={
@@ -1856,7 +1900,7 @@ await ch.consume("${sampleQueue}", (msg) => {
               onClick={() => setConfirmDeleteExchange(selectedExchange.name)}
             >
               <Trash2 className="w-3 h-3" />
-              <span>Delete</span>
+              <span>{t("common.delete")}</span>
             </Button>
           )
         }
@@ -1865,8 +1909,8 @@ await ch.consume("${sampleQueue}", (msg) => {
         {selectedExchange && (
           <div className="flex flex-col gap-5">
             <KeyValueTable
-              keyHeader="Exchange Property"
-              valueHeader="Value"
+              keyHeader={wt("drawer.exchangeProperty")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "name", value: displayExchangeName(selectedExchange.name) },
                 { key: "type", value: selectedExchange.type },
@@ -1878,19 +1922,19 @@ await ch.consume("${sampleQueue}", (msg) => {
 
             <div className="flex flex-col gap-2">
               <div className="text-[12px] font-semibold text-ink">
-                Bindings ({selectedExchangeBindings.length})
+                {wt("drawer.bindingsCount", { count: selectedExchangeBindings.length })}
               </div>
               <StructuredTable
                 columns={[
-                  { key: "q", header: "Queue", render: (b) => b.queue },
+                  { key: "q", header: wt("col.queue"), render: (b) => b.queue },
                   {
                     key: "rk",
-                    header: "Routing Key",
-                    render: (b) => b.routing_key || "(empty)",
+                    header: wt("col.routingKey"),
+                    render: (b) => b.routing_key || wt("display.empty"),
                   },
                   {
                     key: "args",
-                    header: "Arguments",
+                    header: wt("col.arguments"),
                     render: (b) =>
                       b.arguments && Object.keys(b.arguments).length > 0
                         ? JSON.stringify(b.arguments)
@@ -1905,8 +1949,8 @@ await ch.consume("${sampleQueue}", (msg) => {
                       <IconButton
                         subtle
                         onClick={() => void handleUnbindQueue(b)}
-                        title="Unbind"
-                        aria-label="Unbind"
+                        title={wt("action.unbind")}
+                        aria-label={wt("action.unbind")}
                       >
                         <Unlink className="w-3.5 h-3.5 text-err" />
                       </IconButton>
@@ -1917,8 +1961,8 @@ await ch.consume("${sampleQueue}", (msg) => {
                 rowKey={(b, i) => `${b.queue}:${b.routing_key}:${i}`}
                 emptyText={
                   selectedExchange.name === ""
-                    ? "The default direct exchange implicitly routes every routing key to the queue with the same name."
-                    : "No queues bound to this exchange yet."
+                    ? wt("drawer.defaultExchangeEmpty")
+                    : wt("drawer.noExchangeBindings")
                 }
               />
 
@@ -1946,12 +1990,12 @@ await ch.consume("${sampleQueue}", (msg) => {
                     type="text"
                     value={exBindRK}
                     onChange={(e) => setExBindRK(e.target.value)}
-                    placeholder="routing.key"
+                    placeholder={wt("dock.routingKeyPlaceholder")}
                     className="field-input font-mono text-[12px] h-7 !py-0"
                   />
                   <Button type="submit" size="sm">
                     <Link2 className="w-3 h-3" />
-                    <span>Bind</span>
+                    <span>{wt("btn.bind")}</span>
                   </Button>
                 </form>
               )}
@@ -1967,7 +2011,7 @@ await ch.consume("${sampleQueue}", (msg) => {
         title={
           selectedActivity
             ? `${selectedActivity.event.toUpperCase()} · ${displayExchangeName(selectedActivity.exchange)}`
-            : "Broker Event"
+            : wt("drawer.eventTitle")
         }
         subtitle={
           selectedActivity ? new Date(selectedActivity.timestamp).toISOString() : undefined
@@ -1976,7 +2020,7 @@ await ch.consume("${sampleQueue}", (msg) => {
           selectedActivity && (
             <Button size="xs" onClick={() => onCopy(selectedActivity.payload)}>
               <Copy className="w-3 h-3" />
-              <span>Copy Payload</span>
+              <span>{wt("btn.copyPayload")}</span>
             </Button>
           )
         }
@@ -1985,13 +2029,19 @@ await ch.consume("${sampleQueue}", (msg) => {
         {selectedActivity && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Event Field"
-              valueHeader="Value"
+              keyHeader={wt("drawer.eventField")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "event", value: selectedActivity.event },
                 { key: "exchange", value: displayExchangeName(selectedActivity.exchange) },
-                { key: "routing_key", value: selectedActivity.routing_key || "(empty)" },
-                { key: "routed_queue", value: selectedActivity.queue || "(unrouted)" },
+                {
+                  key: "routing_key",
+                  value: selectedActivity.routing_key || wt("display.empty"),
+                },
+                {
+                  key: "routed_queue",
+                  value: selectedActivity.queue || wt("display.unrouted"),
+                },
                 { key: "delivery_mode", value: String(selectedActivity.delivery_mode || 1) },
                 { key: "content_type", value: selectedActivity.content_type || "-" },
                 { key: "size", value: formatBytes(selectedActivity.size) },
@@ -2000,15 +2050,19 @@ await ch.consume("${sampleQueue}", (msg) => {
             />
             {selectedActivity.headers && Object.keys(selectedActivity.headers).length > 0 && (
               <KeyValueTable
-                keyHeader="Header"
-                valueHeader="Value"
+                keyHeader={wt("drawer.headerCol")}
+                valueHeader={t("common.value")}
                 rows={Object.entries(selectedActivity.headers).map(([k, v]) => ({
                   key: k,
                   value: typeof v === "object" ? JSON.stringify(v) : String(v),
                 }))}
               />
             )}
-            <JsonCodeBlock label="Payload" value={selectedActivity.payload} onCopy={onCopy} />
+            <JsonCodeBlock
+              label={wt("drawer.payloadLabel")}
+              value={selectedActivity.payload}
+              onCopy={onCopy}
+            />
           </div>
         )}
       </SlideDrawer>
@@ -2017,19 +2071,19 @@ await ch.consume("${sampleQueue}", (msg) => {
       <SlideDrawer
         open={newQueueOpen}
         size="sm"
-        title="New Queue"
+        title={wt("btn.newQueue")}
         subtitle={brokerAddr}
         onClose={() => setNewQueueOpen(false)}
         footer={
           <>
-            <Button onClick={() => setNewQueueOpen(false)}>Cancel</Button>
+            <Button onClick={() => setNewQueueOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="rabbitmq-new-queue-form"
               variant="primary"
               disabled={creatingQueue}
             >
-              {creatingQueue ? "Declaring..." : "Declare Queue"}
+              {creatingQueue ? wt("btn.declaring") : wt("btn.declareQueue")}
             </Button>
           </>
         }
@@ -2040,9 +2094,7 @@ await ch.consume("${sampleQueue}", (msg) => {
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">
-              Queue Name (blank to auto-generate)
-            </span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.queueNameAuto")}</span>
             <input
               autoFocus
               type="text"
@@ -2060,7 +2112,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 checked={nqDurable}
                 onChange={(e) => setNqDurable(e.target.checked)}
               />
-              <span>Durable</span>
+              <span>{wt("field.durable")}</span>
             </label>
             <label className="inline-flex items-center gap-2 text-[12.5px] text-ink cursor-pointer">
               <input
@@ -2068,14 +2120,12 @@ await ch.consume("${sampleQueue}", (msg) => {
                 checked={nqAutoDelete}
                 onChange={(e) => setNqAutoDelete(e.target.checked)}
               />
-              <span>Auto-Delete</span>
+              <span>{wt("field.autoDelete")}</span>
             </label>
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">
-              x-dead-letter-exchange (optional)
-            </span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.dlxOptional")}</span>
             <input
               type="text"
               placeholder="dlx.dead-letters"
@@ -2086,9 +2136,7 @@ await ch.consume("${sampleQueue}", (msg) => {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">
-              x-dead-letter-routing-key (optional)
-            </span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.dlxRkOptional")}</span>
             <input
               type="text"
               placeholder="orders.dead"
@@ -2099,9 +2147,7 @@ await ch.consume("${sampleQueue}", (msg) => {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">
-              x-message-ttl ms (optional)
-            </span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.ttlOptional")}</span>
             <input
               type="number"
               min={0}
@@ -2118,19 +2164,19 @@ await ch.consume("${sampleQueue}", (msg) => {
       <SlideDrawer
         open={newExchangeOpen}
         size="sm"
-        title="New Exchange"
+        title={wt("btn.newExchange")}
         subtitle={brokerAddr}
         onClose={() => setNewExchangeOpen(false)}
         footer={
           <>
-            <Button onClick={() => setNewExchangeOpen(false)}>Cancel</Button>
+            <Button onClick={() => setNewExchangeOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="rabbitmq-new-exchange-form"
               variant="primary"
               disabled={creatingExchange}
             >
-              {creatingExchange ? "Declaring..." : "Declare Exchange"}
+              {creatingExchange ? wt("btn.declaring") : wt("btn.declareExchange")}
             </Button>
           </>
         }
@@ -2141,7 +2187,7 @@ await ch.consume("${sampleQueue}", (msg) => {
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Exchange Name</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.exchangeName")}</span>
             <input
               autoFocus
               type="text"
@@ -2153,7 +2199,7 @@ await ch.consume("${sampleQueue}", (msg) => {
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Type</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.type")}</span>
             <select
               value={neType}
               onChange={(e) =>
@@ -2174,7 +2220,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 checked={neDurable}
                 onChange={(e) => setNeDurable(e.target.checked)}
               />
-              <span>Durable</span>
+              <span>{wt("field.durable")}</span>
             </label>
             <label className="inline-flex items-center gap-2 text-[12.5px] text-ink cursor-pointer">
               <input
@@ -2182,7 +2228,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 checked={neAutoDelete}
                 onChange={(e) => setNeAutoDelete(e.target.checked)}
               />
-              <span>Auto-Delete</span>
+              <span>{wt("field.autoDelete")}</span>
             </label>
           </div>
         </form>
@@ -2192,12 +2238,12 @@ await ch.consume("${sampleQueue}", (msg) => {
       <SlideDrawer
         open={newBindingOpen}
         size="md"
-        title="Add Binding"
-        subtitle="Route messages from an exchange to a queue"
+        title={wt("btn.addBinding")}
+        subtitle={wt("drawer.addBindingSubtitle")}
         onClose={() => setNewBindingOpen(false)}
         footer={
           <>
-            <Button onClick={() => setNewBindingOpen(false)}>Cancel</Button>
+            <Button onClick={() => setNewBindingOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="rabbitmq-new-binding-form"
@@ -2205,7 +2251,7 @@ await ch.consume("${sampleQueue}", (msg) => {
               disabled={creatingBinding || !nbExchange || !nbQueue}
             >
               <Link2 className="w-3.5 h-3.5" />
-              <span>{creatingBinding ? "Binding..." : "Bind Queue"}</span>
+              <span>{creatingBinding ? wt("btn.binding") : wt("btn.bindQueue")}</span>
             </Button>
           </>
         }
@@ -2216,7 +2262,7 @@ await ch.consume("${sampleQueue}", (msg) => {
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Exchange</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.exchange")}</span>
             <select
               value={nbExchange}
               onChange={(e) => setNbExchange(e.target.value)}
@@ -2231,14 +2277,14 @@ await ch.consume("${sampleQueue}", (msg) => {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Destination Queue</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.destQueue")}</span>
             <select
               value={nbQueue}
               onChange={(e) => setNbQueue(e.target.value)}
               className="field-input font-mono"
             >
               {queues.length === 0 ? (
-                <option value="">No queues declared</option>
+                <option value="">{wt("field.noQueuesDeclared")}</option>
               ) : (
                 queues.map((q) => (
                   <option key={q.name} value={q.name}>
@@ -2250,10 +2296,12 @@ await ch.consume("${sampleQueue}", (msg) => {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Routing Key Pattern</span>
+            <span className="text-[12px] font-medium text-muted">
+              {wt("field.routingKeyPattern")}
+            </span>
             <input
               type="text"
-              placeholder="order.created.* or order.#"
+              placeholder={wt("placeholder.routingKeyPattern")}
               value={nbRoutingKey}
               onChange={(e) => setNbRoutingKey(e.target.value)}
               className="field-input font-mono"
@@ -2263,7 +2311,9 @@ await ch.consume("${sampleQueue}", (msg) => {
           {exchanges.find((x) => x.name === nbExchange)?.type === "headers" && (
             <div className="flex flex-col gap-2 border border-line rounded-[8px] p-3 bg-subtle">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-ink">Headers Matching</span>
+                <span className="text-[12px] font-medium text-ink">
+                  {wt("field.headersMatching")}
+                </span>
                 <select
                   value={nbMatchMode}
                   onChange={(e) => setNbMatchMode(e.target.value as "all" | "any")}
@@ -2277,7 +2327,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 <div key={h.id} className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-center">
                   <input
                     type="text"
-                    placeholder="header-key"
+                    placeholder={wt("placeholder.headerKey")}
                     value={h.key}
                     onChange={(e) =>
                       setNbHeaders((prev) =>
@@ -2288,7 +2338,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                   />
                   <input
                     type="text"
-                    placeholder="value"
+                    placeholder={wt("placeholder.value")}
                     value={h.value}
                     onChange={(e) =>
                       setNbHeaders((prev) =>
@@ -2300,7 +2350,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                   <IconButton
                     subtle
                     onClick={() => setNbHeaders((prev) => prev.filter((x) => x.id !== h.id))}
-                    aria-label="Remove header predicate"
+                    aria-label={wt("aria.removeHeaderPredicate")}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </IconButton>
@@ -2313,7 +2363,7 @@ await ch.consume("${sampleQueue}", (msg) => {
                 }
               >
                 <Plus className="w-3 h-3" />
-                <span>Add Header Predicate</span>
+                <span>{wt("btn.addHeaderPredicate")}</span>
               </Button>
             </div>
           )}
@@ -2323,18 +2373,18 @@ await ch.consume("${sampleQueue}", (msg) => {
       {/* Delete Queue Confirmation Modal */}
       <Modal
         open={confirmDeleteQueue !== null}
-        title="Delete Queue"
+        title={wt("modal.deleteQueueTitle")}
         onClose={() => !deletingQueue && setConfirmDeleteQueue(null)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Permanently delete queue{" "}
-            <strong className="font-mono text-ink">{confirmDeleteQueue}</strong>, its bindings, and
-            all queued messages?
+            {wt("modal.deleteQueuePrefix")}
+            <strong className="font-mono text-ink">{confirmDeleteQueue}</strong>
+            {wt("modal.deleteQueueSuffix")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button disabled={deletingQueue} onClick={() => setConfirmDeleteQueue(null)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -2342,7 +2392,7 @@ await ch.consume("${sampleQueue}", (msg) => {
               onClick={() => confirmDeleteQueue && void handleDeleteQueue(confirmDeleteQueue)}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{deletingQueue ? "Deleting..." : "Delete Queue"}</span>
+              <span>{deletingQueue ? t("common.deleting") : wt("modal.deleteQueueTitle")}</span>
             </Button>
           </div>
         </div>
@@ -2351,18 +2401,18 @@ await ch.consume("${sampleQueue}", (msg) => {
       {/* Delete Exchange Confirmation Modal */}
       <Modal
         open={confirmDeleteExchange !== null}
-        title="Delete Exchange"
+        title={wt("modal.deleteExchangeTitle")}
         onClose={() => !deletingExchange && setConfirmDeleteExchange(null)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Permanently delete exchange{" "}
-            <strong className="font-mono text-ink">{confirmDeleteExchange}</strong> and all of its
-            bindings?
+            {wt("modal.deleteExchangePrefix")}
+            <strong className="font-mono text-ink">{confirmDeleteExchange}</strong>
+            {wt("modal.deleteExchangeSuffix")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button disabled={deletingExchange} onClick={() => setConfirmDeleteExchange(null)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -2372,7 +2422,9 @@ await ch.consume("${sampleQueue}", (msg) => {
               }
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{deletingExchange ? "Deleting..." : "Delete Exchange"}</span>
+              <span>
+                {deletingExchange ? t("common.deleting") : wt("modal.deleteExchangeTitle")}
+              </span>
             </Button>
           </div>
         </div>

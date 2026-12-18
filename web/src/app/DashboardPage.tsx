@@ -22,6 +22,7 @@ import {
   StatusDot,
   StatusPill,
 } from "@/components/ui";
+import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
 
 // --- Self-Monitoring Dashboard API Types ---
@@ -138,26 +139,9 @@ interface SelfDashboardResponse {
 type EngineMetricKey = "ops_per_sec" | "storage_bytes" | "items" | "connections" | "errors_total";
 type TimeWindowKey = "15m" | "1h" | "6h" | "24h" | "7d" | "all";
 
-const ENGINE_METRIC_TABS: Array<{ id: EngineMetricKey; label: string }> = [
-  { id: "ops_per_sec", label: "Ops/s" },
-  { id: "storage_bytes", label: "Storage" },
-  { id: "items", label: "Items" },
-  { id: "connections", label: "Connections" },
-  { id: "errors_total", label: "Errors" },
-];
-
-const TIME_WINDOW_TABS: Array<{ id: TimeWindowKey; label: string }> = [
-  { id: "15m", label: "15m" },
-  { id: "1h", label: "1h" },
-  { id: "6h", label: "6h" },
-  { id: "24h", label: "24h" },
-  { id: "7d", label: "7d" },
-  { id: "all", label: "All" },
-];
-
-function formatRetentionHours(hours?: number): string {
+function formatRetentionHours(hours: number | undefined, offLabel: string): string {
   if (hours === undefined || hours === null || Number.isNaN(hours)) return "7d";
-  if (hours <= 0) return "Off";
+  if (hours <= 0) return offLabel;
   if (hours % 24 === 0) return `${hours / 24}d`;
   return `${hours}h`;
 }
@@ -399,6 +383,7 @@ function AreaTrendChart({
   warming?: boolean;
   integer?: boolean;
 }) {
+  const { t } = useI18n();
   const gradId = useId().replace(/:/g, "");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -417,17 +402,17 @@ function AreaTrendChart({
         <div className="flex items-center justify-between text-[12px]">
           <span className="font-medium text-ink">{title}</span>
           <span className="font-mono text-[11px] text-faint tnum">
-            {warming ? "Collecting initial sample..." : "No samples"}
+            {warming ? t("dashboard.collectingSample") : t("dashboard.noSamples")}
           </span>
         </div>
         <div className="h-[132px] rounded-[8px] border border-line bg-subtle grid place-items-center text-[12px] text-faint">
           {warming ? (
             <span className="inline-flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Waiting for first telemetry scrape...</span>
+              <span>{t("dashboard.waitingTelemetry")}</span>
             </span>
           ) : (
-            "No samples recorded yet."
+            t("dashboard.noSamplesYet")
           )}
         </div>
       </div>
@@ -533,7 +518,7 @@ function AreaTrendChart({
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-[132px] select-none block"
           role="img"
-          aria-label={`${title} trend chart`}
+          aria-label={t("dashboard.trendChartAria", { title })}
         >
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -695,6 +680,7 @@ function MultiEngineTrendChart({
   selectedKey: string | null;
   onSelectKey: (key: string | null) => void;
 }) {
+  const { t } = useI18n();
   const gradId = useId().replace(/:/g, "");
   const [hoverTs, setHoverTs] = useState<number | null>(null);
 
@@ -726,10 +712,10 @@ function MultiEngineTrendChart({
         {warming ? (
           <span className="inline-flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            <span>Collecting initial engine telemetry...</span>
+            <span>{t("dashboard.collectingEngineTelemetry")}</span>
           </span>
         ) : (
-          "No engine samples recorded yet."
+          t("dashboard.noEngineSamples")
         )}
       </div>
     );
@@ -849,7 +835,7 @@ function MultiEngineTrendChart({
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-[226px] select-none block"
           role="img"
-          aria-label="Per-engine telemetry trend chart"
+          aria-label={t("dashboard.engineTrendChartAria")}
         >
           {visibleSeries.length === 1 && (
             <defs>
@@ -1057,6 +1043,28 @@ export function DashboardPage({
   onCopy,
   onToast,
 }: DashboardPageProps) {
+  const { t } = useI18n();
+  const engineMetricTabs = useMemo<Array<{ id: EngineMetricKey; label: string }>>(
+    () => [
+      { id: "ops_per_sec", label: t("dashboard.metricOps") },
+      { id: "storage_bytes", label: t("dashboard.metricStorage") },
+      { id: "items", label: t("dashboard.metricItems") },
+      { id: "connections", label: t("dashboard.metricConnections") },
+      { id: "errors_total", label: t("dashboard.metricErrors") },
+    ],
+    [t],
+  );
+  const timeWindowTabs = useMemo<Array<{ id: TimeWindowKey; label: string }>>(
+    () => [
+      { id: "15m", label: "15m" },
+      { id: "1h", label: "1h" },
+      { id: "6h", label: "6h" },
+      { id: "24h", label: "24h" },
+      { id: "7d", label: "7d" },
+      { id: "all", label: t("dashboard.windowAll") },
+    ],
+    [t],
+  );
   const otlp = useMemo(() => services.find((s) => s.meta.type === "otlp") ?? null, [services]);
   const otlpRunning = otlp?.state === "running";
   const selfMonitorConfiguredOff =
@@ -1156,7 +1164,7 @@ export function DashboardPage({
 
   const handleEnableAndStartOtlp = async () => {
     if (!otlp) {
-      onToast("OTLP service is not registered in this namespace", true);
+      onToast(t("dashboard.otlpNotRegistered"), true);
       return;
     }
     setActionBusy("enable-start");
@@ -1169,7 +1177,7 @@ export function DashboardPage({
         });
       }
       await api.serviceAction(activeProject, "otlp", "start");
-      onToast("OTLP Telemetry started");
+      onToast(t("dashboard.otlpStarted"));
       warmupTriedRef.current = false;
       setWarming(true);
       await onRefreshAll();
@@ -1190,7 +1198,7 @@ export function DashboardPage({
         port: otlp.port,
         options: { ...(otlp.options ?? {}), self_monitor: true },
       });
-      onToast("Self-monitoring enabled");
+      onToast(t("dashboard.selfMonEnabled"));
       warmupTriedRef.current = false;
       setWarming(true);
       await onRefreshAll();
@@ -1279,10 +1287,10 @@ export function DashboardPage({
               </div>
               <div className="min-w-0">
                 <h1 className="m-0 text-[16px] font-semibold tracking-[-0.02em] text-ink">
-                  Self-Monitoring Dashboard
+                  {t("dashboard.title")}
                 </h1>
                 <div className="text-[12px] font-mono text-muted mt-0.5 tnum">
-                  OTLP Telemetry · {otlpAddr}
+                  {t("dashboard.guardStoppedSubtitle", { addr: otlpAddr })}
                 </div>
               </div>
             </div>
@@ -1290,9 +1298,11 @@ export function DashboardPage({
           </div>
 
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Enable and start the embedded <strong className="text-ink font-medium">OTLP Telemetry</strong>{" "}
-            engine to stream MidBox host metrics, per-engine throughput, internal traces, and
-            lifecycle logs into this dashboard.
+            {t("dashboard.guardStoppedDescPrefix")}
+            <strong className="text-ink font-medium">
+              {t("dashboard.guardStoppedDescHighlight")}
+            </strong>
+            {t("dashboard.guardStoppedDescSuffix")}
           </p>
 
           {otlp?.last_error && (
@@ -1313,17 +1323,19 @@ export function DashboardPage({
                 <Play className="w-3.5 h-3.5 fill-current" />
               )}
               <span>
-                {actionBusy === "enable-start" ? "Starting OTLP..." : "Enable & Start OTLP"}
+                {actionBusy === "enable-start"
+                  ? t("dashboard.startingOtlp")
+                  : t("dashboard.enableAndStartOtlp")}
               </span>
             </Button>
             {otlp && (
               <Button onClick={() => onConfigure(otlp)}>
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Configure OTLP</span>
+                <span>{t("dashboard.configureOtlp")}</span>
               </Button>
             )}
             <Button variant="subtle" onClick={() => onOpenService("otlp")}>
-              <span>Open OTLP</span>
+              <span>{t("dashboard.openOtlp")}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Button>
           </div>
@@ -1345,20 +1357,22 @@ export function DashboardPage({
               </div>
               <div className="min-w-0">
                 <h1 className="m-0 text-[16px] font-semibold tracking-[-0.02em] text-ink">
-                  Self-Monitoring Disabled
+                  {t("dashboard.guardDisabledTitle")}
                 </h1>
                 <div className="text-[12px] font-mono text-muted mt-0.5 tnum">
-                  OTLP running at {otlpAddr}
+                  {t("dashboard.guardDisabledSubtitle", { addr: otlpAddr })}
                 </div>
               </div>
             </div>
-            <StatusPill state="neutral" label="Self-Monitoring: Off" />
+            <StatusPill state="neutral" label={t("dashboard.guardDisabledBadge")} />
           </div>
 
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            OTLP Telemetry is running, but{" "}
-            <strong className="text-ink font-medium">MidBox Self-Monitoring</strong> is currently
-            disabled in OTLP options. Turn it on to begin scraping host and middleware telemetry.
+            {t("dashboard.guardDisabledDescPrefix")}
+            <strong className="text-ink font-medium">
+              {t("dashboard.guardDisabledDescHighlight")}
+            </strong>
+            {t("dashboard.guardDisabledDescSuffix")}
           </p>
 
           <div className="flex items-center gap-2 flex-wrap pt-1">
@@ -1373,17 +1387,19 @@ export function DashboardPage({
                 <Activity className="w-3.5 h-3.5" />
               )}
               <span>
-                {actionBusy === "enable-self-mon" ? "Enabling..." : "Enable Self-Monitoring"}
+                {actionBusy === "enable-self-mon"
+                  ? t("dashboard.enabling")
+                  : t("dashboard.enableSelfMon")}
               </span>
             </Button>
             {otlp && (
               <Button onClick={() => onConfigure(otlp)}>
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Configure OTLP</span>
+                <span>{t("dashboard.configureOtlp")}</span>
               </Button>
             )}
             <Button variant="subtle" onClick={() => onOpenService("otlp")}>
-              <span>Open OTLP</span>
+              <span>{t("dashboard.openOtlp")}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Button>
           </div>
@@ -1435,23 +1451,27 @@ export function DashboardPage({
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em] text-ink">
-              Self-Monitoring Dashboard
+              {t("dashboard.title")}
             </h1>
             <StatusPill
               state="running"
-              label={`Every ${scrapeSec}s · Retention ${formatRetentionHours(retentionHours)} · ${otlpAddr}`}
+              label={t("dashboard.statusBadge", {
+                sec: scrapeSec,
+                retention: formatRetentionHours(retentionHours, t("common.off")),
+                addr: otlpAddr,
+              })}
             />
             {isWarming && (
               <span className="inline-flex items-center gap-1.5 text-[11.5px] font-mono text-muted px-2 py-0.5 rounded-full bg-subtle border border-line">
                 <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Warming up...</span>
+                <span>{t("dashboard.warmingUp")}</span>
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
             <SegmentedTabs
-              items={TIME_WINDOW_TABS}
+              items={timeWindowTabs}
               value={timeWindow}
               onChange={(id) => setTimeWindow(id as TimeWindowKey)}
             />
@@ -1459,17 +1479,19 @@ export function DashboardPage({
               size="sm"
               variant={autoRefresh ? "default" : "subtle"}
               onClick={() => setAutoRefresh((v) => !v)}
-              title={autoRefresh ? "Pause 5s auto-refresh" : "Resume 5s auto-refresh"}
+              title={
+                autoRefresh ? t("dashboard.pauseAutoRefresh") : t("dashboard.resumeAutoRefresh")
+              }
             >
               {autoRefresh ? (
                 <>
                   <Pause className="w-3.5 h-3.5" />
-                  <span>Live 5s</span>
+                  <span>{t("dashboard.live5s")}</span>
                 </>
               ) : (
                 <>
                   <Play className="w-3.5 h-3.5" />
-                  <span>Paused</span>
+                  <span>{t("common.paused")}</span>
                 </>
               )}
             </Button>
@@ -1479,16 +1501,16 @@ export function DashboardPage({
               onClick={() => void fetchDashboard({ allowWarmupRetry: false })}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
+              <span>{t("common.refresh")}</span>
             </Button>
             <Button size="sm" onClick={() => onOpenService("otlp")}>
-              <span>Open OTLP</span>
+              <span>{t("dashboard.openOtlp")}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Button>
             {otlp && (
               <Button size="sm" onClick={() => onConfigure(otlp)}>
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Configure</span>
+                <span>{t("common.configure")}</span>
               </Button>
             )}
           </div>
@@ -1499,15 +1521,20 @@ export function DashboardPage({
           {/* 1. Process Memory */}
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="text-[11.5px] text-muted font-medium">Process Memory</span>
+              <span className="text-[11.5px] text-muted font-medium">
+                {t("dashboard.processMemory")}
+              </span>
               <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono text-ink whitespace-nowrap">
                 {memLatest.toFixed(1)}{" "}
                 <span className="text-[11.5px] font-normal text-muted">MB</span>
               </strong>
               <span className="text-[11px] font-mono text-faint">
                 {memSeries && memSeries.points.length > 0
-                  ? `min ${memSeries.min.toFixed(1)} · max ${memSeries.max.toFixed(1)}`
-                  : "waiting for scrape"}
+                  ? t("dashboard.minMax", {
+                      min: memSeries.min.toFixed(1),
+                      max: memSeries.max.toFixed(1),
+                    })
+                  : t("dashboard.waitingScrape")}
               </span>
             </div>
             <MiniSparkline points={memSeries?.points ?? []} stroke="var(--accent)" />
@@ -1516,7 +1543,9 @@ export function DashboardPage({
           {/* 2. Goroutines */}
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="text-[11.5px] text-muted font-medium">Goroutines</span>
+              <span className="text-[11.5px] text-muted font-medium">
+                {t("dashboard.goroutines")}
+              </span>
               <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono text-ink">
                 {goroutineSeries && goroutineSeries.points.length > 0
                   ? goroutinesLatest.toLocaleString()
@@ -1524,8 +1553,11 @@ export function DashboardPage({
               </strong>
               <span className="text-[11px] font-mono text-faint">
                 {goroutineSeries && goroutineSeries.points.length > 0
-                  ? `min ${Math.round(goroutineSeries.min)} · max ${Math.round(goroutineSeries.max)}`
-                  : "waiting for scrape"}
+                  ? t("dashboard.minMax", {
+                      min: Math.round(goroutineSeries.min),
+                      max: Math.round(goroutineSeries.max),
+                    })
+                  : t("dashboard.waitingScrape")}
               </span>
             </div>
             <MiniSparkline points={goroutineSeries?.points ?? []} stroke="var(--engine-otlp)" />
@@ -1534,13 +1566,15 @@ export function DashboardPage({
           {/* 3. Active Engines */}
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="text-[11.5px] text-muted font-medium">Active Engines</span>
+              <span className="text-[11.5px] text-muted font-medium">
+                {t("dashboard.activeEngines")}
+              </span>
               <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono text-ink">
                 {runningInNs} / {totalInNs}
               </strong>
               <span className="text-[11px] font-mono text-faint truncate">
                 ns:{activeProject}
-                {totals ? ` · ${totals.running_services} scraped` : ""}
+                {totals ? ` · ${t("dashboard.scrapedCount", { count: totals.running_services })}` : ""}
               </span>
             </div>
             <MiniSparkline points={runningSeries?.points ?? []} stroke="var(--green-dot)" />
@@ -1549,13 +1583,15 @@ export function DashboardPage({
           {/* 4. Throughput & Errors */}
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col justify-between gap-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11.5px] text-muted font-medium">Throughput &amp; Errors</span>
+              <span className="text-[11.5px] text-muted font-medium">
+                {t("dashboard.throughputAndErrors")}
+              </span>
               <span
                 className={`text-[10.5px] font-mono font-semibold px-2 py-[1px] rounded-full ${
                   totalErrors > 0 ? "bg-err-soft text-err" : "bg-subtle text-muted"
                 }`}
               >
-                {Math.round(totalErrors).toLocaleString()} {totalErrors === 1 ? "error" : "errors"}
+                {t("dashboard.errorCount", { count: Math.round(totalErrors).toLocaleString() })}
               </span>
             </div>
             <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono text-ink flex items-baseline gap-1.5">
@@ -1563,8 +1599,10 @@ export function DashboardPage({
               <span className="text-[11.5px] font-normal text-muted">ops/s</span>
             </strong>
             <span className="text-[11px] font-mono text-faint">
-              {Math.round(totalOps).toLocaleString()} total ops ·{" "}
-              {Math.round(totals?.total_connections ?? overview?.connections ?? 0)} conns
+              {t("dashboard.totalOpsAndConns", {
+                ops: Math.round(totalOps).toLocaleString(),
+                conns: Math.round(totals?.total_connections ?? overview?.connections ?? 0),
+              })}
             </span>
           </div>
         </div>
@@ -1575,15 +1613,15 @@ export function DashboardPage({
           <section className="bg-surface border border-line rounded-[12px] p-4 shadow-xs flex flex-col gap-3.5 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
-                Host Process
+                {t("dashboard.hostProcess")}
               </h2>
               <span className="text-[11px] font-mono text-faint tnum">
-                {memSeries?.points.length ?? 0} samples
+                {t("dashboard.samplesCount", { count: memSeries?.points.length ?? 0 })}
               </span>
             </div>
 
             <AreaTrendChart
-              title="Memory Allocation (MB)"
+              title={t("dashboard.memoryAllocChart")}
               points={memSeries?.points ?? []}
               formatVal={(v) => `${v.toFixed(2)} MB`}
               formatAxis={(v) => formatAxisValue(v, "mb")}
@@ -1592,7 +1630,7 @@ export function DashboardPage({
             />
 
             <AreaTrendChart
-              title="Goroutines"
+              title={t("dashboard.goroutines")}
               points={goroutineSeries?.points ?? []}
               formatVal={(v) => `${Math.round(v).toLocaleString()}`}
               formatAxis={(v) => formatAxisValue(v, "count")}
@@ -1606,10 +1644,10 @@ export function DashboardPage({
           <section className="bg-surface border border-line rounded-[12px] p-4 shadow-xs flex flex-col gap-3 min-w-0">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
-                Engine Metrics
+                {t("dashboard.engineMetrics")}
               </h2>
               <SegmentedTabs
-                items={ENGINE_METRIC_TABS}
+                items={engineMetricTabs}
                 value={selectedMetric}
                 onChange={(id) => setSelectedMetric(id as EngineMetricKey)}
               />
@@ -1626,7 +1664,7 @@ export function DashboardPage({
                     : "bg-subtle text-muted border-line hover:text-ink hover:border-line-strong"
                 }`}
               >
-                All ({engineChartSeries.length})
+                {t("dashboard.allEngines", { count: engineChartSeries.length })}
               </button>
               {engineChartSeries.map((s) => {
                 const active = selectedEngineKey === s.key;
@@ -1663,7 +1701,7 @@ export function DashboardPage({
           <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-line">
             <div className="flex items-center gap-2">
               <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
-                Middleware Telemetry
+                {t("dashboard.middlewareTelemetry")}
               </h2>
               <span className="text-[11px] font-mono tnum px-2 py-[1px] rounded-full bg-subtle border border-line text-muted">
                 {monitoredServices.length}
@@ -1671,8 +1709,10 @@ export function DashboardPage({
             </div>
             {totals && (
               <span className="text-[11.5px] font-mono text-faint tnum">
-                {formatBytes(totals.total_storage_bytes)} total storage ·{" "}
-                {Math.round(totals.total_items).toLocaleString()} items
+                {t("dashboard.totalStorageAndItems", {
+                  storage: formatBytes(totals.total_storage_bytes),
+                  items: Math.round(totals.total_items).toLocaleString(),
+                })}
               </span>
             )}
           </div>
@@ -1680,8 +1720,8 @@ export function DashboardPage({
           {monitoredServices.length === 0 ? (
             <div className="px-4 py-8 text-center text-[12.5px] text-faint">
               {isWarming
-                ? "Collecting initial middleware metrics..."
-                : "No running middlewares have reported metrics yet."}
+                ? t("dashboard.collectingMiddlewareMetrics")
+                : t("dashboard.noMiddlewareMetrics")}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1689,25 +1729,25 @@ export function DashboardPage({
                 <thead>
                   <tr>
                     <th className="text-left px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Service
+                      {t("dashboard.colService")}
                     </th>
                     <th className="text-right px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Ops/s
+                      {t("common.opsPerSec")}
                     </th>
                     <th className="text-right px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Total Ops
+                      {t("dashboard.colTotalOps")}
                     </th>
                     <th className="text-right px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Connections
+                      {t("common.connections")}
                     </th>
                     <th className="text-right px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Errors
+                      {t("common.errors")}
                     </th>
                     <th className="text-right px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Items
+                      {t("common.items")}
                     </th>
                     <th className="text-right px-4 py-2 border-b border-line bg-subtle text-faint font-semibold text-[10.5px] uppercase tracking-[0.05em]">
-                      Storage
+                      {t("common.storage")}
                     </th>
                   </tr>
                 </thead>
@@ -1774,21 +1814,21 @@ export function DashboardPage({
               <div className="flex items-center gap-2 min-w-0">
                 <GitBranch className="w-3.5 h-3.5 text-muted shrink-0" />
                 <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink truncate">
-                  Recent Self-Traces
+                  {t("dashboard.recentTraces")}
                 </h2>
                 <span className="text-[11px] font-mono tnum px-2 py-[1px] rounded-full bg-subtle border border-line text-muted">
                   {totals?.midbox_traces ?? recentTraces.length}
                 </span>
               </div>
               <Button size="xs" variant="subtle" onClick={() => onOpenService("otlp", "traces")}>
-                <span>All Traces</span>
+                <span>{t("dashboard.allTraces")}</span>
                 <ArrowUpRight className="w-3 h-3" />
               </Button>
             </div>
 
             {recentTraces.length === 0 ? (
               <div className="px-4 py-8 text-center text-[12.5px] text-faint">
-                No MidBox traces recorded yet.
+                {t("dashboard.noTraces")}
               </div>
             ) : (
               <div className="divide-y divide-line/70">
@@ -1832,21 +1872,21 @@ export function DashboardPage({
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-3.5 h-3.5 text-muted shrink-0" />
                 <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink truncate">
-                  Recent Lifecycle Logs
+                  {t("dashboard.recentLogs")}
                 </h2>
                 <span className="text-[11px] font-mono tnum px-2 py-[1px] rounded-full bg-subtle border border-line text-muted">
                   {totals?.midbox_logs ?? recentLogs.length}
                 </span>
               </div>
               <Button size="xs" variant="subtle" onClick={() => onOpenService("otlp", "logs")}>
-                <span>All Logs</span>
+                <span>{t("dashboard.allLogs")}</span>
                 <ArrowUpRight className="w-3 h-3" />
               </Button>
             </div>
 
             {recentLogs.length === 0 ? (
               <div className="px-4 py-8 text-center text-[12.5px] text-faint">
-                No MidBox lifecycle logs recorded yet.
+                {t("dashboard.noLogs")}
               </div>
             ) : (
               <div className="divide-y divide-line/70">
@@ -1881,7 +1921,7 @@ export function DashboardPage({
       {/* Trace Inspector SlideDrawer */}
       <SlideDrawer
         open={drawerTraceSummary !== null}
-        title={drawerTraceSummary?.root_span || "Trace Detail"}
+        title={drawerTraceSummary?.root_span || t("dashboard.traceDetail")}
         subtitle={drawerTraceSummary ? `trace_id: ${drawerTraceSummary.trace_id}` : undefined}
         size="lg"
         onClose={() => {
@@ -1899,7 +1939,7 @@ export function DashboardPage({
                 onOpenService("otlp", "traces");
               }}
             >
-              <span>OTLP Traces</span>
+              <span>{t("dashboard.otlpTraces")}</span>
               <ArrowUpRight className="w-3 h-3" />
             </Button>
           )
@@ -1909,7 +1949,7 @@ export function DashboardPage({
           <div className="py-10 grid place-items-center text-[12.5px] text-muted">
             <span className="inline-flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Loading trace spans...</span>
+              <span>{t("dashboard.loadingSpans")}</span>
             </span>
           </div>
         ) : drawerTrace ? (
@@ -1923,16 +1963,18 @@ export function DashboardPage({
                 {formatDurationMs(drawerTrace.duration_ms)}
               </span>
               <span className="text-faint">·</span>
-              <span className="text-muted">{drawerTrace.span_count} spans</span>
+              <span className="text-muted">
+                {t("dashboard.spansCount", { count: drawerTrace.span_count })}
+              </span>
               <span className="text-faint">·</span>
               <span className="text-muted">{formatTimePrecise(drawerTrace.start_time_unix_nano)}</span>
               <button
                 type="button"
-                onClick={() => onCopy(drawerTrace.trace_id, "Copied trace ID")}
+                onClick={() => onCopy(drawerTrace.trace_id, t("dashboard.copiedTraceId"))}
                 className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] bg-subtle border border-line text-muted hover:text-ink cursor-pointer text-[11px]"
               >
                 <Copy className="w-3 h-3" />
-                <span>Copy ID</span>
+                <span>{t("dashboard.copyId")}</span>
               </button>
             </div>
 
@@ -1992,7 +2034,11 @@ export function DashboardPage({
                       </div>
                     )}
                     {attrRows.length > 0 && (
-                      <AttrKeyValueTable rows={attrRows} keyHeader="Attribute" valueHeader="Value" />
+                      <AttrKeyValueTable
+                        rows={attrRows}
+                        keyHeader={t("common.attribute")}
+                        valueHeader={t("common.value")}
+                      />
                     )}
                   </div>
                 );
@@ -2001,7 +2047,7 @@ export function DashboardPage({
           </div>
         ) : (
           <div className="py-8 text-center text-[12.5px] text-faint">
-            Trace spans are no longer in the ring buffer.
+            {t("dashboard.traceEvicted")}
           </div>
         )}
       </SlideDrawer>
@@ -2009,7 +2055,7 @@ export function DashboardPage({
       {/* Log Record Inspector SlideDrawer */}
       <SlideDrawer
         open={drawerLog !== null}
-        title="Log Record"
+        title={t("dashboard.logRecord")}
         subtitle={drawerLog ? formatTimePrecise(drawerLog.time_unix_nano) : undefined}
         size="md"
         onClose={() => setDrawerLog(null)}
@@ -2022,7 +2068,7 @@ export function DashboardPage({
               onOpenService("otlp", "logs");
             }}
           >
-            <span>OTLP Logs</span>
+            <span>{t("dashboard.otlpLogs")}</span>
             <ArrowUpRight className="w-3 h-3" />
           </Button>
         }
@@ -2039,7 +2085,7 @@ export function DashboardPage({
               {drawerLog.trace_id && (
                 <button
                   type="button"
-                  onClick={() => onCopy(drawerLog.trace_id || "", "Copied trace ID")}
+                  onClick={() => onCopy(drawerLog.trace_id || "", t("dashboard.copiedTraceId"))}
                   className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] bg-subtle border border-line text-[11px] font-mono text-muted hover:text-ink cursor-pointer"
                 >
                   <span>trace:{drawerLog.trace_id.slice(0, 12)}</span>
@@ -2055,12 +2101,12 @@ export function DashboardPage({
             {mapToKeyValueRows(drawerLog.attributes).length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-faint">
-                  Attributes
+                  {t("dashboard.attributes")}
                 </div>
                 <AttrKeyValueTable
                   rows={mapToKeyValueRows(drawerLog.attributes)}
-                  keyHeader="Key"
-                  valueHeader="Value"
+                  keyHeader={t("common.key")}
+                  valueHeader={t("common.value")}
                 />
               </div>
             )}
@@ -2068,12 +2114,12 @@ export function DashboardPage({
             {mapToKeyValueRows(drawerLog.resource_attributes).length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-faint">
-                  Resource Attributes
+                  {t("dashboard.resourceAttributes")}
                 </div>
                 <AttrKeyValueTable
                   rows={mapToKeyValueRows(drawerLog.resource_attributes)}
-                  keyHeader="Key"
-                  valueHeader="Value"
+                  keyHeader={t("common.key")}
+                  valueHeader={t("common.value")}
                 />
               </div>
             )}

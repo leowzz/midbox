@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Search, X } from "lucide-react";
+import { useI18n } from "@/i18n";
 import { StructuredTable, type TableColumn } from "./DataViewers";
 
 interface ResourceTableProps<T> {
@@ -20,7 +21,7 @@ interface ResourceTableProps<T> {
 export function ResourceTable<T>({
   title,
   filter,
-  filterPlaceholder = "Filter records...",
+  filterPlaceholder,
   onFilterChange,
   summary,
   actions,
@@ -31,6 +32,8 @@ export function ResourceTable<T>({
   onRowClick,
   emptyText,
 }: ResourceTableProps<T>) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = filterPlaceholder ?? t("wb.filterRecords");
   return (
     <div className="flex-1 bg-surface border border-line rounded-[10px] shadow-xs flex flex-col overflow-hidden min-w-0 min-h-0">
       <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 border-b border-line bg-subtle flex-wrap shrink-0">
@@ -43,13 +46,13 @@ export function ResourceTable<T>({
                 type="text"
                 value={filter ?? ""}
                 onChange={(e) => onFilterChange(e.target.value)}
-                placeholder={filterPlaceholder}
+                placeholder={resolvedPlaceholder}
                 className="field-input font-mono w-full h-7 !py-0 !pl-7 !pr-6 text-[12px]"
               />
               {filter && (
                 <button
                   type="button"
-                  aria-label="Clear filter"
+                  aria-label={t("common.clearFilter")}
                   onClick={() => onFilterChange("")}
                   className="absolute right-1.5 p-0.5 text-faint hover:text-ink cursor-pointer bg-transparent border-0"
                 >

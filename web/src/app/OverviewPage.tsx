@@ -3,6 +3,7 @@ import { formatBytes } from "@/api/client";
 import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 interface OverviewPageProps {
   overview: OverviewResponse | null;
@@ -33,6 +34,7 @@ export function OverviewPage({
   onBulkAction,
   bulkBusy = null,
 }: OverviewPageProps) {
+  const { t } = useI18n();
   const runningInNs = services.filter((s) => s.state === "running").length;
   const otherRunning = projects
     .filter((p) => p.name !== activeProject)
@@ -44,14 +46,16 @@ export function OverviewPage({
       <div className="w-full max-w-[1120px] mx-auto flex flex-col gap-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em]">Control Plane</h1>
+            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em]">
+              {t("overview.title")}
+            </h1>
             <button
               type="button"
               onClick={onManageNamespaces}
               title={
                 overview?.namespace_config_path
-                  ? `Manage namespaces (${overview.namespace_config_path})`
-                  : "Manage namespaces"
+                  ? t("overview.manageNsWithPath", { path: overview.namespace_config_path })
+                  : t("nav.manageNamespaces")
               }
               className="inline-flex items-center gap-1.5 text-[11.5px] font-mono px-2.5 py-0.5 rounded-full bg-surface border border-line text-muted hover:text-ink hover:border-line-strong shadow-xs cursor-pointer transition-colors"
             >
@@ -64,30 +68,30 @@ export function OverviewPage({
               variant="primary"
               disabled={bulkBusy !== null || allRunning || services.length === 0}
               onClick={() => onBulkAction("start-all")}
-              title={`Start all middlewares in ${activeProject}`}
+              title={t("overview.startAllTitle", { project: activeProject })}
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{bulkBusy === "start-all" ? "Starting..." : "Start All"}</span>
+              <span>{bulkBusy === "start-all" ? t("overview.startingAll") : t("overview.startAll")}</span>
             </Button>
             <Button
               variant="danger"
               disabled={bulkBusy !== null || noneRunning}
               onClick={() => onBulkAction("stop-all")}
-              title={`Stop all running middlewares in ${activeProject}`}
+              title={t("overview.stopAllTitle", { project: activeProject })}
             >
               <Square className="w-3 h-3 fill-current" />
-              <span>{bulkBusy === "stop-all" ? "Stopping..." : "Stop All"}</span>
+              <span>{bulkBusy === "stop-all" ? t("overview.stoppingAll") : t("overview.stopAll")}</span>
             </Button>
             <Button onClick={onRefresh}>
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh</span>
+              <span>{t("common.refresh")}</span>
             </Button>
           </div>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tnum">
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">Running</span>
+            <span className="text-[11.5px] text-muted font-medium">{t("overview.running")}</span>
             <div className="flex items-baseline gap-2 flex-wrap">
               <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
                 {services.length > 0 ? `${runningInNs} / ${services.length}` : overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
@@ -97,28 +101,30 @@ export function OverviewPage({
                   type="button"
                   onClick={onManageNamespaces}
                   className="text-[11px] font-mono text-muted hover:text-ink underline decoration-dotted bg-transparent border-0 p-0 cursor-pointer"
-                  title="Running services in other namespaces"
+                  title={t("overview.otherRunningTitle")}
                 >
-                  +{otherRunning} in other ns
+                  {t("overview.otherRunning", { count: otherRunning })}
                 </button>
               )}
             </div>
           </div>
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">Throughput</span>
+            <span className="text-[11.5px] text-muted font-medium">{t("common.throughput")}</span>
             <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono flex items-baseline gap-1.5">
               <span>{overview ? Math.round(overview.ops_per_sec).toLocaleString() : "0"}</span>
               <span className="text-[11.5px] font-normal text-muted">ops/s</span>
             </strong>
           </div>
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">Connections</span>
+            <span className="text-[11.5px] text-muted font-medium">{t("common.connections")}</span>
             <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
               {overview ? overview.connections : 0}
             </strong>
           </div>
           <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">Process Memory</span>
+            <span className="text-[11.5px] text-muted font-medium">
+              {t("overview.processMemory")}
+            </span>
             <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
               {overview ? `${overview.memory_mb.toFixed(1)} MB` : "0 MB"}
             </strong>
@@ -157,19 +163,19 @@ export function OverviewPage({
 
                 <div className="grid grid-cols-3 gap-2.5 bg-subtle border border-line rounded-[8px] px-3 py-2.5 tnum">
                   <div>
-                    <div className="text-[11px] text-faint">Items</div>
+                    <div className="text-[11px] text-faint">{t("common.items")}</div>
                     <div className="text-[13.5px] font-semibold font-mono mt-0.5">
                       {running ? s.metrics.item_count.toLocaleString() : "—"}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-faint">Ops/s</div>
+                    <div className="text-[11px] text-faint">{t("common.opsPerSec")}</div>
                     <div className="text-[13.5px] font-semibold font-mono mt-0.5">
                       {running ? Math.round(s.metrics.ops_per_sec).toLocaleString() : "—"}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-faint">Storage</div>
+                    <div className="text-[11px] text-faint">{t("common.storage")}</div>
                     <div className="text-[13.5px] font-semibold font-mono mt-0.5">
                       {formatBytes(s.metrics.storage_bytes)}
                     </div>
@@ -185,7 +191,7 @@ export function OverviewPage({
                         onClick={() => onConfigure(s)}
                         className="shrink-0 font-sans"
                       >
-                        Change Port
+                        {t("common.changePort")}
                       </Button>
                     )}
                   </div>
@@ -197,8 +203,8 @@ export function OverviewPage({
                     <IconButton
                       subtle
                       onClick={() => onConfigure(s)}
-                      title="Configure"
-                      aria-label="Configure"
+                      title={t("common.configure")}
+                      aria-label={t("common.configure")}
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5" />
                     </IconButton>
@@ -206,8 +212,8 @@ export function OverviewPage({
                       <IconButton
                         subtle
                         onClick={() => onServiceAction(s.meta.type, "restart")}
-                        title="Restart"
-                        aria-label="Restart"
+                        title={t("common.restart")}
+                        aria-label={t("common.restart")}
                       >
                         <RotateCw className="w-3.5 h-3.5" />
                       </IconButton>
@@ -215,14 +221,14 @@ export function OverviewPage({
                     <Button
                       size="sm"
                       onClick={() => onOpenWorkbench(s.meta.type, "runtime")}
-                      title="Quick Start & Runtime"
+                      title={t("overview.quickStartTitle")}
                     >
                       <Rocket className="w-3.5 h-3.5" />
-                      <span>Quick Start</span>
+                      <span>{t("common.quickStart")}</span>
                     </Button>
                     {running && (
                       <Button size="sm" onClick={() => onOpenWorkbench(s.meta.type)}>
-                        Open
+                        {t("common.open")}
                       </Button>
                     )}
                     {running ? (
@@ -231,7 +237,7 @@ export function OverviewPage({
                         variant="danger"
                         onClick={() => onServiceAction(s.meta.type, "stop")}
                       >
-                        Stop
+                        {t("common.stop")}
                       </Button>
                     ) : (
                       <Button
@@ -239,7 +245,7 @@ export function OverviewPage({
                         variant="primary"
                         onClick={() => onServiceAction(s.meta.type, "start")}
                       >
-                        Start
+                        {t("common.start")}
                       </Button>
                     )}
                   </div>

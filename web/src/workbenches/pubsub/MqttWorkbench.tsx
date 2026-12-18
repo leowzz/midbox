@@ -28,6 +28,8 @@ import {
   type BrowserItem,
   type StreamEventRow,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { mqttMessages } from "@/i18n/workbenches/mqtt";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 interface MqttStreamMessage {
@@ -163,7 +165,11 @@ function formatClock(iso: string): string {
   });
 }
 
-function formatHexDump(b64: string, fallbackText: string): string {
+function formatHexDump(
+  b64: string,
+  fallbackText: string,
+  emptyLabel = "(empty payload · 0 bytes)",
+): string {
   let bytes: Uint8Array;
   try {
     const raw = atob(b64 || "");
@@ -174,7 +180,7 @@ function formatHexDump(b64: string, fallbackText: string): string {
   } catch {
     bytes = new TextEncoder().encode(fallbackText || "");
   }
-  if (bytes.length === 0) return "(empty payload · 0 bytes)";
+  if (bytes.length === 0) return emptyLabel;
 
   const lines: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 16) {
@@ -198,10 +204,16 @@ function formatHexDump(b64: string, fallbackText: string): string {
   return lines.join("\n");
 }
 
-function compactPreview(payload: string, isBinary: boolean, size: number): string {
-  if (isBinary) return `<binary ${formatBytes(size)}>`;
+function compactPreview(
+  payload: string,
+  isBinary: boolean,
+  size: number,
+  formatBinary: (size: string) => string,
+  emptyLabel: string,
+): string {
+  if (isBinary) return formatBinary(formatBytes(size));
   const clean = payload.replace(/\s+/g, " ").trim();
-  if (!clean) return "(empty)";
+  if (!clean) return emptyLabel;
   return clean.length > 140 ? `${clean.slice(0, 140)}…` : clean;
 }
 
@@ -216,6 +228,8 @@ export default function MqttWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(mqttMessages);
   const resolveTab = (t?: string): WorkbenchTab => {
     if (t === "retained") return "retained";
     if (t === "clients") return "clients";
@@ -413,11 +427,11 @@ export default function MqttWorkbench({
   ): Promise<boolean> => {
     const cleanTopic = topic.trim();
     if (!cleanTopic) {
-      onToast("Topic is required", true);
+      onToast(wt("toast.topicRequired"), true);
       return false;
     }
     if (cleanTopic.includes("+") || cleanTopic.includes("#")) {
-      onToast("Publish topic cannot contain MQTT wildcards (+ or #)", true);
+      onToast(wt("toast.invalidTopic"), true);
       return false;
     }
     try {
@@ -440,12 +454,15 @@ export default function MqttWorkbench({
           topic: cleanTopic,
           qos,
           retain,
-          payload: payloadB64 ? `<binary ${formatBytes(res.size ?? 0)}>` : payload,
+          payload: payloadB64 ? wt("preview.binary", { size: formatBytes(res.size ?? 0) }) : payload,
           matched: res.matched_subscribers ?? 0,
         },
       ]);
       onToast(
-        `Published to ${cleanTopic} (QoS ${qos}${retain ? " · retained" : ""})`,
+        wt(retain ? "toast.publishedRetained" : "toast.published", {
+          topic: cleanTopic,
+          qos,
+        }),
       );
       void pollMessages(false);
       void loadTopics();
@@ -492,7 +509,7 @@ export default function MqttWorkbench({
   const handleDeleteRetained = async (topic: string) => {
     try {
       await inspect("delete_retained", { topic });
-      onToast(`Deleted retained message on ${topic}`);
+      onToast(wt("toast.retainedDeleted", { topic }));
       if (selectedRetained?.topic === topic) {
         setSelectedRetained(null);
       }
@@ -507,7 +524,7 @@ export default function MqttWorkbench({
   const handleDisconnectClient = async (clientId: string) => {
     try {
       await inspect("disconnect_client", { client_id: clientId });
-      onToast(`Disconnected ${clientId}`);
+      onToast(wt("toast.clientDisconnected", { clientId }));
       if (selectedClient?.client_id === clientId) {
         setSelectedClient(null);
       }
@@ -522,7 +539,7 @@ export default function MqttWorkbench({
     setSeeding(true);
     try {
       const res = await inspect<MqttSeedResponse>("seed_demo");
-      onToast(`Seeded ${res.published} demo IoT telemetry messages`);
+      onToast(wt("toast.demoSeeded", { count: res.published }));
       lastSeqRef.current = 0;
       await Promise.all([
         pollMessages(true, topicFilter),
@@ -549,7 +566,7 @@ export default function MqttWorkbench({
     const items: BrowserItem[] = [
       {
         id: "#",
-        label: "# (All Topics)",
+        label: wt("stream.allTopics"),
         badge: totalMsgs > 0 ? String(totalMsgs) : undefined,
       },
     ];
@@ -587,12 +604,12 @@ export default function MqttWorkbench({
       items.splice(1, 0, {
         id: topicFilter,
         label: topicFilter,
-        badge: "filter",
+        badge: wt("stream.filterBadge"),
       });
     }
 
     return items;
-  }, [topics, topicFilter]);
+  }, [topics, topicFilter, wt]);
 
   const filteredStreamEvents = useMemo<StreamEventRow[]>(() => {
     const q = payloadFilter.trim().toLowerCase();
@@ -610,9 +627,15 @@ export default function MqttWorkbench({
         timestamp: formatClock(m.ts),
         source: m.topic,
         meta: `Q${m.qos}${m.retain ? " · RET" : ""}`,
-        preview: compactPreview(m.payload, m.is_binary, m.size),
+        preview: compactPreview(
+          m.payload,
+          m.is_binary,
+          m.size,
+          (size) => wt("preview.binary", { size }),
+          wt("preview.empty"),
+        ),
       }));
-  }, [messages, payloadFilter]);
+  }, [messages, payloadFilter, wt]);
 
   const messageById = useMemo(() => {
     const map = new Map<string, MqttStreamMessage>();
@@ -765,20 +788,20 @@ client.loop_forever()`;
         type="text"
         value={quickTopic}
         onChange={(e) => setQuickTopic(e.target.value)}
-        placeholder="topic/path"
-        aria-label="Quick publish topic"
+        placeholder={wt("dock.topicPlaceholder")}
+        aria-label={wt("dock.topicAria")}
         className="field-input font-mono w-[170px] sm:w-[210px] h-6 !py-0 !px-2 text-[11.5px] shrink-0"
       />
       <input
         type="text"
         value={quickPayload}
         onChange={(e) => setQuickPayload(e.target.value)}
-        placeholder='{"temp":24.5} or text payload'
-        aria-label="Quick publish payload"
+        placeholder={wt("dock.payloadPlaceholder")}
+        aria-label={wt("dock.payloadAria")}
         className="flex-1 min-w-0 border-0 bg-transparent outline-none font-mono text-[12px] text-ink placeholder:text-faint"
       />
       <select
-        aria-label="Quick publish QoS"
+        aria-label={wt("dock.qosAria")}
         value={quickQoS}
         onChange={(e) => setQuickQoS(Number(e.target.value))}
         className="field-input font-mono h-6 !py-0 !px-1.5 text-[11px] shrink-0"
@@ -794,11 +817,11 @@ client.loop_forever()`;
           onChange={(e) => setQuickRetain(e.target.checked)}
           className="accent-[var(--accent)]"
         />
-        <span>Retain</span>
+        <span>{wt("field.retainShort")}</span>
       </label>
       <Button type="submit" variant={compact ? "default" : "primary"} size="xs">
         <Send className="w-3 h-3" />
-        <span>Send</span>
+        <span>{wt("btn.send")}</span>
       </Button>
     </form>
   );
@@ -808,10 +831,10 @@ client.loop_forever()`;
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "stream", label: "Live Stream", badge: running ? messages.length : undefined },
-          { id: "retained", label: "Retained", badge: running ? retained.length : undefined },
-          { id: "clients", label: "Clients & Subs", badge: running ? connectedCount : undefined },
-          { id: "runtime", label: "Quick Start / Runtime" },
+          { id: "stream", label: wt("tab.stream"), badge: running ? messages.length : undefined },
+          { id: "retained", label: wt("tab.retained"), badge: running ? retained.length : undefined },
+          { id: "clients", label: wt("tab.clients"), badge: running ? connectedCount : undefined },
+          { id: "runtime", label: t("common.quickStartRuntime") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -838,8 +861,8 @@ client.loop_forever()`;
                     applyTopicFilter(topicFilterInput);
                   }
                 }}
-                placeholder="Topic filter (#, factory/+/temp)"
-                aria-label="MQTT topic wildcard filter"
+                placeholder={wt("stream.topicFilterPlaceholder")}
+                aria-label={wt("stream.topicFilterAria")}
                 className="field-input font-mono h-7 w-[170px] sm:w-[215px] !py-0 !px-2 text-[12px] shadow-xs"
               />
             </form>
@@ -853,14 +876,14 @@ client.loop_forever()`;
             onClick={() => openPublishDrawerWith()}
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Publish</span>
+            <span>{wt("btn.publish")}</span>
           </Button>
         }
         onCopy={onCopy}
         onConfigure={onConfigure}
         onServiceAction={onServiceAction}
         dock={{
-          title: "Quick Publish",
+          title: wt("dock.title"),
           summary: lastPub
             ? `${lastPub.topic} · Q${lastPub.qos}${lastPub.retain ? " · RET" : ""}`
             : undefined,
@@ -874,10 +897,7 @@ client.loop_forever()`;
                 className="flex-1 overflow-y-auto px-3.5 py-2.5 font-mono text-[12px] flex flex-col gap-1.5 min-h-0 tnum"
               >
                 {publishHistory.length === 0 ? (
-                  <div className="text-faint text-[12px]">
-                    Enter a topic and payload below, then press Enter to publish directly to the
-                    broker.
-                  </div>
+                  <div className="text-faint text-[12px]">{wt("dock.emptyHint")}</div>
                 ) : (
                   publishHistory.map((entry) => (
                     <div key={entry.id} className="flex items-center gap-2 text-[11.5px]">
@@ -889,7 +909,9 @@ client.loop_forever()`;
                       <span className="text-ink font-medium shrink-0">{entry.topic}</span>
                       <span className="text-muted truncate flex-1">{entry.payload}</span>
                       <span className="text-faint text-[10.5px] shrink-0">
-                        {entry.matched} sub{entry.matched === 1 ? "" : "s"}
+                        {wt(entry.matched === 1 ? "dock.subCountOne" : "dock.subCountMany", {
+                          count: entry.matched,
+                        })}
                       </span>
                     </div>
                   ))
@@ -902,7 +924,7 @@ client.loop_forever()`;
       >
         {activeTab === "stream" && (
           <LiveStreamDeck
-            channelTitle="Topics & Wildcards"
+            channelTitle={wt("stream.channelTitle")}
             channels={channelItems}
             selectedChannel={topicFilter}
             onSelectChannel={(id) => applyTopicFilter(id)}
@@ -924,7 +946,7 @@ client.loop_forever()`;
               <>
                 <Button size="sm" variant="subtle" onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3 h-3" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
                 <IconButton
                   subtle
@@ -933,39 +955,40 @@ client.loop_forever()`;
                     void pollMessages(true);
                     void loadTopics();
                   }}
-                  title="Reload ring buffer"
-                  aria-label="Reload ring buffer"
+                  title={wt("stream.reloadRing")}
+                  aria-label={wt("stream.reloadRing")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
               </>
             }
             emptyText={
-              messages.length === 0
-                ? 'No messages matching this topic filter yet. Click "Seed Demo" or publish a message below (⌘J).'
-                : "No messages match the current payload filter."
+              messages.length === 0 ? wt("stream.emptyNoMessages") : wt("stream.emptyNoMatch")
             }
           />
         )}
 
         {activeTab === "retained" && (
           <ResourceTable
-            title="Retained Messages"
+            title={wt("retained.title")}
             filter={retainedFilter}
-            filterPlaceholder="Filter retained topic or payload..."
+            filterPlaceholder={wt("retained.filterPlaceholder")}
             onFilterChange={setRetainedFilter}
-            summary={`${filteredRetained.length} of ${retained.length} retained`}
+            summary={wt("retained.summary", {
+              shown: filteredRetained.length,
+              total: retained.length,
+            })}
             actions={
               <>
                 <Button size="sm" onClick={() => void handleSeedDemo()} disabled={seeding}>
                   <Sparkles className="w-3 h-3" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
                 <IconButton
                   subtle
                   onClick={() => void loadRetained()}
-                  title="Refresh retained messages"
-                  aria-label="Refresh retained messages"
+                  title={wt("retained.refresh")}
+                  aria-label={wt("retained.refresh")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
@@ -974,7 +997,7 @@ client.loop_forever()`;
             columns={[
               {
                 key: "topic",
-                header: "Topic",
+                header: wt("col.topic"),
                 render: (row) => (
                   <span className="text-ink font-medium inline-flex items-center gap-1.5">
                     <Pin className="w-3 h-3 text-muted shrink-0" />
@@ -984,7 +1007,7 @@ client.loop_forever()`;
               },
               {
                 key: "qos",
-                header: "QoS",
+                header: wt("col.qos"),
                 width: "70px",
                 render: (row) => (
                   <span className="text-[11px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-muted">
@@ -994,29 +1017,35 @@ client.loop_forever()`;
               },
               {
                 key: "size",
-                header: "Size",
+                header: wt("col.size"),
                 width: "84px",
                 align: "right",
                 render: (row) => <span className="text-muted">{formatBytes(row.size)}</span>,
               },
               {
                 key: "client_id",
-                header: "Publisher",
+                header: wt("col.publisher"),
                 width: "140px",
                 render: (row) => <span className="text-muted truncate">{row.client_id || "-"}</span>,
               },
               {
                 key: "preview",
-                header: "Payload Preview",
+                header: wt("col.payloadPreview"),
                 render: (row) => (
                   <span className="text-muted block max-w-[360px] truncate">
-                    {compactPreview(row.payload, row.is_binary, row.size)}
+                    {compactPreview(
+                      row.payload,
+                      row.is_binary,
+                      row.size,
+                      (size) => wt("preview.binary", { size }),
+                      wt("preview.empty"),
+                    )}
                   </span>
                 ),
               },
               {
                 key: "updated",
-                header: "Updated",
+                header: wt("col.updated"),
                 width: "92px",
                 align: "right",
                 render: (row) => <span className="text-faint">{formatClock(row.updated_at)}</span>,
@@ -1036,7 +1065,7 @@ client.loop_forever()`;
                     }}
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>Clear</span>
+                    <span>{t("common.clear")}</span>
                   </Button>
                 ),
               },
@@ -1048,23 +1077,23 @@ client.loop_forever()`;
               setRetainedViewMode(row.is_binary ? "hex" : "formatted");
               setSelectedRetained(row);
             }}
-            emptyText='No retained messages stored. Publish with "Retain" enabled or seed demo telemetry.'
+            emptyText={wt("retained.empty")}
           />
         )}
 
         {activeTab === "clients" && (
           <ResourceTable
-            title="Connected Clients & Persistent Sessions"
+            title={wt("clients.title")}
             filter={clientFilter}
-            filterPlaceholder="Filter client ID, IP, or subscription..."
+            filterPlaceholder={wt("clients.filterPlaceholder")}
             onFilterChange={setClientFilter}
-            summary={`${connectedCount} online · ${clients.length} total sessions`}
+            summary={wt("clients.summary", { online: connectedCount, total: clients.length })}
             actions={
               <IconButton
                 subtle
                 onClick={() => void loadClients()}
-                title="Refresh clients"
-                aria-label="Refresh clients"
+                title={wt("clients.refresh")}
+                aria-label={wt("clients.refresh")}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </IconButton>
@@ -1072,23 +1101,23 @@ client.loop_forever()`;
             columns={[
               {
                 key: "client_id",
-                header: "Client ID",
+                header: wt("col.clientId"),
                 render: (row) => <span className="text-ink font-medium">{row.client_id}</span>,
               },
               {
                 key: "status",
-                header: "Status",
+                header: wt("col.status"),
                 width: "118px",
                 render: (row) => (
                   <StatusPill
                     state={row.connected ? "running" : "neutral"}
-                    label={row.connected ? "online" : "persistent"}
+                    label={row.connected ? wt("clients.statusOnline") : wt("clients.statusPersistent")}
                   />
                 ),
               },
               {
                 key: "proto",
-                header: "Protocol",
+                header: wt("col.protocol"),
                 width: "110px",
                 render: (row) => (
                   <span className="text-[11px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-muted">
@@ -1098,22 +1127,24 @@ client.loop_forever()`;
               },
               {
                 key: "remote",
-                header: "Remote Addr",
+                header: wt("col.remoteAddr"),
                 width: "160px",
                 render: (row) => <span className="text-muted">{row.remote_addr || "-"}</span>,
               },
               {
                 key: "keepalive",
-                header: "KeepAlive",
+                header: wt("col.keepAlive"),
                 width: "92px",
                 align: "right",
                 render: (row) => (
-                  <span className="text-muted">{row.keep_alive ? `${row.keep_alive}s` : "off"}</span>
+                  <span className="text-muted">
+                    {row.keep_alive ? `${row.keep_alive}s` : t("common.off")}
+                  </span>
                 ),
               },
               {
                 key: "subs",
-                header: "Subs",
+                header: wt("col.subs"),
                 width: "76px",
                 align: "right",
                 render: (row) => (
@@ -1122,12 +1153,14 @@ client.loop_forever()`;
               },
               {
                 key: "duration",
-                header: "Connected",
+                header: wt("col.connected"),
                 width: "100px",
                 align: "right",
                 render: (row) => (
                   <span className="text-faint">
-                    {row.connected ? formatDuration(row.connected_seconds) : `${row.offline_queue_len} queued`}
+                    {row.connected
+                      ? formatDuration(row.connected_seconds)
+                      : wt("clients.offlineQueued", { count: row.offline_queue_len })}
                   </span>
                 ),
               },
@@ -1136,7 +1169,7 @@ client.loop_forever()`;
             rowKey={(row) => row.client_id}
             selectedKey={selectedClient?.client_id ?? null}
             onRowClick={(row) => setSelectedClient(row)}
-            emptyText={`No MQTT clients connected yet. Connect via mqtt://${service.host}:${service.port} or ws://${service.host}:${service.port}/mqtt.`}
+            emptyText={wt("clients.empty", { addr: `${service.host}:${service.port}` })}
           />
         )}
 
@@ -1146,26 +1179,26 @@ client.loop_forever()`;
               {/* Live Metrics */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Connected Clients</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.connectedClients")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.connections.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Throughput</div>
+                  <div className="text-[11.5px] text-muted">{t("common.throughput")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.round(service.metrics.ops_per_sec).toLocaleString()}{" "}
                     <span className="text-[11.5px] font-normal text-muted">ops/s</span>
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Retained Messages</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.retainedMessages")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.item_count.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Retained Storage</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.retainedStorage")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(service.metrics.storage_bytes)}
                   </div>
@@ -1176,11 +1209,10 @@ client.loop_forever()`;
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
                   <div className="text-[13.5px] font-semibold text-ink">
-                    Quick Start & Telemetry Seed
+                    {wt("quickstart.actionsTitle")}
                   </div>
                   <div className="text-[12px] text-muted mt-0.5">
-                    Seed realistic IoT sensor retained + live stream messages across factory, fleet,
-                    and edge gateway topics.
+                    {wt("quickstart.actionsDesc")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1191,11 +1223,11 @@ client.loop_forever()`;
                     onClick={() => void handleSeedDemo()}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{seeding ? "Seeding..." : "Seed Demo Telemetry"}</span>
+                    <span>{seeding ? wt("btn.seeding") : wt("btn.seedTelemetry")}</span>
                   </Button>
                   <Button size="sm" disabled={!running} onClick={() => openPublishDrawerWith()}>
                     <Send className="w-3.5 h-3.5" />
-                    <span>Publish Message</span>
+                    <span>{wt("btn.publishMessage")}</span>
                   </Button>
                 </div>
               </div>
@@ -1206,7 +1238,7 @@ client.loop_forever()`;
                   <div className="flex items-center gap-2">
                     <PlugZap className="w-4 h-4 text-muted" />
                     <span className="text-[13.5px] font-semibold text-ink">
-                      Connect Clients (TCP & WebSocket)
+                      {wt("quickstart.connectTitle")}
                     </span>
                   </div>
                   <SegmentedTabs
@@ -1236,8 +1268,8 @@ client.loop_forever()`;
               </div>
 
               <KeyValueTable
-                keyHeader="Runtime Property"
-                valueHeader="Value"
+                keyHeader={wt("runtime.property")}
+                valueHeader={t("common.value")}
                 rows={runtimeRows}
               />
             </div>
@@ -1248,10 +1280,10 @@ client.loop_forever()`;
       {/* SlideDrawer 1: Live Stream Message Inspector */}
       <SlideDrawer
         open={selectedMessage !== null}
-        title={selectedMessage ? selectedMessage.topic : "Message"}
+        title={selectedMessage ? selectedMessage.topic : wt("drawer.messageTitle")}
         subtitle={
           selectedMessage
-            ? `seq #${selectedMessage.seq} · QoS ${selectedMessage.qos}${selectedMessage.retain ? " · Retained" : ""} · ${formatBytes(selectedMessage.size)}`
+            ? `seq #${selectedMessage.seq} · QoS ${selectedMessage.qos}${selectedMessage.retain ? ` · ${wt("drawer.retainedTag")}` : ""} · ${formatBytes(selectedMessage.size)}`
             : undefined
         }
         size="lg"
@@ -1261,8 +1293,8 @@ client.loop_forever()`;
             <IconButton
               subtle
               onClick={() => onCopy(selectedMessage.topic)}
-              title="Copy topic"
-              aria-label="Copy topic"
+              title={wt("drawer.copyTopic")}
+              aria-label={wt("drawer.copyTopic")}
             >
               <Copy className="w-3.5 h-3.5" />
             </IconButton>
@@ -1284,7 +1316,7 @@ client.loop_forever()`;
                     });
                   }}
                 >
-                  Edit &amp; Republish
+                  {wt("btn.editRepublish")}
                 </Button>
               )}
               <Button
@@ -1300,7 +1332,9 @@ client.loop_forever()`;
                 }}
               >
                 <Repeat2 className="w-3.5 h-3.5" />
-                <span>{selectedMessage.is_binary ? "Republish Binary" : "Republish"}</span>
+                <span>
+                  {selectedMessage.is_binary ? wt("btn.republishBinary") : wt("btn.republish")}
+                </span>
               </Button>
             </>
           )
@@ -1309,8 +1343,8 @@ client.loop_forever()`;
         {selectedMessage && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Envelope"
-              valueHeader="Value"
+              keyHeader={wt("drawer.envelope")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "topic", value: selectedMessage.topic },
                 { key: "qos", value: `QoS ${selectedMessage.qos}` },
@@ -1325,7 +1359,7 @@ client.loop_forever()`;
             />
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-semibold text-ink">Payload</span>
+              <span className="text-[12px] font-semibold text-ink">{wt("drawer.payload")}</span>
               <SegmentedTabs
                 items={[
                   { id: "formatted", label: "JSON / UTF-8" },
@@ -1345,7 +1379,11 @@ client.loop_forever()`;
             ) : (
               <JsonCodeBlock
                 label={`HEX · ${formatBytes(selectedMessage.size)}`}
-                value={formatHexDump(selectedMessage.payload_b64, selectedMessage.payload)}
+                value={formatHexDump(
+                  selectedMessage.payload_b64,
+                  selectedMessage.payload,
+                  wt("payload.emptyHex"),
+                )}
                 onCopy={onCopy}
                 maxHeight="max-h-[340px]"
               />
@@ -1357,10 +1395,10 @@ client.loop_forever()`;
       {/* SlideDrawer 2: Retained Message Inspector */}
       <SlideDrawer
         open={selectedRetained !== null}
-        title={selectedRetained ? selectedRetained.topic : "Retained Message"}
+        title={selectedRetained ? selectedRetained.topic : wt("drawer.retainedTitle")}
         subtitle={
           selectedRetained
-            ? `Retained · QoS ${selectedRetained.qos} · ${formatBytes(selectedRetained.size)}`
+            ? `${wt("drawer.retainedTag")} · QoS ${selectedRetained.qos} · ${formatBytes(selectedRetained.size)}`
             : undefined
         }
         size="lg"
@@ -1373,7 +1411,7 @@ client.loop_forever()`;
                 onClick={() => void handleDeleteRetained(selectedRetained.topic)}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete Retained</span>
+                <span>{wt("btn.deleteRetained")}</span>
               </Button>
               {selectedRetained.is_binary ? (
                 <Button
@@ -1389,7 +1427,7 @@ client.loop_forever()`;
                   }}
                 >
                   <Repeat2 className="w-3.5 h-3.5" />
-                  <span>Republish Binary</span>
+                  <span>{wt("btn.republishBinary")}</span>
                 </Button>
               ) : (
                 <Button
@@ -1406,7 +1444,7 @@ client.loop_forever()`;
                   }}
                 >
                   <Repeat2 className="w-3.5 h-3.5" />
-                  <span>Update / Republish</span>
+                  <span>{wt("btn.updateRepublish")}</span>
                 </Button>
               )}
             </>
@@ -1416,8 +1454,8 @@ client.loop_forever()`;
         {selectedRetained && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Metadata"
-              valueHeader="Value"
+              keyHeader={wt("drawer.metadata")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "topic", value: selectedRetained.topic },
                 { key: "qos", value: `QoS ${selectedRetained.qos}` },
@@ -1430,7 +1468,7 @@ client.loop_forever()`;
               ]}
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-semibold text-ink">Payload</span>
+              <span className="text-[12px] font-semibold text-ink">{wt("drawer.payload")}</span>
               <SegmentedTabs
                 items={[
                   { id: "formatted", label: "JSON / UTF-8" },
@@ -1449,7 +1487,11 @@ client.loop_forever()`;
             ) : (
               <JsonCodeBlock
                 label={`HEX · ${formatBytes(selectedRetained.size)}`}
-                value={formatHexDump(selectedRetained.payload_b64, selectedRetained.payload)}
+                value={formatHexDump(
+                  selectedRetained.payload_b64,
+                  selectedRetained.payload,
+                  wt("payload.emptyHex"),
+                )}
                 onCopy={onCopy}
                 maxHeight="max-h-[340px]"
               />
@@ -1461,10 +1503,10 @@ client.loop_forever()`;
       {/* SlideDrawer 3: Client Session & Subscriptions Inspector */}
       <SlideDrawer
         open={selectedClient !== null}
-        title={selectedClient ? selectedClient.client_id : "Client Session"}
+        title={selectedClient ? selectedClient.client_id : wt("drawer.clientTitle")}
         subtitle={
           selectedClient
-            ? `${selectedClient.protocol_version} · ${selectedClient.transport.toUpperCase()} · ${selectedClient.connected ? "online" : "persistent offline"}`
+            ? `${selectedClient.protocol_version} · ${selectedClient.transport.toUpperCase()} · ${selectedClient.connected ? wt("clients.statusOnline") : wt("clients.statusPersistentOffline")}`
             : undefined
         }
         size="md"
@@ -1472,13 +1514,15 @@ client.loop_forever()`;
         footer={
           selectedClient && (
             <>
-              <Button onClick={() => setSelectedClient(null)}>Close</Button>
+              <Button onClick={() => setSelectedClient(null)}>{t("common.close")}</Button>
               <Button
                 variant="danger"
                 onClick={() => void handleDisconnectClient(selectedClient.client_id)}
               >
                 <UserX className="w-3.5 h-3.5" />
-                <span>{selectedClient.connected ? "Disconnect Client" : "Purge Session"}</span>
+                <span>
+                  {selectedClient.connected ? wt("btn.disconnectClient") : wt("btn.purgeSession")}
+                </span>
               </Button>
             </>
           )
@@ -1487,11 +1531,16 @@ client.loop_forever()`;
         {selectedClient && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Session Property"
-              valueHeader="Value"
+              keyHeader={wt("drawer.sessionProperty")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "client_id", value: selectedClient.client_id },
-                { key: "status", value: selectedClient.connected ? "connected" : "offline (persistent)" },
+                {
+                  key: "status",
+                  value: selectedClient.connected
+                    ? wt("clients.statusConnected")
+                    : wt("clients.statusOfflinePersistent"),
+                },
                 { key: "protocol", value: selectedClient.protocol_version },
                 { key: "transport", value: selectedClient.transport.toUpperCase() },
                 { key: "remote_addr", value: selectedClient.remote_addr || "-" },
@@ -1507,18 +1556,18 @@ client.loop_forever()`;
 
             <div className="flex flex-col gap-2">
               <span className="text-[12px] font-semibold text-ink">
-                Subscriptions ({selectedClient.subscriptions.length})
+                {wt("drawer.subsCount", { count: selectedClient.subscriptions.length })}
               </span>
               <StructuredTable
                 columns={[
                   {
                     key: "filter",
-                    header: "Topic Filter",
+                    header: wt("col.topicFilter"),
                     render: (s) => <span className="text-ink break-all">{s.filter}</span>,
                   },
                   {
                     key: "qos",
-                    header: "Max QoS",
+                    header: wt("col.maxQos"),
                     width: "84px",
                     align: "right",
                     render: (s) => <span className="text-muted">QoS {s.qos}</span>,
@@ -1526,7 +1575,7 @@ client.loop_forever()`;
                 ]}
                 rows={selectedClient.subscriptions}
                 rowKey={(s) => s.filter}
-                emptyText="No active subscriptions."
+                emptyText={wt("clients.noSubs")}
               />
             </div>
           </div>
@@ -1536,12 +1585,12 @@ client.loop_forever()`;
       {/* SlideDrawer 4: Publish Message Form */}
       <SlideDrawer
         open={publishOpen}
-        title="Publish Message"
+        title={wt("drawer.publishTitle")}
         subtitle={`mqtt://${service.host}:${service.port}`}
         onClose={() => setPublishOpen(false)}
         footer={
           <>
-            <Button onClick={() => setPublishOpen(false)}>Cancel</Button>
+            <Button onClick={() => setPublishOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="mqtt-publish-form"
@@ -1549,7 +1598,7 @@ client.loop_forever()`;
               disabled={publishing}
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{publishing ? "Publishing..." : "Publish"}</span>
+              <span>{publishing ? wt("btn.publishing") : wt("btn.publish")}</span>
             </Button>
           </>
         }
@@ -1560,7 +1609,7 @@ client.loop_forever()`;
           className="flex flex-col gap-4"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Topic</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.topic")}</span>
             <input
               autoFocus
               type="text"
@@ -1574,7 +1623,7 @@ client.loop_forever()`;
 
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">QoS Level</span>
+              <span className="text-[12px] font-medium text-muted">{wt("field.qosLevel")}</span>
               <SegmentedTabs
                 items={[
                   { id: "0", label: "QoS 0" },
@@ -1593,12 +1642,12 @@ client.loop_forever()`;
                 onChange={(e) => setPubRetain(e.target.checked)}
                 className="accent-[var(--accent)] w-3.5 h-3.5"
               />
-              <span>Retain message</span>
+              <span>{wt("field.retainMessage")}</span>
             </label>
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Payload (JSON or plain text)</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.payloadLabel")}</span>
             <textarea
               rows={9}
               placeholder='{"sensor":"T-104","celsius":68.4}'

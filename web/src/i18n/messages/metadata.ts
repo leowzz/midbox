@@ -1,0 +1,225 @@
+import type { Locale } from "../index";
+
+export const serviceDescMessages: Record<Locale, Record<string, string>> = {
+  zh: {
+    redis: "内置内存 KV、Hash、List、Set、SkipList ZSet、Pub/Sub 与 Lua 脚本引擎，支持顺序 AOF 持久化。",
+    kafka: "内置兼容 Apache Kafka 协议的 Broker，支持分段追加日志、稀疏偏移索引与消费者组。",
+    es: "内置全文检索引擎，支持 BM25 相关性打分、CJK/Unicode 分词、聚合分析与 ES REST API。",
+    mongo: "零 CGO 内置 MongoDB 协议服务端，支持 BSON 编解码、二级索引、聚合管道与 WAL 持久化。",
+    s3: "内置兼容 S3 协议的对象存储，支持流式落盘、分片上传与预签名 URL（支持任意凭据或匿名访问）。",
+    mqtt: "内置 MQTT v3.1.1 / v5.0 Broker，支持主题字典树路由、QoS 0/1/2、保留消息持久化、共享订阅与 WebSocket 传输。",
+    smtp: "内置 SMTP/ESMTP 邮件捕获器，支持 MIME 解析、附件下载、验证码提取、HTML 预览与 .eml 持久化存储。",
+    rabbitmq: "内置 AMQP 0-9-1 Broker，支持 direct/fanout/topic/headers 交换机、持久化队列、QoS 预取、发布确认、死信交换机与 WAL 持久化。",
+    nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
+    otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
+    mysql: "规划中的内置 MySQL 协议兼容关系型数据库，基于 SQLite WAL 引擎。",
+    postgres: "规划中的内置 PostgreSQL v3 协议数据库，用于零 Docker 本地 SQL 开发。",
+    vector: "规划中的内置向量相似度检索引擎，支持 HNSW 索引与 Qdrant HTTP API。",
+  },
+  en: {
+    redis: "In-memory KV, Hash, List, Set, SkipList ZSet, Pub/Sub & Lua scripting with sequential AOF persistence.",
+    kafka: "Embedded Apache Kafka-compatible broker with segmented append-only log, sparse offset index, and consumer groups.",
+    es: "Embedded full-text search engine with BM25 ranking, CJK/Unicode analysis, aggregations, and ES REST API.",
+    mongo: "Zero-CGO embedded MongoDB wire server with BSON codec, secondary indexes, aggregation pipeline & WAL persistence.",
+    s3: "Embedded S3-compatible object storage with streaming disk blobs, multipart uploads, and presigned URLs (accepts any credentials or anonymous requests).",
+    mqtt: "Embedded MQTT v3.1.1 & v5.0 broker with Topic Trie routing, QoS 0/1/2, retained persistence, shared subscriptions, and WebSocket transport.",
+    smtp: "Embedded SMTP/ESMTP mail catcher with MIME parsing, attachment download, OTP code extraction, HTML preview, and persistent .eml storage.",
+    rabbitmq: "Embedded AMQP 0-9-1 broker supporting direct/fanout/topic/headers exchanges, durable queues, QoS prefetch, publisher confirms, dead-letter exchanges, and WAL persistence.",
+    nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
+    otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
+    mysql: "Planned embedded MySQL wire-compatible relational database backed by SQLite WAL.",
+    postgres: "Planned embedded PostgreSQL wire v3 database for zero-Docker local SQL development.",
+    vector: "Planned embedded vector similarity search engine with HNSW indexing and Qdrant HTTP API.",
+  },
+};
+
+export interface OptionMetaEntry {
+  label: string;
+  description?: string;
+}
+
+export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>> = {
+  zh: {
+    // Redis
+    "redis.aof": {
+      label: "AOF 持久化",
+      description: "将写命令按顺序追加持久化到 appendonly.aof。",
+    },
+    "redis.fsync": {
+      label: "AOF 刷盘策略",
+      description: "在数据持久性与写入吞吐量之间进行权衡。",
+    },
+    "redis.databases": {
+      label: "逻辑数据库数量",
+      description: "逻辑 Redis 数据库数量（SELECT 0..N-1）。",
+    },
+    "redis.lua_time_limit_ms": {
+      label: "Lua 超时时间（毫秒）",
+      description: "单次 Lua 脚本（EVAL/EVALSHA）的最大执行时长（毫秒）。",
+    },
+
+    // Kafka
+    "kafka.num_partitions": {
+      label: "默认分区数",
+      description: "新建 Topic 的默认分区数量。",
+    },
+    "kafka.auto_create_topics": {
+      label: "自动创建 Topic",
+      description: "在首次收到 Metadata 或 Produce 请求时自动创建 Topic。",
+    },
+    "kafka.retention_mb": {
+      label: "日志保留上限（MB）",
+      description: "各分区日志总大小上限，超出后截断较早的已封存分段。",
+    },
+    "kafka.retention_ms": {
+      label: "日志保留时长（毫秒）",
+      description: "已封存日志分段的最大保留时长（毫秒，0 表示禁用按时间淘汰，仅按大小淘汰）。",
+    },
+    "kafka.fsync": {
+      label: "刷盘策略",
+      description: "在分区日志分段持久性与写入吞吐量之间进行权衡。",
+    },
+
+    // Elasticsearch
+    "es.cluster_name": {
+      label: "集群名称",
+      description: "在 / 与 /_cluster/health 接口中返回的逻辑集群名称。",
+    },
+    "es.auto_create_index": {
+      label: "自动创建索引",
+      description: "向尚不存在的索引写入文档时自动创建该索引。",
+    },
+    "es.default_size": {
+      label: "默认搜索条数",
+      description: "调用 _search 且未指定 size 时默认返回的命中文档数。",
+    },
+    "es.fsync": {
+      label: "WAL 刷盘策略",
+      description: "在写入持久性与索引吞吐量之间进行权衡。",
+    },
+
+    // MongoDB
+    "mongo.default_db": {
+      label: "默认数据库",
+      description: "控制台及回退命令默认选中的数据库名称。",
+    },
+    "mongo.fsync": {
+      label: "WAL 刷盘策略",
+      description: "在 mongo.wal 持久性与写入吞吐量之间进行权衡。",
+    },
+    "mongo.max_bson_mb": {
+      label: "最大 BSON 文档大小（MB）",
+      description: "向客户端驱动通告的最大单条 BSON 文档大小（MB）。",
+    },
+
+    // S3
+    "s3.region": {
+      label: "区域（Region）",
+      description: "GetBucketLocation 返回及生成预签名 URL 时使用的默认 AWS 区域。",
+    },
+
+    // MQTT
+    "mqtt.max_message_ring": {
+      label: "实时流缓冲条数",
+      description: "在内存中缓存供控制台实时流展示的最近发布消息条数。",
+    },
+    "mqtt.persist_retained": {
+      label: "持久化保留消息",
+      description: "将保留消息原子持久化到 retained.json，重启后自动恢复。",
+    },
+    "mqtt.persist_sessions": {
+      label: "持久化会话",
+      description: "将持久客户端会话、订阅关系与离线队列原子持久化到 sessions.json，重启后自动恢复。",
+    },
+    "mqtt.sys_interval_sec": {
+      label: "$SYS 发布间隔（秒）",
+      description: "$SYS/broker/* 遥测主题的发布间隔（设为 0 表示关闭）。",
+    },
+
+    // SMTP
+    "smtp.max_messages": {
+      label: "最大保留邮件数",
+      description: "淘汰最旧邮件前最多保留的捕获邮件数量（10 - 50000）。",
+    },
+    "smtp.max_size_mb": {
+      label: "单封邮件大小上限（MB）",
+      description: "通过 ESMTP SIZE 通告的最大 SMTP 邮件大小（1 - 100 MB）。",
+    },
+    "smtp.persist": {
+      label: "持久化邮件",
+      description: "在 DataDir 下持久化原始 .eml 文件与 index.jsonl，重启后保留。",
+    },
+
+    // RabbitMQ
+    "rabbitmq.vhost": {
+      label: "虚拟主机（Virtual Host）",
+      description: "连接示例代码中展示的默认 AMQP 虚拟主机（开发模式下服务端接受任意 vhost）。",
+    },
+    "rabbitmq.max_queue_messages": {
+      label: "单队列最大消息数",
+      description: "每个队列最多保留的就绪消息数量（100 - 5000000）。",
+    },
+    "rabbitmq.fsync": {
+      label: "刷盘策略",
+      description: "在持久化消息 WAL 安全性与吞吐量之间进行权衡。",
+    },
+
+    // NATS
+    "nats.max_payload_kb": {
+      label: "最大载荷大小（KB）",
+      description: "单条 PUB/HPUB 消息载荷的最大体积，单位 KiB（64 - 65536）。",
+    },
+    "nats.max_message_ring": {
+      label: "历史消息缓冲条数",
+      description: "在内存中保留并持久化到 history.jsonl 的最近消息条数（50 - 50000）。",
+    },
+    "nats.persist_history": {
+      label: "持久化历史消息",
+      description: "将最近消息原子持久化到 history.jsonl，重启后自动恢复。",
+    },
+
+    // OTLP
+    "otlp.self_monitor": {
+      label: "MidBox 自监控",
+      description: "自动采集 MidBox 宿主指标、各服务指标、控制台 HTTP 链路追踪与生命周期日志。",
+    },
+    "otlp.scrape_interval_sec": {
+      label: "采集间隔（秒）",
+      description: "采集 MidBox 宿主与各中间件指标的时间间隔（1 - 300 秒）。",
+    },
+    "otlp.max_spans": {
+      label: "最大 Span 数",
+      description: "内存与压缩 WAL 中保留的最大 Span 数量（100 - 500000）。",
+    },
+    "otlp.max_metrics": {
+      label: "最大指标点数",
+      description: "内存与压缩 WAL 中保留的最大指标数据点数（100 - 500000）。",
+    },
+    "otlp.max_logs": {
+      label: "最大日志条数",
+      description: "内存与压缩 WAL 中保留的最大日志记录条数（100 - 500000）。",
+    },
+    "otlp.retention_hours": {
+      label: "保留时长（小时）",
+      description: "滚动数据保留时长（0 - 8760 小时；默认 168 即 7 天，0 表示禁用按时间过期）。",
+    },
+    "otlp.persist": {
+      label: "持久化 JSONL WAL",
+      description: "将接收到的链路、指标与日志持久化到 DataDir 下的 JSONL 文件，重启后恢复。",
+    },
+  },
+  en: {
+    "otlp.max_spans": {
+      label: "Max Spans",
+      description: "Maximum spans retained in memory and compacted WAL (100 - 500000).",
+    },
+    "otlp.max_metrics": {
+      label: "Max Metric Points",
+      description: "Maximum metric data points retained in memory and compacted WAL (100 - 500000).",
+    },
+    "otlp.max_logs": {
+      label: "Max Logs",
+      description: "Maximum log records retained in memory and compacted WAL (100 - 500000).",
+    },
+  },
+};

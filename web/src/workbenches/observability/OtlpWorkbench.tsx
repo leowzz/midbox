@@ -35,6 +35,8 @@ import {
   type BrowserItem,
   type TableColumn,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { otlpMessages } from "@/i18n/workbenches/otlp";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 // --- Local OTLP Workbench Types ---
@@ -192,9 +194,9 @@ const TIME_WINDOW_OPTIONS: Array<{ id: TimeWindowKey; label: string }> = [
   { id: "all", label: "All" },
 ];
 
-function formatRetentionLabel(hours?: number): string {
+function formatRetentionLabel(hours?: number, unlimitedLabel = "Unlimited"): string {
   if (hours === undefined || hours === null || Number.isNaN(hours)) return "7d";
-  if (hours <= 0) return "Unlimited";
+  if (hours <= 0) return unlimitedLabel;
   if (hours % 24 === 0) return `${hours / 24}d`;
   return `${hours}h`;
 }
@@ -251,10 +253,11 @@ function formatMetricNumber(val: number, unit?: string): string {
 function metricPointSeriesDescriptor(
   point: OtlpMetricPoint,
   multiProject: boolean,
+  defaultLabel: string,
 ): { key: string; label: string } {
   const attrs = point.attributes;
   if (!attrs || Object.keys(attrs).length === 0) {
-    return { key: "__default__", label: "default" };
+    return { key: "__default__", label: defaultLabel };
   }
   const entries = Object.entries(attrs).sort(([a], [b]) => a.localeCompare(b));
   const key = entries.map(([k, v]) => `${k}=${String(v)}`).join("\u001f");
@@ -311,12 +314,13 @@ function MetricSparklineChart({
   points: OtlpMetricPoint[];
   unit?: string;
 }) {
+  const wt = useScopedT(otlpMessages);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   if (points.length === 0) {
     return (
       <div className="h-[180px] rounded-[8px] border border-line bg-subtle grid place-items-center text-[12.5px] text-faint">
-        No data points recorded for this metric yet.
+        {wt("metrics.chartEmpty")}
       </div>
     );
   }
@@ -368,14 +372,14 @@ function MetricSparklineChart({
             ? `${formatMetricNumber(activePoint.point.value, unit)} @ ${formatNanoTime(activePoint.point.time_unix_nano)}`
             : "-"}
         </span>
-        <span className="text-faint">{points.length} samples</span>
+        <span className="text-faint">{wt("metrics.samplesCount", { count: points.length })}</span>
       </div>
       <div className="w-full overflow-hidden">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-[180px] select-none"
           role="img"
-          aria-label="Metric time series chart"
+          aria-label={wt("metrics.chartAria")}
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>
@@ -510,6 +514,7 @@ function TraceWaterfallView({
   onCopy: (text: string) => void;
   onOpenLogs: (traceId: string) => void;
 }) {
+  const wt = useScopedT(otlpMessages);
   const totalNs = Math.max(1, trace.end_time_unix_nano - trace.start_time_unix_nano);
   const ticks = [0, 0.25, 0.5, 0.75, 1];
 
@@ -520,7 +525,7 @@ function TraceWaterfallView({
         <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
           <Button size="sm" variant="default" onClick={onBack}>
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Traces</span>
+            <span>{wt("waterfall.back")}</span>
           </Button>
           <span className="font-semibold text-[13.5px] text-ink truncate max-w-[320px]">
             {trace.root_span}
@@ -532,7 +537,7 @@ function TraceWaterfallView({
           <button
             type="button"
             onClick={() => onCopy(trace.trace_id)}
-            title="Copy full Trace ID"
+            title={wt("waterfall.copyTraceId")}
             className="text-[11.5px] font-mono tnum px-2 py-0.5 rounded-[5px] bg-code border border-line text-muted hover:text-ink cursor-pointer"
           >
             {trace.trace_id}
@@ -540,19 +545,19 @@ function TraceWaterfallView({
         </div>
 
         <div className="flex items-center gap-2 text-[11.5px] font-mono tnum text-muted">
-          <span>{trace.span_count} spans</span>
+          <span>{wt("waterfall.spansCount", { count: trace.span_count })}</span>
           <span>·</span>
           <span className="text-ink font-semibold">{formatDurationMs(trace.duration_ms)}</span>
           <Button size="xs" variant="default" onClick={() => onOpenLogs(trace.trace_id)}>
             <FileText className="w-3 h-3" />
-            <span>Correlated Logs</span>
+            <span>{wt("waterfall.correlatedLogs")}</span>
           </Button>
         </div>
       </div>
 
       {/* Timeline column header */}
       <div className="grid grid-cols-[minmax(240px,38%)_1fr] border-b border-line bg-surface px-4 py-1.5 text-[10.5px] font-mono text-faint shrink-0">
-        <div className="uppercase tracking-[0.04em]">Service &amp; Operation</div>
+        <div className="uppercase tracking-[0.04em]">{wt("waterfall.serviceAndOp")}</div>
         <div className="relative h-4 normal-case">
           {ticks.map((frac) => (
             <span
@@ -672,6 +677,9 @@ export default function OtlpWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(otlpMessages);
+
   const resolveTab = (t?: string): OtlpTab => {
     if (t === "metrics") return "metrics";
     if (t === "logs") return "logs";
@@ -928,9 +936,10 @@ export default function OtlpWorkbench({
       if (pr) projects.add(String(pr));
     }
     const multiProject = projects.size > 1;
+    const defaultLabel = wt("metrics.defaultSeries");
     const map = new Map<string, { key: string; label: string; points: OtlpMetricPoint[] }>();
     for (const p of selectedMetricPoints) {
-      const desc = metricPointSeriesDescriptor(p, multiProject);
+      const desc = metricPointSeriesDescriptor(p, multiProject, defaultLabel);
       const existing = map.get(desc.key);
       if (existing) {
         existing.points.push(p);
@@ -939,7 +948,7 @@ export default function OtlpWorkbench({
       }
     }
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [selectedMetricPoints]);
+  }, [selectedMetricPoints, wt]);
 
   useEffect(() => {
     if (metricDimensionGroups.length === 0) {
@@ -994,7 +1003,11 @@ export default function OtlpWorkbench({
     try {
       const res = await inspect<OtlpSeedResult>("seed_demo");
       onToast(
-        `Seeded ${res.spans_seeded} spans, ${res.metrics_seeded} metric points, and ${res.logs_seeded} logs`,
+        wt("toast.demoSeeded", {
+          spans: res.spans_seeded,
+          metrics: res.metrics_seeded,
+          logs: res.logs_seeded,
+        }),
       );
       await refreshActiveView();
       await onRefresh();
@@ -1015,7 +1028,15 @@ export default function OtlpWorkbench({
       if (signal === "all" || signal === "logs") {
         setSelectedLog(null);
       }
-      onToast(`Cleared ${signal} telemetry`);
+      const clearedKey =
+        signal === "traces"
+          ? "toast.clearedTraces"
+          : signal === "metrics"
+            ? "toast.clearedMetrics"
+            : signal === "logs"
+              ? "toast.clearedLogs"
+              : "toast.clearedAll";
+      onToast(wt(clearedKey));
       await refreshActiveView();
       await onRefresh();
     } catch (err) {
@@ -1055,7 +1076,7 @@ export default function OtlpWorkbench({
     () => [
       {
         key: "service",
-        header: "Service",
+        header: wt("col.service"),
         width: "150px",
         render: (row) => (
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -1076,7 +1097,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "root_span",
-        header: "Root Operation",
+        header: wt("col.rootOperation"),
         render: (row) => (
           <div className="min-w-0">
             <div className="font-semibold text-ink truncate max-w-[380px]" title={row.root_span}>
@@ -1088,7 +1109,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "status",
-        header: "Status",
+        header: wt("col.status"),
         width: "92px",
         render: (row) => (
           <span
@@ -1107,32 +1128,34 @@ export default function OtlpWorkbench({
       },
       {
         key: "spans",
-        header: "Spans",
+        header: wt("col.spans"),
         width: "80px",
         align: "right",
         render: (row) => (
           <span className="text-muted">
             {row.span_count}
-            {row.error_count > 0 && <span className="text-err"> ({row.error_count} err)</span>}
+            {row.error_count > 0 && (
+              <span className="text-err">{wt("traces.errInline", { count: row.error_count })}</span>
+            )}
           </span>
         ),
       },
       {
         key: "duration",
-        header: "Duration",
+        header: wt("col.duration"),
         width: "104px",
         align: "right",
         render: (row) => <span className="font-semibold text-ink">{formatDurationMs(row.duration_ms)}</span>,
       },
       {
         key: "time",
-        header: "Timestamp",
+        header: wt("col.timestamp"),
         width: "116px",
         align: "right",
         render: (row) => <span className="text-faint">{formatNanoTime(row.start_time_unix_nano)}</span>,
       },
     ],
-    [],
+    [wt],
   );
 
   const metricBrowserItems = useMemo<BrowserItem[]>(
@@ -1142,8 +1165,11 @@ export default function OtlpWorkbench({
         label: s.name,
         sublabel:
           (s.series_count ?? 1) > 1
-            ? `${s.service} · ${s.series_count} series`
-            : `${s.service} · latest ${formatMetricNumber(s.latest_value, s.unit)}`,
+            ? wt("metrics.itemSeriesSub", { service: s.service, count: s.series_count })
+            : wt("metrics.itemLatestSub", {
+                service: s.service,
+                value: formatMetricNumber(s.latest_value, s.unit),
+              }),
         badge: s.self_monitor ? "midbox" : s.type,
         badgeClass: s.self_monitor
           ? "bg-accent text-accent-fg"
@@ -1153,20 +1179,20 @@ export default function OtlpWorkbench({
               ? "badge-string"
               : "badge-zset",
       })),
-    [metricSeries],
+    [metricSeries, wt],
   );
 
   const metricPointColumns = useMemo<TableColumn<OtlpMetricPoint>[]>(
     () => [
       {
         key: "time",
-        header: "Timestamp",
+        header: wt("col.timestamp"),
         width: "130px",
         render: (row) => <span className="text-muted">{formatNanoTime(row.time_unix_nano)}</span>,
       },
       {
         key: "value",
-        header: "Value",
+        header: t("common.value"),
         width: "130px",
         align: "right",
         render: (row) => (
@@ -1177,7 +1203,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "detail",
-        header: "Distribution",
+        header: wt("col.distribution"),
         width: "150px",
         render: (row) =>
           row.type === "histogram" ? (
@@ -1190,7 +1216,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "attrs",
-        header: "Attributes",
+        header: wt("col.attributes"),
         render: (row) => {
           const pairs = mapToKeyValueRows(row.attributes);
           if (pairs.length === 0) return <span className="text-faint">-</span>;
@@ -1209,20 +1235,20 @@ export default function OtlpWorkbench({
         },
       },
     ],
-    [],
+    [t, wt],
   );
 
   const logColumns = useMemo<TableColumn<OtlpLogRecord>[]>(
     () => [
       {
         key: "time",
-        header: "Timestamp",
+        header: wt("col.timestamp"),
         width: "112px",
         render: (row) => <span className="text-faint">{formatNanoTime(row.time_unix_nano)}</span>,
       },
       {
         key: "severity",
-        header: "Severity",
+        header: wt("col.severity"),
         width: "84px",
         render: (row) => (
           <span
@@ -1234,7 +1260,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "service",
-        header: "Service",
+        header: wt("col.service"),
         width: "136px",
         render: (row) => (
           <span
@@ -1250,7 +1276,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "body",
-        header: "Message",
+        header: wt("col.message"),
         render: (row) => (
           <span className="block max-w-[480px] truncate text-ink" title={row.body}>
             {row.body || "-"}
@@ -1259,7 +1285,7 @@ export default function OtlpWorkbench({
       },
       {
         key: "trace",
-        header: "Trace ID",
+        header: wt("col.traceId"),
         width: "126px",
         align: "right",
         render: (row) =>
@@ -1270,7 +1296,7 @@ export default function OtlpWorkbench({
                 e.stopPropagation();
                 jumpToTrace(row.trace_id!);
               }}
-              title={`Open trace ${row.trace_id}`}
+              title={wt("logs.openTraceTitle", { id: row.trace_id })}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] bg-code border border-line text-[11px] font-mono text-ink hover:border-line-strong hover:bg-hover cursor-pointer"
             >
               <GitBranch className="w-3 h-3 text-muted" />
@@ -1281,7 +1307,7 @@ export default function OtlpWorkbench({
           ),
       },
     ],
-    [jumpToTrace],
+    [jumpToTrace, wt],
   );
 
   // --- Quick Start Snippets ---
@@ -1372,12 +1398,12 @@ sdk.start();`,
 
   const tabs = useMemo(
     () => [
-      { id: "traces", label: "Traces", badge: summary?.traces ?? 0 },
-      { id: "metrics", label: "Metrics", badge: summary?.metric_series ?? 0 },
-      { id: "logs", label: "Logs", badge: summary?.logs ?? 0 },
-      { id: "quickstart", label: "Quick Start" },
+      { id: "traces", label: wt("tab.traces"), badge: summary?.traces ?? 0 },
+      { id: "metrics", label: wt("tab.metrics"), badge: summary?.metric_series ?? 0 },
+      { id: "logs", label: wt("tab.logs"), badge: summary?.logs ?? 0 },
+      { id: "quickstart", label: t("common.quickStart") },
     ],
-    [summary],
+    [summary, t, wt],
   );
 
   const reversedMetricPoints = useMemo(
@@ -1401,28 +1427,30 @@ sdk.start();`,
               subtle
               active={autoRefresh}
               onClick={() => setAutoRefresh((v) => !v)}
-              title={autoRefresh ? "Pause 5s live refresh" : "Resume 5s live refresh"}
-              aria-label={autoRefresh ? "Pause live refresh" : "Resume live refresh"}
+              title={autoRefresh ? wt("action.pauseRefresh") : wt("action.resumeRefresh")}
+              aria-label={
+                autoRefresh ? wt("action.pauseRefreshAria") : wt("action.resumeRefreshAria")
+              }
             >
               {autoRefresh ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
             </IconButton>
             <IconButton
               subtle
               onClick={() => void refreshActiveView()}
-              title="Refresh telemetry"
-              aria-label="Refresh telemetry"
+              title={wt("action.refreshTelemetry")}
+              aria-label={wt("action.refreshTelemetry")}
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </IconButton>
             <Button size="sm" variant="default" onClick={() => void handleSeedDemo()}>
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Seed Demo</span>
+              <span>{t("common.seedDemo")}</span>
             </Button>
             <IconButton
               subtle
               onClick={() => setConfirmClearOpen(true)}
-              title="Clear all stored telemetry"
-              aria-label="Clear telemetry"
+              title={wt("action.clearAllTitle")}
+              aria-label={wt("action.clearAllAria")}
             >
               <Trash2 className="w-3.5 h-3.5 text-err" />
             </IconButton>
@@ -1435,7 +1463,7 @@ sdk.start();`,
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 shrink-0">
           <div className="bg-surface border border-line rounded-[8px] px-3 py-2 flex flex-col">
             <span className="text-[10.5px] uppercase tracking-[0.04em] text-faint font-semibold">
-              Traces / Spans
+              {wt("kpi.tracesSpans")}
             </span>
             <span className="text-[15px] font-mono font-semibold tnum text-ink mt-0.5">
               {summary.traces.toLocaleString()}
@@ -1447,7 +1475,7 @@ sdk.start();`,
           </div>
           <div className="bg-surface border border-line rounded-[8px] px-3 py-2 flex flex-col">
             <span className="text-[10.5px] uppercase tracking-[0.04em] text-faint font-semibold">
-              Error Spans
+              {wt("kpi.errorSpans")}
             </span>
             <span
               className={`text-[15px] font-mono font-semibold tnum mt-0.5 ${
@@ -1459,19 +1487,19 @@ sdk.start();`,
           </div>
           <div className="bg-surface border border-line rounded-[8px] px-3 py-2 flex flex-col">
             <span className="text-[10.5px] uppercase tracking-[0.04em] text-faint font-semibold">
-              Metrics
+              {wt("kpi.metrics")}
             </span>
             <span className="text-[15px] font-mono font-semibold tnum text-ink mt-0.5">
               {summary.metric_series.toLocaleString()}
               <span className="text-[11.5px] text-muted font-normal">
                 {" "}
-                ({summary.metrics.toLocaleString()} pts)
+                {wt("kpi.pointsSuffix", { count: summary.metrics.toLocaleString() })}
               </span>
             </span>
           </div>
           <div className="bg-surface border border-line rounded-[8px] px-3 py-2 flex flex-col">
             <span className="text-[10.5px] uppercase tracking-[0.04em] text-faint font-semibold">
-              Logs
+              {wt("kpi.logs")}
             </span>
             <span className="text-[15px] font-mono font-semibold tnum text-ink mt-0.5">
               {summary.logs.toLocaleString()}
@@ -1479,7 +1507,7 @@ sdk.start();`,
           </div>
           <div className="bg-surface border border-line rounded-[8px] px-3 py-2 flex flex-col">
             <span className="text-[10.5px] uppercase tracking-[0.04em] text-faint font-semibold">
-              Self-Monitor
+              {wt("kpi.selfMonitor")}
             </span>
             <div className="flex items-center gap-1.5 mt-1">
               <span
@@ -1488,7 +1516,9 @@ sdk.start();`,
                 }`}
               />
               <span className="text-[12.5px] font-mono font-medium text-ink">
-                {summary.self_monitor ? `Active (${summary.scrape_interval_sec}s)` : "Off"}
+                {summary.self_monitor
+                  ? wt("kpi.selfMonitorActive", { sec: summary.scrape_interval_sec })
+                  : t("common.off")}
               </span>
             </div>
           </div>
@@ -1512,45 +1542,45 @@ sdk.start();`,
             />
           ) : (
             <ResourceTable
-              title="Traces"
+              title={wt("tab.traces")}
               filter={traceQuery}
-              filterPlaceholder="Search trace ID, operation, attr..."
+              filterPlaceholder={wt("traces.searchPlaceholder")}
               onFilterChange={setTraceQuery}
-              summary={`${tracesTotal.toLocaleString()} traces`}
+              summary={wt("traces.countSummary", { count: tracesTotal.toLocaleString() })}
               actions={
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <select
-                    aria-label="Filter traces by service"
+                    aria-label={wt("traces.filterServiceAria")}
                     value={traceService}
                     onChange={(e) => setTraceService(e.target.value)}
                     className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
                   >
-                    <option value="">All services</option>
+                    <option value="">{wt("filter.allServices")}</option>
                     {discoveredServices.map((svc) => (
                       <option key={svc} value={svc}>
-                        {svc === "midbox" ? "midbox (self)" : svc}
+                        {svc === "midbox" ? wt("filter.midboxSelf") : svc}
                       </option>
                     ))}
                   </select>
                   <select
-                    aria-label="Filter traces by status"
+                    aria-label={wt("traces.filterStatusAria")}
                     value={traceStatus}
                     onChange={(e) => setTraceStatus(e.target.value as "all" | "ok" | "error")}
                     className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
                   >
-                    <option value="all">All status</option>
-                    <option value="ok">OK only</option>
-                    <option value="error">Errors only</option>
+                    <option value="all">{wt("traces.statusAll")}</option>
+                    <option value="ok">{wt("traces.statusOk")}</option>
+                    <option value="error">{wt("traces.statusError")}</option>
                   </select>
                   <select
-                    aria-label="Filter traces by time window"
+                    aria-label={wt("traces.filterWindowAria")}
                     value={timeWindow}
                     onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
                     className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
                   >
                     {TIME_WINDOW_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
-                        {opt.id === "all" ? "All time" : opt.label}
+                        {opt.id === "all" ? wt("filter.allTime") : opt.label}
                       </option>
                     ))}
                   </select>
@@ -1560,14 +1590,14 @@ sdk.start();`,
               rows={traces}
               rowKey={(r) => r.trace_id}
               onRowClick={(row) => void openTraceDetail(row.trace_id)}
-              emptyText="No traces ingested yet. Send OTLP/HTTP requests to /v1/traces or click Seed Demo."
+              emptyText={wt("traces.empty")}
             />
           )}
 
           {/* Span Detail SlideDrawer */}
           <SlideDrawer
             open={selectedSpan !== null}
-            title={selectedSpan?.name ?? "Span Detail"}
+            title={selectedSpan?.name ?? wt("span.detailTitle")}
             subtitle={
               selectedSpan
                 ? `${selectedSpan.service} · span ${selectedSpan.span_id} · ${formatDurationMs(selectedSpan.duration_ms)}`
@@ -1583,7 +1613,7 @@ sdk.start();`,
                   onClick={() => jumpToTraceLogs(selectedSpan.trace_id)}
                 >
                   <FileText className="w-3 h-3" />
-                  <span>Logs</span>
+                  <span>{wt("tab.logs")}</span>
                 </Button>
               ) : undefined
             }
@@ -1591,13 +1621,13 @@ sdk.start();`,
             {selectedSpan && (
               <div className="flex flex-col gap-4">
                 <KeyValueTable
-                  keyHeader="Metadata"
-                  valueHeader="Value"
+                  keyHeader={wt("span.metadata")}
+                  valueHeader={t("common.value")}
                   rows={[
                     { key: "service.name", value: selectedSpan.service },
                     { key: "trace_id", value: selectedSpan.trace_id },
                     { key: "span_id", value: selectedSpan.span_id },
-                    { key: "parent_span_id", value: selectedSpan.parent_span_id || "(root)" },
+                    { key: "parent_span_id", value: selectedSpan.parent_span_id || wt("span.root") },
                     { key: "kind", value: selectedSpan.kind || "UNSPECIFIED" },
                     {
                       key: "status",
@@ -1614,11 +1644,11 @@ sdk.start();`,
                 {mapToKeyValueRows(selectedSpan.attributes).length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     <div className="text-[11.5px] font-semibold text-muted uppercase tracking-[0.04em]">
-                      Span Attributes
+                      {wt("span.attributes")}
                     </div>
                     <KeyValueTable
-                      keyHeader="Attribute"
-                      valueHeader="Value"
+                      keyHeader={t("common.attribute")}
+                      valueHeader={t("common.value")}
                       rows={mapToKeyValueRows(selectedSpan.attributes)}
                     />
                   </div>
@@ -1627,7 +1657,7 @@ sdk.start();`,
                 {selectedSpan.events && selectedSpan.events.length > 0 && (
                   <div className="flex flex-col gap-2">
                     <div className="text-[11.5px] font-semibold text-muted uppercase tracking-[0.04em]">
-                      Span Events ({selectedSpan.events.length})
+                      {wt("span.eventsCount", { count: selectedSpan.events.length })}
                     </div>
                     {selectedSpan.events.map((ev, idx) => (
                       <div
@@ -1640,8 +1670,8 @@ sdk.start();`,
                         </div>
                         {mapToKeyValueRows(ev.attributes).length > 0 && (
                           <KeyValueTable
-                            keyHeader="Attribute"
-                            valueHeader="Value"
+                            keyHeader={t("common.attribute")}
+                            valueHeader={t("common.value")}
                             rows={mapToKeyValueRows(ev.attributes)}
                           />
                         )}
@@ -1653,18 +1683,18 @@ sdk.start();`,
                 {mapToKeyValueRows(selectedSpan.resource_attributes).length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     <div className="text-[11.5px] font-semibold text-muted uppercase tracking-[0.04em]">
-                      Resource Attributes
+                      {wt("span.resourceAttributes")}
                     </div>
                     <KeyValueTable
-                      keyHeader="Resource"
-                      valueHeader="Value"
+                      keyHeader={wt("span.resource")}
+                      valueHeader={t("common.value")}
                       rows={mapToKeyValueRows(selectedSpan.resource_attributes)}
                     />
                   </div>
                 )}
 
                 <JsonCodeBlock
-                  label="Raw Span JSON"
+                  label={wt("span.rawJson")}
                   value={selectedSpan}
                   onCopy={onCopy}
                   maxHeight="max-h-[260px]"
@@ -1679,21 +1709,21 @@ sdk.start();`,
       {activeTab === "metrics" && (
         <SplitBrowser
           filter={metricFilter}
-          filterPlaceholder="Filter metric name..."
+          filterPlaceholder={wt("metrics.filterPlaceholder")}
           filterResetValue=""
           liveFilter
           onFilterChange={setMetricFilter}
           onFilterSubmit={(override) => void loadMetricSeries(override)}
-          countLabel={`${metricSeries.length} series`}
+          countLabel={wt("metrics.seriesCount", { count: metricSeries.length })}
           toolbarExtra={
             <div className="flex items-center gap-1 shrink-0">
               <select
-                aria-label="Filter metrics by service"
+                aria-label={wt("metrics.filterServiceAria")}
                 value={metricService}
                 onChange={(e) => setMetricService(e.target.value)}
                 className="field-input h-7 !py-0 !px-1.5 text-[11.5px] font-mono max-w-[82px]"
               >
-                <option value="">All</option>
+                <option value="">{t("common.all")}</option>
                 {discoveredServices.map((svc) => (
                   <option key={svc} value={svc}>
                     {svc}
@@ -1701,14 +1731,14 @@ sdk.start();`,
                 ))}
               </select>
               <select
-                aria-label="Filter metrics by time window"
+                aria-label={wt("metrics.filterWindowAria")}
                 value={timeWindow}
                 onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
                 className="field-input h-7 !py-0 !px-1.5 text-[11.5px] font-mono max-w-[66px]"
               >
                 {TIME_WINDOW_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
-                    {opt.label}
+                    {opt.id === "all" ? t("common.all") : opt.label}
                   </option>
                 ))}
               </select>
@@ -1716,7 +1746,7 @@ sdk.start();`,
           }
           items={metricBrowserItems}
           selectedId={selectedMetricKey}
-          emptyText="No metrics recorded yet. Enable self_monitor or POST to /v1/metrics."
+          emptyText={wt("metrics.empty")}
           onSelect={(id) => setSelectedMetricKey(id)}
           detailHeader={
             selectedMetricMeta ? (
@@ -1728,7 +1758,7 @@ sdk.start();`,
                   </span>
                   {selectedMetricMeta.self_monitor && (
                     <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-[5px] bg-accent text-accent-fg font-semibold shrink-0">
-                      self-monitor
+                      {wt("metrics.selfMonitorBadge")}
                     </span>
                   )}
                 </div>
@@ -1739,13 +1769,15 @@ sdk.start();`,
                   {formatMetricUnit(selectedMetricMeta.unit) && (
                     <>
                       <span>·</span>
-                      <span>unit: {formatMetricUnit(selectedMetricMeta.unit)}</span>
+                      <span>
+                        {wt("metrics.unitLabel", { unit: formatMetricUnit(selectedMetricMeta.unit) })}
+                      </span>
                     </>
                   )}
                 </div>
               </div>
             ) : (
-              <span className="text-[12.5px] text-muted">Select a metric series</span>
+              <span className="text-[12.5px] text-muted">{wt("metrics.selectSeries")}</span>
             )
           }
           detailBody={
@@ -1758,7 +1790,7 @@ sdk.start();`,
                 {metricDimensionGroups.length > 1 && (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] font-mono uppercase tracking-[0.04em] text-faint mr-1">
-                      Series
+                      {wt("metrics.seriesDimension")}
                     </span>
                     {metricDimensionGroups.map((g) => {
                       const active = g.key === selectedDimensionKey;
@@ -1789,7 +1821,7 @@ sdk.start();`,
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
                     <div className="text-[10px] uppercase tracking-[0.04em] text-faint font-semibold">
-                      Latest
+                      {wt("metrics.statLatest")}
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
                       {formatMetricNumber(
@@ -1800,7 +1832,7 @@ sdk.start();`,
                   </div>
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
                     <div className="text-[10px] uppercase tracking-[0.04em] text-faint font-semibold">
-                      Min
+                      {wt("metrics.statMin")}
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
                       {formatMetricNumber(
@@ -1811,7 +1843,7 @@ sdk.start();`,
                   </div>
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
                     <div className="text-[10px] uppercase tracking-[0.04em] text-faint font-semibold">
-                      Avg
+                      {wt("metrics.statAvg")}
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
                       {formatMetricNumber(
@@ -1822,7 +1854,7 @@ sdk.start();`,
                   </div>
                   <div className="bg-subtle border border-line rounded-[8px] px-3 py-2">
                     <div className="text-[10px] uppercase tracking-[0.04em] text-faint font-semibold">
-                      Max
+                      {wt("metrics.statMax")}
                     </div>
                     <div className="font-mono font-semibold text-[14px] tnum text-ink mt-0.5">
                       {formatMetricNumber(
@@ -1840,21 +1872,21 @@ sdk.start();`,
 
                 <div className="flex flex-col gap-1.5">
                   <div className="text-[11.5px] font-semibold text-muted uppercase tracking-[0.04em]">
-                    Latest Data Points
+                    {wt("metrics.latestDataPoints")}
                   </div>
                   <StructuredTable
                     columns={metricPointColumns}
                     rows={reversedMetricPoints.slice(0, 80)}
                     rowKey={(r, i) => `${r.time_unix_nano}-${i}`}
-                    emptyText="No samples recorded."
+                    emptyText={wt("metrics.noSamples")}
                   />
                 </div>
               </div>
             ) : (
               <EmptyState
                 icon={<Activity className="w-4 h-4" />}
-                title="No metric selected"
-                description="Choose a metric series on the left to inspect its sparkline chart and recent samples."
+                title={wt("metrics.emptyTitle")}
+                description={wt("metrics.emptyDesc")}
               />
             )
           }
@@ -1865,17 +1897,19 @@ sdk.start();`,
       {activeTab === "logs" && (
         <>
           <ResourceTable
-            title="Logs"
+            title={wt("tab.logs")}
             filter={logQuery}
-            filterPlaceholder="Search log message, attr, trace..."
+            filterPlaceholder={wt("logs.searchPlaceholder")}
             onFilterChange={setLogQuery}
-            summary={`${logsTotal.toLocaleString()} records`}
+            summary={wt("logs.countSummary", { count: logsTotal.toLocaleString() })}
             actions={
               <div className="flex items-center gap-1.5 flex-wrap">
                 {logTraceId && (
                   <button
                     type="button"
                     onClick={() => setLogTraceId("")}
+                    title={t("common.clearFilter")}
+                    aria-label={t("common.clearFilter")}
                     className="inline-flex items-center gap-1 h-7 px-2 rounded-[6px] bg-code border border-line text-[11.5px] font-mono text-ink cursor-pointer hover:border-line-strong"
                   >
                     <span>trace:{shortId(logTraceId, 10)}</span>
@@ -1883,25 +1917,25 @@ sdk.start();`,
                   </button>
                 )}
                 <select
-                  aria-label="Filter logs by service"
+                  aria-label={wt("logs.filterServiceAria")}
                   value={logService}
                   onChange={(e) => setLogService(e.target.value)}
                   className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
                 >
-                  <option value="">All services</option>
+                  <option value="">{wt("filter.allServices")}</option>
                   {discoveredServices.map((svc) => (
                     <option key={svc} value={svc}>
-                      {svc === "midbox" ? "midbox (self)" : svc}
+                      {svc === "midbox" ? wt("filter.midboxSelf") : svc}
                     </option>
                   ))}
                 </select>
                 <select
-                  aria-label="Filter logs by severity"
+                  aria-label={wt("logs.filterSeverityAria")}
                   value={logSeverity}
                   onChange={(e) => setLogSeverity(e.target.value)}
                   className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
                 >
-                  <option value="ALL">All levels</option>
+                  <option value="ALL">{wt("logs.allLevels")}</option>
                   <option value="DEBUG">DEBUG</option>
                   <option value="INFO">INFO</option>
                   <option value="WARN">WARN</option>
@@ -1909,14 +1943,14 @@ sdk.start();`,
                   <option value="FATAL">FATAL</option>
                 </select>
                 <select
-                  aria-label="Filter logs by time window"
+                  aria-label={wt("logs.filterWindowAria")}
                   value={timeWindow}
                   onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
                   className="field-input h-7 !py-0 !px-2 text-[12px] font-mono"
                 >
                   {TIME_WINDOW_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.id === "all" ? "All time" : opt.label}
+                      {opt.id === "all" ? wt("filter.allTime") : opt.label}
                     </option>
                   ))}
                 </select>
@@ -1926,12 +1960,14 @@ sdk.start();`,
             rows={logs}
             rowKey={(r, idx) => `${r.time_unix_nano}-${r.span_id ?? ""}-${idx}`}
             onRowClick={(row) => setSelectedLog(row)}
-            emptyText="No logs ingested yet. Send OTLP/HTTP requests to /v1/logs or click Seed Demo."
+            emptyText={wt("logs.empty")}
           />
 
           <SlideDrawer
             open={selectedLog !== null}
-            title={selectedLog ? `${selectedLog.severity_text} · ${selectedLog.service}` : "Log Detail"}
+            title={
+              selectedLog ? `${selectedLog.severity_text} · ${selectedLog.service}` : wt("logs.detailTitle")
+            }
             subtitle={selectedLog ? formatNanoTime(selectedLog.time_unix_nano) : undefined}
             size="md"
             onClose={() => setSelectedLog(null)}
@@ -1943,7 +1979,7 @@ sdk.start();`,
                   onClick={() => jumpToTrace(selectedLog.trace_id!)}
                 >
                   <GitBranch className="w-3 h-3" />
-                  <span>Open Trace</span>
+                  <span>{wt("logs.openTrace")}</span>
                 </Button>
               ) : undefined
             }
@@ -1955,8 +1991,8 @@ sdk.start();`,
                 </div>
 
                 <KeyValueTable
-                  keyHeader="Field"
-                  valueHeader="Value"
+                  keyHeader={t("common.field")}
+                  valueHeader={t("common.value")}
                   rows={[
                     { key: "service", value: selectedLog.service },
                     {
@@ -1972,18 +2008,18 @@ sdk.start();`,
                 {mapToKeyValueRows(selectedLog.attributes).length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     <div className="text-[11.5px] font-semibold text-muted uppercase tracking-[0.04em]">
-                      Attributes
+                      {wt("col.attributes")}
                     </div>
                     <KeyValueTable
-                      keyHeader="Attribute"
-                      valueHeader="Value"
+                      keyHeader={t("common.attribute")}
+                      valueHeader={t("common.value")}
                       rows={mapToKeyValueRows(selectedLog.attributes)}
                     />
                   </div>
                 )}
 
                 <JsonCodeBlock
-                  label="Raw Log JSON"
+                  label={wt("logs.rawJson")}
                   value={selectedLog}
                   onCopy={onCopy}
                   maxHeight="max-h-[240px]"
@@ -2004,31 +2040,47 @@ sdk.start();`,
                 <div className="flex items-center gap-2">
                   <Layers className="w-4 h-4 text-ink" />
                   <h2 className="m-0 text-[14px] font-semibold text-ink">
-                    MidBox Self-Monitoring
+                    {wt("quickstart.selfMonTitle")}
                   </h2>
                 </div>
                 <StatusPill
                   state={summary?.self_monitor ? "running" : "stopped"}
-                  label={summary?.self_monitor ? "Active" : "Disabled"}
+                  label={
+                    summary?.self_monitor
+                      ? wt("quickstart.statusActive")
+                      : wt("quickstart.statusDisabled")
+                  }
                 />
               </div>
               <p className="m-0 text-[12.5px] text-muted leading-relaxed">
-                Automatically collects MidBox host memory, goroutines, per-service operations &amp;
-                storage metrics, console API request spans, and lifecycle logs under{" "}
+                {wt("quickstart.selfMonDescPrefix")}
                 <code className="font-mono text-ink bg-code px-1 py-0.5 rounded-[4px]">
                   service.name=midbox
                 </code>
-                .
+                {wt("quickstart.selfMonDescSuffix")}
               </p>
               <div className="flex items-center gap-3 text-[12px] font-mono tnum text-muted flex-wrap">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5" />
-                  Scrape: {summary?.scrape_interval_sec ?? 5}s
+                  {wt("quickstart.scrapeInterval", { sec: summary?.scrape_interval_sec ?? 5 })}
                 </span>
                 <span>·</span>
-                <span>Retention: {formatRetentionLabel(summary?.retention_hours)}</span>
+                <span>
+                  {wt("quickstart.retention", {
+                    retention: formatRetentionLabel(
+                      summary?.retention_hours,
+                      wt("retention.unlimited"),
+                    ),
+                  })}
+                </span>
                 <span>·</span>
-                <span>WAL: {summary?.persist ? formatBytes(summary.storage_bytes) : "In-memory"}</span>
+                <span>
+                  {wt("quickstart.wal", {
+                    value: summary?.persist
+                      ? formatBytes(summary.storage_bytes)
+                      : wt("quickstart.inMemory"),
+                  })}
+                </span>
               </div>
               <div className="flex items-center gap-2 flex-wrap pt-1">
                 <Button
@@ -2040,7 +2092,7 @@ sdk.start();`,
                   }}
                 >
                   <Activity className="w-3.5 h-3.5" />
-                  <span>Browse midbox.* Metrics</span>
+                  <span>{wt("quickstart.browseMetrics")}</span>
                 </Button>
                 <Button
                   size="sm"
@@ -2051,7 +2103,7 @@ sdk.start();`,
                   }}
                 >
                   <GitBranch className="w-3.5 h-3.5" />
-                  <span>Browse MidBox Traces</span>
+                  <span>{wt("quickstart.browseTraces")}</span>
                 </Button>
               </div>
             </div>
@@ -2059,26 +2111,31 @@ sdk.start();`,
             {/* Endpoints & Demo Card */}
             <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="m-0 text-[14px] font-semibold text-ink">OTLP/HTTP Endpoints</h2>
+                <h2 className="m-0 text-[14px] font-semibold text-ink">
+                  {wt("quickstart.endpointsTitle")}
+                </h2>
                 <Button size="sm" variant="primary" onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Seed Demo Telemetry</span>
+                  <span>{wt("quickstart.seedDemoTelemetry")}</span>
                 </Button>
               </div>
               <p className="m-0 text-[12.5px] text-muted leading-relaxed">
-                Accepts both <code className="font-mono text-ink">application/x-protobuf</code>{" "}
-                (default for OpenTelemetry SDKs) and{" "}
-                <code className="font-mono text-ink">application/json</code> with optional{" "}
-                <code className="font-mono text-ink">Content-Encoding: gzip</code>.
+                {wt("quickstart.endpointsDescPart1")}
+                <code className="font-mono text-ink">application/x-protobuf</code>
+                {wt("quickstart.endpointsDescPart2")}
+                <code className="font-mono text-ink">application/json</code>
+                {wt("quickstart.endpointsDescPart3")}
+                <code className="font-mono text-ink">Content-Encoding: gzip</code>
+                {wt("quickstart.endpointsDescPart4")}
               </p>
               <KeyValueTable
-                keyHeader="Signal"
-                valueHeader="Endpoint"
+                keyHeader={wt("quickstart.colSignal")}
+                valueHeader={wt("quickstart.colEndpoint")}
                 rows={[
-                  { key: "Traces", value: `${endpoint}/v1/traces` },
-                  { key: "Metrics", value: `${endpoint}/v1/metrics` },
-                  { key: "Logs", value: `${endpoint}/v1/logs` },
-                  { key: "Health", value: `${endpoint}/health` },
+                  { key: wt("tab.traces"), value: `${endpoint}/v1/traces` },
+                  { key: wt("tab.metrics"), value: `${endpoint}/v1/metrics` },
+                  { key: wt("tab.logs"), value: `${endpoint}/v1/logs` },
+                  { key: wt("quickstart.signalHealth"), value: `${endpoint}/health` },
                 ]}
               />
             </div>
@@ -2088,7 +2145,7 @@ sdk.start();`,
           <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <h2 className="m-0 text-[14px] font-semibold text-ink">
-                OpenTelemetry SDK Configuration
+                {wt("quickstart.sdkTitle")}
               </h2>
               <SegmentedTabs
                 items={[
@@ -2116,28 +2173,28 @@ sdk.start();`,
       {/* Clear All Telemetry Confirmation Modal */}
       <Modal
         open={confirmClearOpen}
-        title="Clear Telemetry"
+        title={wt("modal.clearTitle")}
         onClose={() => setConfirmClearOpen(false)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Delete all stored traces (
+            {wt("modal.clearDescPart1")}
             <strong className="text-ink font-mono">
               {(summary?.traces ?? 0).toLocaleString()}
             </strong>
-            ), metric points (
+            {wt("modal.clearDescPart2")}
             <strong className="text-ink font-mono">
               {(summary?.metrics ?? 0).toLocaleString()}
             </strong>
-            ), and logs (
+            {wt("modal.clearDescPart3")}
             <strong className="text-ink font-mono">
               {(summary?.logs ?? 0).toLocaleString()}
             </strong>
-            ) from this namespace? This action cannot be undone.
+            {wt("modal.clearDescPart4")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button onClick={() => setConfirmClearOpen(false)} disabled={clearingAll}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -2145,7 +2202,7 @@ sdk.start();`,
               onClick={() => void handleClear("all")}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{clearingAll ? "Clearing..." : "Clear All"}</span>
+              <span>{clearingAll ? wt("modal.clearing") : wt("modal.clearAll")}</span>
             </Button>
           </div>
         </div>

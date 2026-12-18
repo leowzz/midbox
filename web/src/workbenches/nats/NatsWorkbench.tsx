@@ -32,6 +32,8 @@ import {
   type BrowserItem,
   type StreamEventRow,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { natsMessages } from "@/i18n/workbenches/nats";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 interface NatsHistoryMessage {
@@ -195,7 +197,11 @@ function formatLocalTimestamp(iso?: string): string {
   });
 }
 
-function formatHexDump(b64: string, fallbackText: string): string {
+function formatHexDump(
+  b64: string,
+  fallbackText: string,
+  emptyLabel = "(empty payload · 0 bytes)",
+): string {
   let bytes: Uint8Array;
   try {
     const raw = atob(b64 || "");
@@ -206,7 +212,7 @@ function formatHexDump(b64: string, fallbackText: string): string {
   } catch {
     bytes = new TextEncoder().encode(fallbackText || "");
   }
-  if (bytes.length === 0) return "(empty payload · 0 bytes)";
+  if (bytes.length === 0) return emptyLabel;
 
   const lines: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 16) {
@@ -230,10 +236,16 @@ function formatHexDump(b64: string, fallbackText: string): string {
   return lines.join("\n");
 }
 
-function compactPreview(payload: string, isBinary: boolean, size: number): string {
-  if (isBinary) return `<binary ${formatBytes(size)}>`;
+function compactPreview(
+  payload: string,
+  isBinary: boolean,
+  size: number,
+  formatBinary: (size: string) => string,
+  emptyLabel: string,
+): string {
+  if (isBinary) return formatBinary(formatBytes(size));
   const clean = payload.replace(/\s+/g, " ").trim();
-  if (!clean) return "(empty)";
+  if (!clean) return emptyLabel;
   return clean.length > 140 ? `${clean.slice(0, 140)}…` : clean;
 }
 
@@ -269,6 +281,8 @@ export default function NatsWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(natsMessages);
   const resolveTab = (t?: string): WorkbenchTab => {
     if (t === "subscriptions" || t === "subs") return "subscriptions";
     if (t === "clients") return "clients";
@@ -485,11 +499,11 @@ export default function NatsWorkbench({
   ): Promise<boolean> => {
     const cleanSubject = subject.trim();
     if (!cleanSubject) {
-      onToast("Subject is required", true);
+      onToast(wt("toast.subjectRequired"), true);
       return false;
     }
     if (cleanSubject.includes("*") || cleanSubject.includes(">") || /\s/.test(cleanSubject)) {
-      onToast("Publish subject cannot contain wildcards (* or >) or whitespace", true);
+      onToast(wt("toast.invalidSubject"), true);
       return false;
     }
     try {
@@ -508,6 +522,7 @@ export default function NatsWorkbench({
         params.payload = payload;
       }
       const res = await inspect<NatsPublishResponse>("publish", params);
+      const matched = res.matched_subscribers ?? 0;
       setPublishHistory((prev) => [
         ...prev.slice(-40),
         {
@@ -516,12 +531,15 @@ export default function NatsWorkbench({
           subject: cleanSubject,
           replyTo: replyTo?.trim() || undefined,
           headersCount: res.headers_count ?? 0,
-          payload: payloadB64 ? `<binary ${formatBytes(res.size ?? 0)}>` : payload,
-          matched: res.matched_subscribers ?? 0,
+          payload: payloadB64 ? wt("preview.binary", { size: formatBytes(res.size ?? 0) }) : payload,
+          matched,
         },
       ]);
       onToast(
-        `Published to ${cleanSubject} (${res.matched_subscribers ?? 0} sub${res.matched_subscribers === 1 ? "" : "s"})`,
+        wt(matched === 1 ? "toast.publishedOne" : "toast.publishedMany", {
+          subject: cleanSubject,
+          count: matched,
+        }),
       );
       void pollMessages(false);
       void loadSubjects();
@@ -553,7 +571,7 @@ export default function NatsWorkbench({
     e.preventDefault();
     const cleanSubject = reqSubject.trim();
     if (!cleanSubject) {
-      onToast("Subject is required", true);
+      onToast(wt("toast.subjectRequired"), true);
       return;
     }
     setRequesting(true);
@@ -568,11 +586,11 @@ export default function NatsWorkbench({
       });
       setReqResult(res);
       if (res.status === "ok") {
-        onToast(`Reply received in ${res.latency_ms}ms`);
+        onToast(wt("toast.replyReceived", { ms: res.latency_ms }));
       } else if (res.status === "no_responders") {
-        onToast("503 No Responders on subject", true);
+        onToast(wt("toast.noResponders"), true);
       } else {
-        onToast(res.error || "Request timed out", true);
+        onToast(res.error || wt("toast.requestTimeout"), true);
       }
       void pollMessages(false);
       void loadSubjects();
@@ -613,7 +631,7 @@ export default function NatsWorkbench({
       setTotalInRing(0);
       setSubjects([]);
       setSelectedMessage(null);
-      onToast("Cleared NATS message history");
+      onToast(wt("toast.historyCleared"));
       void onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
@@ -625,7 +643,7 @@ export default function NatsWorkbench({
   const handleKickClient = async (clientId: number, clientName: string) => {
     try {
       await inspect("kick_client", { client_id: clientId });
-      onToast(`Kicked client ${clientName} (#${clientId})`);
+      onToast(wt("toast.clientKicked", { name: clientName, id: clientId }));
       if (selectedClient?.id === clientId) {
         setSelectedClient(null);
       }
@@ -642,7 +660,7 @@ export default function NatsWorkbench({
       if (typeof res.ring_size === "number") {
         setTotalInRing(res.ring_size);
       }
-      onToast(`Seeded ${res.published} demo NATS messages`);
+      onToast(wt("toast.demoSeeded", { count: res.published }));
       lastSeqRef.current = 0;
       await Promise.all([
         pollMessages(true, subjectFilter, searchQuery),
@@ -668,7 +686,7 @@ export default function NatsWorkbench({
     const items: BrowserItem[] = [
       {
         id: ">",
-        label: "> (All Subjects)",
+        label: wt("stream.allSubjects"),
         badge: totalMsgs > 0 ? String(totalMsgs) : undefined,
       },
     ];
@@ -697,7 +715,10 @@ export default function NatsWorkbench({
       items.push({
         id: s.subject,
         label: s.subject,
-        badge: s.subscribers > 0 ? `${s.subscribers} sub · ${s.msg_count}` : String(s.msg_count),
+        badge:
+          s.subscribers > 0
+            ? wt("stream.subjectBadge", { subs: s.subscribers, count: s.msg_count })
+            : String(s.msg_count),
       });
     }
 
@@ -705,12 +726,12 @@ export default function NatsWorkbench({
       items.splice(1, 0, {
         id: subjectFilter,
         label: subjectFilter,
-        badge: "filter",
+        badge: wt("stream.filterBadge"),
       });
     }
 
     return items;
-  }, [subjects, subjectFilter]);
+  }, [subjects, subjectFilter, wt]);
 
   const streamEvents = useMemo<StreamEventRow[]>(() => {
     return messages.map((m) => {
@@ -725,10 +746,16 @@ export default function NatsWorkbench({
         timestamp: formatClock(m.ts),
         source: m.subject,
         meta: metaParts.join(" · "),
-        preview: compactPreview(m.payload, m.is_binary, m.size),
+        preview: compactPreview(
+          m.payload,
+          m.is_binary,
+          m.size,
+          (size) => wt("preview.binary", { size }),
+          wt("preview.empty"),
+        ),
       };
     });
-  }, [messages]);
+  }, [messages, wt]);
 
   const messageById = useMemo(() => {
     const map = new Map<string, NatsHistoryMessage>();
@@ -885,44 +912,55 @@ await nc.flush();`;
     const subsCount = Number(extra.subscriptions ?? subscriptions.length);
     const subjectsCount = Number(extra.subjects_count ?? subjects.length);
 
-    const authLabel = "Disabled (dev mode — accepts anonymous or any token/credentials)";
+    const authLabel = wt("runtime.authDisabled");
 
     const rows: Array<{ key: string; value: ReactNode }> = [
       {
-        key: "NATS URL",
+        key: wt("runtime.natsUrl"),
         value: (
           <div className="flex items-center justify-between gap-2">
             <span>{natsUrl}</span>
             <Button size="xs" variant="subtle" onClick={() => onCopy(natsUrl)}>
               <Copy className="w-3 h-3" />
-              <span>Copy</span>
+              <span>{t("common.copy")}</span>
             </Button>
           </div>
         ),
       },
-      { key: "Authentication", value: authLabel },
-      { key: "Protocol", value: service.meta.protocol },
-      { key: "Engine", value: service.meta.engine },
-      { key: "Server ID", value: String(extra.server_id || "-") },
-      { key: "Max Payload", value: `${maxPayloadKB.toLocaleString()} KB` },
+      { key: wt("runtime.authentication"), value: authLabel },
+      { key: wt("runtime.protocol"), value: service.meta.protocol },
+      { key: wt("runtime.engine"), value: service.meta.engine },
+      { key: wt("runtime.serverId"), value: String(extra.server_id || "-") },
+      { key: wt("runtime.maxPayload"), value: `${maxPayloadKB.toLocaleString()} KB` },
       {
-        key: "History Ring",
-        value: `${ringCount.toLocaleString()} / ${maxRing.toLocaleString()} messages`,
+        key: wt("runtime.historyRing"),
+        value: wt("runtime.ringValue", {
+          count: ringCount.toLocaleString(),
+          max: maxRing.toLocaleString(),
+        }),
       },
       {
-        key: "Persistence",
-        value: persistHistory ? "Enabled (history.jsonl)" : "In-memory only",
+        key: wt("runtime.persistence"),
+        value: persistHistory ? wt("runtime.persistEnabled") : wt("runtime.persistMemory"),
       },
       {
-        key: "Traffic (In / Out)",
-        value: `${inMsgs.toLocaleString()} msgs (${formatBytes(inBytes)}) in · ${outMsgs.toLocaleString()} msgs (${formatBytes(outBytes)}) out`,
+        key: wt("runtime.traffic"),
+        value: wt("runtime.trafficValue", {
+          inMsgs: inMsgs.toLocaleString(),
+          inBytes: formatBytes(inBytes),
+          outMsgs: outMsgs.toLocaleString(),
+          outBytes: formatBytes(outBytes),
+        }),
       },
       {
-        key: "Subscriptions / Subjects",
-        value: `${subsCount.toLocaleString()} active · ${subjectsCount.toLocaleString()} seen`,
+        key: wt("runtime.subsSubjects"),
+        value: wt("runtime.subsSubjectsValue", {
+          subs: subsCount.toLocaleString(),
+          subjects: subjectsCount.toLocaleString(),
+        }),
       },
-      { key: "Data Directory", value: service.data_dir || "-" },
-      { key: "Uptime", value: formatDuration(service.metrics.uptime_seconds || 0) },
+      { key: wt("runtime.dataDir"), value: service.data_dir || "-" },
+      { key: wt("runtime.uptime"), value: formatDuration(service.metrics.uptime_seconds || 0) },
     ];
     return rows;
   }, [
@@ -933,6 +971,8 @@ await nc.flush();`;
     service,
     subjects.length,
     subscriptions.length,
+    t,
+    wt,
   ]);
 
   const lastPub = publishHistory[publishHistory.length - 1];
@@ -943,7 +983,7 @@ await nc.flush();`;
   ) => (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between">
-        <span className="text-[12px] font-medium text-muted">Headers (NATS/1.0)</span>
+        <span className="text-[12px] font-medium text-muted">{wt("headers.title")}</span>
         <Button
           type="button"
           size="xs"
@@ -953,12 +993,12 @@ await nc.flush();`;
           }
         >
           <Plus className="w-3 h-3" />
-          <span>Add Header</span>
+          <span>{wt("headers.add")}</span>
         </Button>
       </div>
       {pairs.length === 0 ? (
         <div className="text-[11.5px] text-faint font-mono px-2.5 py-2 border border-dashed border-line rounded-[7px]">
-          No headers (sends plain PUB)
+          {wt("headers.empty")}
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -972,7 +1012,7 @@ await nc.flush();`;
                     prev.map((p) => (p.id === pair.id ? { ...p, key: e.target.value } : p)),
                   )
                 }
-                placeholder="Header-Key"
+                placeholder={wt("headers.keyPlaceholder")}
                 className="field-input font-mono w-[42%] h-7 !py-0 !px-2 text-[12px]"
               />
               <input
@@ -983,15 +1023,15 @@ await nc.flush();`;
                     prev.map((p) => (p.id === pair.id ? { ...p, value: e.target.value } : p)),
                   )
                 }
-                placeholder="Value"
+                placeholder={t("common.value")}
                 className="field-input font-mono flex-1 h-7 !py-0 !px-2 text-[12px]"
               />
               <IconButton
                 type="button"
                 subtle
                 onClick={() => setPairs((prev) => prev.filter((p) => p.id !== pair.id))}
-                title="Remove header"
-                aria-label="Remove header"
+                title={wt("headers.remove")}
+                aria-label={wt("headers.remove")}
               >
                 <X className="w-3.5 h-3.5" />
               </IconButton>
@@ -1015,7 +1055,7 @@ await nc.flush();`;
         value={quickSubject}
         onChange={(e) => setQuickSubject(e.target.value)}
         placeholder="orders.created"
-        aria-label="Quick publish subject"
+        aria-label={wt("dock.subjectAria")}
         className="field-input font-mono w-[170px] sm:w-[215px] h-6 !py-0 !px-2 text-[11.5px] shrink-0"
       />
       <input
@@ -1023,13 +1063,13 @@ await nc.flush();`;
         data-dock-focus={!compact ? "" : undefined}
         value={quickPayload}
         onChange={(e) => setQuickPayload(e.target.value)}
-        placeholder='{"order_id":"ORD-10501"} or text payload'
-        aria-label="Quick publish payload"
+        placeholder={wt("dock.payloadPlaceholder")}
+        aria-label={wt("dock.payloadAria")}
         className="flex-1 min-w-0 border-0 bg-transparent outline-none font-mono text-[12px] text-ink placeholder:text-faint"
       />
       <Button type="submit" variant={compact ? "default" : "primary"} size="xs">
         <Send className="w-3 h-3" />
-        <span>Send</span>
+        <span>{wt("btn.send")}</span>
       </Button>
     </form>
   );
@@ -1039,14 +1079,14 @@ await nc.flush();`;
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "stream", label: "Live Stream", badge: running ? totalInRing : undefined },
+          { id: "stream", label: wt("tab.stream"), badge: running ? totalInRing : undefined },
           {
             id: "subscriptions",
-            label: "Subscriptions",
+            label: wt("tab.subscriptions"),
             badge: running ? subscriptions.length : undefined,
           },
-          { id: "clients", label: "Clients", badge: running ? connectedCount : undefined },
-          { id: "quickstart", label: "Quick Start" },
+          { id: "clients", label: wt("tab.clients"), badge: running ? connectedCount : undefined },
+          { id: "quickstart", label: t("common.quickStart") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -1073,8 +1113,8 @@ await nc.flush();`;
                     applySubjectFilter(subjectFilterInput);
                   }
                 }}
-                placeholder="Subject filter (>, orders.*, telemetry.>)"
-                aria-label="NATS subject wildcard filter"
+                placeholder={wt("stream.subjectFilterPlaceholder")}
+                aria-label={wt("stream.subjectFilterAria")}
                 className="field-input font-mono h-7 w-[175px] sm:w-[225px] !py-0 !px-2 text-[12px] shadow-xs"
               />
             </form>
@@ -1091,7 +1131,7 @@ await nc.flush();`;
               }}
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Request</span>
+              <span>{wt("btn.request")}</span>
             </Button>
             <Button
               size="sm"
@@ -1100,7 +1140,7 @@ await nc.flush();`;
               onClick={() => openPublishDrawerWith()}
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Publish</span>
+              <span>{wt("btn.publish")}</span>
             </Button>
           </>
         }
@@ -1108,9 +1148,12 @@ await nc.flush();`;
         onConfigure={onConfigure}
         onServiceAction={onServiceAction}
         dock={{
-          title: "Quick Publish",
+          title: wt("dock.title"),
           summary: lastPub
-            ? `${lastPub.subject} · ${lastPub.matched} sub${lastPub.matched === 1 ? "" : "s"}`
+            ? wt(lastPub.matched === 1 ? "dock.summaryOne" : "dock.summaryMany", {
+                subject: lastPub.subject,
+                count: lastPub.matched,
+              })
             : undefined,
           open: dockOpen,
           onToggle: () => setDockOpen((o) => !o),
@@ -1122,10 +1165,7 @@ await nc.flush();`;
                 className="flex-1 overflow-y-auto px-3.5 py-2.5 font-mono text-[12px] flex flex-col gap-1.5 min-h-0 tnum"
               >
                 {publishHistory.length === 0 ? (
-                  <div className="text-faint text-[12px]">
-                    Enter a NATS subject and payload below, then press Enter to publish directly to
-                    the server.
-                  </div>
+                  <div className="text-faint text-[12px]">{wt("dock.emptyHint")}</div>
                 ) : (
                   publishHistory.map((entry) => (
                     <div key={entry.id} className="flex items-center gap-2 text-[11.5px]">
@@ -1138,7 +1178,9 @@ await nc.flush();`;
                       <span className="text-ink font-medium shrink-0">{entry.subject}</span>
                       <span className="text-muted truncate flex-1">{entry.payload}</span>
                       <span className="text-faint text-[10.5px] shrink-0">
-                        {entry.matched} sub{entry.matched === 1 ? "" : "s"}
+                        {wt(entry.matched === 1 ? "dock.subCountOne" : "dock.subCountMany", {
+                          count: entry.matched,
+                        })}
                       </span>
                     </div>
                   ))
@@ -1151,7 +1193,7 @@ await nc.flush();`;
       >
         {activeTab === "stream" && (
           <LiveStreamDeck
-            channelTitle="Subjects & Wildcards"
+            channelTitle={wt("stream.channelTitle")}
             channels={channelItems}
             selectedChannel={subjectFilter}
             onSelectChannel={(id) => applySubjectFilter(id)}
@@ -1166,8 +1208,8 @@ await nc.flush();`;
             events={streamEvents}
             summary={
               subjectFilter !== ">" || searchQuery.trim() !== ""
-                ? `${messages.length} of ${totalInRing}`
-                : `${totalInRing} in ring`
+                ? wt("stream.summaryFiltered", { shown: messages.length, total: totalInRing })
+                : wt("stream.summaryRing", { total: totalInRing })
             }
             selectedEventId={selectedMessage ? String(selectedMessage.seq) : null}
             onSelectEvent={(ev) => {
@@ -1186,7 +1228,7 @@ await nc.flush();`;
                   onClick={() => void handleSeedDemo()}
                 >
                   <Sparkles className="w-3 h-3" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
                 <IconButton
                   subtle
@@ -1195,34 +1237,35 @@ await nc.flush();`;
                     void pollMessages(true);
                     void loadSubjects();
                   }}
-                  title="Reload history ring"
-                  aria-label="Reload history ring"
+                  title={wt("stream.reloadRing")}
+                  aria-label={wt("stream.reloadRing")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
               </>
             }
             emptyText={
-              messages.length === 0
-                ? 'No NATS messages matching this subject filter yet. Click "Seed Demo" or publish below (⌘J).'
-                : "No messages match the current search query."
+              messages.length === 0 ? wt("stream.emptyNoMessages") : wt("stream.emptyNoMatch")
             }
           />
         )}
 
         {activeTab === "subscriptions" && (
           <ResourceTable
-            title="Active Subscriptions & Queue Groups"
+            title={wt("subs.title")}
             filter={subFilter}
-            filterPlaceholder="Filter subject, queue group, or client..."
+            filterPlaceholder={wt("subs.filterPlaceholder")}
             onFilterChange={setSubFilter}
-            summary={`${filteredSubs.length} of ${subscriptions.length} subscriptions`}
+            summary={wt("subs.summary", {
+              shown: filteredSubs.length,
+              total: subscriptions.length,
+            })}
             actions={
               <IconButton
                 subtle
                 onClick={() => void loadSubscriptions()}
-                title="Refresh subscriptions"
-                aria-label="Refresh subscriptions"
+                title={wt("subs.refresh")}
+                aria-label={wt("subs.refresh")}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </IconButton>
@@ -1230,7 +1273,7 @@ await nc.flush();`;
             columns={[
               {
                 key: "subject",
-                header: "Subject",
+                header: wt("col.subject"),
                 render: (row) => (
                   <span className="text-ink font-medium inline-flex items-center gap-1.5">
                     <Layers className="w-3 h-3 text-muted shrink-0" />
@@ -1240,7 +1283,7 @@ await nc.flush();`;
               },
               {
                 key: "queue_group",
-                header: "Queue Group",
+                header: wt("col.queueGroup"),
                 width: "150px",
                 render: (row) =>
                   row.queue_group ? (
@@ -1253,7 +1296,7 @@ await nc.flush();`;
               },
               {
                 key: "client",
-                header: "Client",
+                header: wt("col.client"),
                 width: "180px",
                 render: (row) => (
                   <span className="text-muted">
@@ -1264,13 +1307,13 @@ await nc.flush();`;
               },
               {
                 key: "sid",
-                header: "SID",
+                header: wt("col.sid"),
                 width: "80px",
                 render: (row) => <span className="text-faint">{row.sid}</span>,
               },
               {
                 key: "delivered",
-                header: "Delivered",
+                header: wt("col.delivered"),
                 width: "100px",
                 align: "right",
                 render: (row) => (
@@ -1281,12 +1324,14 @@ await nc.flush();`;
               },
               {
                 key: "max_msgs",
-                header: "Auto-Unsub",
+                header: wt("col.autoUnsub"),
                 width: "100px",
                 align: "right",
                 render: (row) => (
                   <span className="text-faint">
-                    {row.max_msgs && row.max_msgs > 0 ? `max ${row.max_msgs}` : "∞"}
+                    {row.max_msgs && row.max_msgs > 0
+                      ? wt("subs.maxMsgs", { count: row.max_msgs })
+                      : "∞"}
                   </span>
                 ),
               },
@@ -1295,23 +1340,23 @@ await nc.flush();`;
             rowKey={(row) => `${row.client_id}:${row.sid}`}
             selectedKey={selectedSub ? `${selectedSub.client_id}:${selectedSub.sid}` : null}
             onRowClick={(row) => setSelectedSub(row)}
-            emptyText={`No active subscriptions. Subscribe via nats -s nats://${service.host}:${service.port} sub ">" to see live subjects and queue groups.`}
+            emptyText={wt("subs.empty", { addr: `${service.host}:${service.port}` })}
           />
         )}
 
         {activeTab === "clients" && (
           <ResourceTable
-            title="Connected NATS Clients"
+            title={wt("clients.title")}
             filter={clientFilter}
-            filterPlaceholder="Filter client name, ID, lang, IP, or subject..."
+            filterPlaceholder={wt("clients.filterPlaceholder")}
             onFilterChange={setClientFilter}
-            summary={`${connectedCount} online`}
+            summary={wt("clients.summary", { count: connectedCount })}
             actions={
               <IconButton
                 subtle
                 onClick={() => void loadClients()}
-                title="Refresh clients"
-                aria-label="Refresh clients"
+                title={wt("clients.refresh")}
+                aria-label={wt("clients.refresh")}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </IconButton>
@@ -1319,18 +1364,18 @@ await nc.flush();`;
             columns={[
               {
                 key: "id",
-                header: "ID",
+                header: wt("col.id"),
                 width: "70px",
                 render: (row) => <span className="text-faint">#{row.id}</span>,
               },
               {
                 key: "name",
-                header: "Name",
+                header: wt("col.name"),
                 render: (row) => <span className="text-ink font-medium">{row.name}</span>,
               },
               {
                 key: "lang",
-                header: "Client SDK",
+                header: wt("col.clientSdk"),
                 width: "140px",
                 render: (row) => (
                   <span className="text-[11px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-muted">
@@ -1341,27 +1386,27 @@ await nc.flush();`;
               },
               {
                 key: "remote",
-                header: "Remote Addr",
+                header: wt("col.remoteAddr"),
                 width: "155px",
                 render: (row) => <span className="text-muted">{row.remote_addr || "-"}</span>,
               },
               {
                 key: "subs",
-                header: "Subs",
+                header: wt("col.subs"),
                 width: "68px",
                 align: "right",
                 render: (row) => <span className="text-ink font-medium">{row.subs}</span>,
               },
               {
                 key: "in_msgs",
-                header: "In Msgs",
+                header: wt("col.inMsgs"),
                 width: "88px",
                 align: "right",
                 render: (row) => <span className="text-muted">{row.in_msgs.toLocaleString()}</span>,
               },
               {
                 key: "out_msgs",
-                header: "Out Msgs",
+                header: wt("col.outMsgs"),
                 width: "88px",
                 align: "right",
                 render: (row) => (
@@ -1370,7 +1415,7 @@ await nc.flush();`;
               },
               {
                 key: "uptime",
-                header: "Connected",
+                header: wt("col.connected"),
                 width: "88px",
                 align: "right",
                 render: (row) => (
@@ -1392,7 +1437,7 @@ await nc.flush();`;
                     }}
                   >
                     <UserX className="w-3 h-3" />
-                    <span>Kick</span>
+                    <span>{wt("btn.kick")}</span>
                   </Button>
                 ),
               },
@@ -1401,7 +1446,7 @@ await nc.flush();`;
             rowKey={(row) => String(row.id)}
             selectedKey={selectedClient ? String(selectedClient.id) : null}
             onRowClick={(row) => setSelectedClient(row)}
-            emptyText={`No NATS clients connected yet. Connect to nats://${service.host}:${service.port}.`}
+            emptyText={wt("clients.empty", { addr: `${service.host}:${service.port}` })}
           />
         )}
 
@@ -1411,26 +1456,26 @@ await nc.flush();`;
               {/* Live Metrics */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Connected Clients</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.connectedClients")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.connections.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Throughput</div>
+                  <div className="text-[11.5px] text-muted">{t("common.throughput")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.round(service.metrics.ops_per_sec).toLocaleString()}{" "}
                     <span className="text-[11.5px] font-normal text-muted">ops/s</span>
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">History Ring</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.historyRing")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.item_count.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">History Storage</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.historyStorage")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(service.metrics.storage_bytes)}
                   </div>
@@ -1441,11 +1486,10 @@ await nc.flush();`;
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
                   <div className="text-[13.5px] font-semibold text-ink">
-                    Quick Start &amp; Demo Data
+                    {wt("quickstart.actionsTitle")}
                   </div>
                   <div className="text-[12px] text-muted mt-0.5">
-                    Seed sample orders, inventory, telemetry, and RPC subjects with NATS/1.0 headers
-                    persisted to history.jsonl.
+                    {wt("quickstart.actionsDesc")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1456,11 +1500,11 @@ await nc.flush();`;
                     onClick={() => void handleSeedDemo()}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{seeding ? "Seeding..." : "Seed Demo"}</span>
+                    <span>{seeding ? wt("btn.seeding") : t("common.seedDemo")}</span>
                   </Button>
                   <Button size="sm" disabled={!running} onClick={() => openPublishDrawerWith()}>
                     <Send className="w-3.5 h-3.5" />
-                    <span>Publish</span>
+                    <span>{wt("btn.publish")}</span>
                   </Button>
                   <Button
                     size="sm"
@@ -1471,7 +1515,7 @@ await nc.flush();`;
                     }}
                   >
                     <ArrowLeftRight className="w-3.5 h-3.5" />
-                    <span>Request-Reply</span>
+                    <span>{wt("btn.requestReply")}</span>
                   </Button>
                 </div>
               </div>
@@ -1482,7 +1526,7 @@ await nc.flush();`;
                   <div className="flex items-center gap-2">
                     <PlugZap className="w-4 h-4 text-muted" />
                     <span className="text-[13.5px] font-semibold text-ink">
-                      Connect Official NATS Clients
+                      {wt("quickstart.connectTitle")}
                     </span>
                   </div>
                   <SegmentedTabs
@@ -1512,8 +1556,8 @@ await nc.flush();`;
               </div>
 
               <KeyValueTable
-                keyHeader="Runtime Property"
-                valueHeader="Value"
+                keyHeader={wt("runtime.property")}
+                valueHeader={t("common.value")}
                 rows={runtimeRows}
               />
             </div>
@@ -1524,7 +1568,7 @@ await nc.flush();`;
       {/* SlideDrawer 1: Live Stream Message Inspector */}
       <SlideDrawer
         open={selectedMessage !== null}
-        title={selectedMessage ? selectedMessage.subject : "Message"}
+        title={selectedMessage ? selectedMessage.subject : wt("drawer.messageTitle")}
         subtitle={
           selectedMessage
             ? `seq #${selectedMessage.seq} · ${formatBytes(selectedMessage.size)}${selectedMessage.reply_to ? ` · reply-to ${selectedMessage.reply_to}` : ""}`
@@ -1537,8 +1581,8 @@ await nc.flush();`;
             <IconButton
               subtle
               onClick={() => onCopy(selectedMessage.subject)}
-              title="Copy subject"
-              aria-label="Copy subject"
+              title={wt("drawer.copySubject")}
+              aria-label={wt("drawer.copySubject")}
             >
               <Copy className="w-3.5 h-3.5" />
             </IconButton>
@@ -1560,7 +1604,7 @@ await nc.flush();`;
                     });
                   }}
                 >
-                  Edit &amp; Republish
+                  {wt("btn.editRepublish")}
                 </Button>
               )}
               <Button
@@ -1576,7 +1620,9 @@ await nc.flush();`;
                 }}
               >
                 <Repeat2 className="w-3.5 h-3.5" />
-                <span>{selectedMessage.is_binary ? "Republish Binary" : "Republish"}</span>
+                <span>
+                  {selectedMessage.is_binary ? wt("btn.republishBinary") : wt("btn.republish")}
+                </span>
               </Button>
             </>
           )
@@ -1585,8 +1631,8 @@ await nc.flush();`;
         {selectedMessage && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Envelope"
-              valueHeader="Value"
+              keyHeader={wt("drawer.envelope")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "subject", value: selectedMessage.subject },
                 { key: "reply_to", value: selectedMessage.reply_to || "-" },
@@ -1602,11 +1648,13 @@ await nc.flush();`;
             {selectedMessage.headers && Object.keys(selectedMessage.headers).length > 0 && (
               <div className="flex flex-col gap-2">
                 <span className="text-[12px] font-semibold text-ink">
-                  Headers ({Object.keys(selectedMessage.headers).length})
+                  {wt("drawer.headersCount", {
+                    count: Object.keys(selectedMessage.headers).length,
+                  })}
                 </span>
                 <KeyValueTable
-                  keyHeader="Header"
-                  valueHeader="Value"
+                  keyHeader={wt("drawer.headerCol")}
+                  valueHeader={t("common.value")}
                   rows={Object.entries(selectedMessage.headers).map(([k, v]) => ({
                     key: k,
                     value: v,
@@ -1616,7 +1664,7 @@ await nc.flush();`;
             )}
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-semibold text-ink">Payload</span>
+              <span className="text-[12px] font-semibold text-ink">{wt("drawer.payload")}</span>
               <SegmentedTabs
                 items={[
                   { id: "formatted", label: "JSON / UTF-8" },
@@ -1636,7 +1684,11 @@ await nc.flush();`;
             ) : (
               <JsonCodeBlock
                 label={`HEX · ${formatBytes(selectedMessage.size)}`}
-                value={formatHexDump(selectedMessage.payload_b64, selectedMessage.payload)}
+                value={formatHexDump(
+                  selectedMessage.payload_b64,
+                  selectedMessage.payload,
+                  wt("payload.emptyHex"),
+                )}
                 onCopy={onCopy}
                 maxHeight="max-h-[340px]"
               />
@@ -1648,7 +1700,7 @@ await nc.flush();`;
       {/* SlideDrawer 2: Subscription Inspector */}
       <SlideDrawer
         open={selectedSub !== null}
-        title={selectedSub ? selectedSub.subject : "Subscription"}
+        title={selectedSub ? selectedSub.subject : wt("drawer.subTitle")}
         subtitle={
           selectedSub
             ? `SID ${selectedSub.sid} · ${selectedSub.client_name} (#${selectedSub.client_id})`
@@ -1668,7 +1720,7 @@ await nc.flush();`;
                   onTabNavigate?.("stream");
                 }}
               >
-                Filter in Live Stream
+                {wt("btn.filterInStream")}
               </Button>
               {!selectedSub.subject.includes("*") && !selectedSub.subject.includes(">") && (
                 <Button
@@ -1680,7 +1732,7 @@ await nc.flush();`;
                   }}
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>Publish to Subject</span>
+                  <span>{wt("btn.publishToSubject")}</span>
                 </Button>
               )}
             </>
@@ -1689,20 +1741,21 @@ await nc.flush();`;
       >
         {selectedSub && (
           <KeyValueTable
-            keyHeader="Subscription Field"
-            valueHeader="Value"
+            keyHeader={wt("drawer.subField")}
+            valueHeader={t("common.value")}
             rows={[
               { key: "subject", value: selectedSub.subject },
-              { key: "queue_group", value: selectedSub.queue_group || "(none · broadcast)" },
+              { key: "queue_group", value: selectedSub.queue_group || wt("subs.noQueueGroup") },
               { key: "sid", value: selectedSub.sid },
               { key: "client_id", value: `#${selectedSub.client_id}` },
               { key: "client_name", value: selectedSub.client_name },
               { key: "delivered_count", value: selectedSub.delivered_count.toLocaleString() },
               {
                 key: "max_msgs",
-                value: selectedSub.max_msgs && selectedSub.max_msgs > 0
-                  ? String(selectedSub.max_msgs)
-                  : "unlimited",
+                value:
+                  selectedSub.max_msgs && selectedSub.max_msgs > 0
+                    ? String(selectedSub.max_msgs)
+                    : wt("subs.unlimited"),
               },
             ]}
           />
@@ -1712,10 +1765,13 @@ await nc.flush();`;
       {/* SlideDrawer 3: Client Inspector */}
       <SlideDrawer
         open={selectedClient !== null}
-        title={selectedClient ? selectedClient.name : "Client"}
+        title={selectedClient ? selectedClient.name : wt("drawer.clientTitle")}
         subtitle={
           selectedClient
-            ? `Client #${selectedClient.id} · ${selectedClient.lang || "raw"}${selectedClient.version ? ` ${selectedClient.version}` : ""}`
+            ? wt("drawer.clientSubtitle", {
+                id: selectedClient.id,
+                sdk: `${selectedClient.lang || "raw"}${selectedClient.version ? ` ${selectedClient.version}` : ""}`,
+              })
             : undefined
         }
         size="md"
@@ -1723,13 +1779,13 @@ await nc.flush();`;
         footer={
           selectedClient && (
             <>
-              <Button onClick={() => setSelectedClient(null)}>Close</Button>
+              <Button onClick={() => setSelectedClient(null)}>{t("common.close")}</Button>
               <Button
                 variant="danger"
                 onClick={() => void handleKickClient(selectedClient.id, selectedClient.name)}
               >
                 <UserX className="w-3.5 h-3.5" />
-                <span>Kick Client</span>
+                <span>{wt("btn.kickClient")}</span>
               </Button>
             </>
           )
@@ -1738,8 +1794,8 @@ await nc.flush();`;
         {selectedClient && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Client Property"
-              valueHeader="Value"
+              keyHeader={wt("drawer.clientProperty")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "id", value: `#${selectedClient.id}` },
                 { key: "name", value: selectedClient.name },
@@ -1773,24 +1829,24 @@ await nc.flush();`;
 
             <div className="flex flex-col gap-2">
               <span className="text-[12px] font-semibold text-ink">
-                Active Subscriptions ({selectedClient.subscriptions.length})
+                {wt("drawer.activeSubsCount", { count: selectedClient.subscriptions.length })}
               </span>
               <StructuredTable
                 columns={[
                   {
                     key: "subject",
-                    header: "Subject",
+                    header: wt("col.subject"),
                     render: (s) => <span className="text-ink break-all">{s.subject}</span>,
                   },
                   {
                     key: "queue",
-                    header: "Queue",
+                    header: wt("col.queue"),
                     width: "110px",
                     render: (s) => <span className="text-muted">{s.queue_group || "-"}</span>,
                   },
                   {
                     key: "delivered",
-                    header: "Delivered",
+                    header: wt("col.delivered"),
                     width: "84px",
                     align: "right",
                     render: (s) => <span className="text-muted">{s.delivered_count}</span>,
@@ -1798,7 +1854,7 @@ await nc.flush();`;
                 ]}
                 rows={selectedClient.subscriptions}
                 rowKey={(s) => s.sid}
-                emptyText="No active subscriptions on this connection."
+                emptyText={wt("clients.noSubsOnConn")}
               />
             </div>
           </div>
@@ -1808,12 +1864,12 @@ await nc.flush();`;
       {/* SlideDrawer 4: Publish Message Form */}
       <SlideDrawer
         open={publishOpen}
-        title="Publish Message"
+        title={wt("drawer.publishTitle")}
         subtitle={`nats://${service.host}:${service.port}`}
         onClose={() => setPublishOpen(false)}
         footer={
           <>
-            <Button onClick={() => setPublishOpen(false)}>Cancel</Button>
+            <Button onClick={() => setPublishOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="nats-publish-form"
@@ -1821,7 +1877,7 @@ await nc.flush();`;
               disabled={publishing}
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{publishing ? "Publishing..." : "Publish"}</span>
+              <span>{publishing ? wt("btn.publishing") : wt("btn.publish")}</span>
             </Button>
           </>
         }
@@ -1833,7 +1889,7 @@ await nc.flush();`;
           className="flex flex-col gap-4"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Subject</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.subject")}</span>
             <input
               autoFocus
               type="text"
@@ -1846,7 +1902,7 @@ await nc.flush();`;
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Reply-To (optional)</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.replyToOptional")}</span>
             <input
               type="text"
               placeholder="_INBOX.reply.1"
@@ -1859,9 +1915,7 @@ await nc.flush();`;
           {renderHeaderEditor(pubHeaders, setPubHeaders)}
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">
-              Payload (JSON or plain text)
-            </span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.payloadLabel")}</span>
             <textarea
               rows={8}
               placeholder='{"order_id":"ORD-10482"}'
@@ -1876,7 +1930,7 @@ await nc.flush();`;
       {/* SlideDrawer 5: Request-Reply Tester */}
       <SlideDrawer
         open={requestOpen}
-        title="Request-Reply Tester"
+        title={wt("drawer.requestTitle")}
         subtitle={`nats://${service.host}:${service.port}`}
         size="lg"
         onClose={() => setRequestOpen(false)}
@@ -1885,10 +1939,10 @@ await nc.flush();`;
             {reqResult && (
               <Button variant="subtle" onClick={() => setReqResult(null)}>
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear Result</span>
+                <span>{wt("btn.clearResult")}</span>
               </Button>
             )}
-            <Button onClick={() => setRequestOpen(false)}>Close</Button>
+            <Button onClick={() => setRequestOpen(false)}>{t("common.close")}</Button>
             <Button
               type="submit"
               form="nats-request-form"
@@ -1896,7 +1950,7 @@ await nc.flush();`;
               disabled={requesting}
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>{requesting ? "Waiting for Reply..." : "Send Request"}</span>
+              <span>{requesting ? wt("btn.waitingReply") : wt("btn.sendRequest")}</span>
             </Button>
           </>
         }
@@ -1910,7 +1964,9 @@ await nc.flush();`;
           >
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_120px] gap-3">
               <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-medium text-muted">Target Subject</span>
+                <span className="text-[12px] font-medium text-muted">
+                  {wt("field.targetSubject")}
+                </span>
                 <input
                   autoFocus
                   type="text"
@@ -1922,7 +1978,7 @@ await nc.flush();`;
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-medium text-muted">Timeout (ms)</span>
+                <span className="text-[12px] font-medium text-muted">{wt("field.timeoutMs")}</span>
                 <input
                   type="number"
                   min={50}
@@ -1937,7 +1993,9 @@ await nc.flush();`;
             {renderHeaderEditor(reqHeaders, setReqHeaders)}
 
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">Request Payload</span>
+              <span className="text-[12px] font-medium text-muted">
+                {wt("field.requestPayload")}
+              </span>
               <textarea
                 rows={5}
                 placeholder='{"sku":"MIDBOX-PRO-01","qty":1}'
@@ -1952,15 +2010,17 @@ await nc.flush();`;
             <div className="border-t border-line pt-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
-                  <span className="text-[12.5px] font-semibold text-ink">Response</span>
+                  <span className="text-[12.5px] font-semibold text-ink">
+                    {wt("drawer.response")}
+                  </span>
                   <StatusPill
                     state={reqResult.status === "ok" ? "running" : "error"}
                     label={
                       reqResult.status === "ok"
-                        ? `200 OK · ${reqResult.latency_ms}ms`
+                        ? wt("req.statusOk", { ms: reqResult.latency_ms })
                         : reqResult.status === "no_responders"
-                          ? `503 No Responders · ${reqResult.latency_ms}ms`
-                          : `Timeout · ${reqResult.latency_ms}ms`
+                          ? wt("req.statusNoResponders", { ms: reqResult.latency_ms })
+                          : wt("req.statusTimeout", { ms: reqResult.latency_ms })
                     }
                   />
                 </div>
@@ -1979,8 +2039,8 @@ await nc.flush();`;
                 <>
                   {reqResult.headers && Object.keys(reqResult.headers).length > 0 && (
                     <KeyValueTable
-                      keyHeader="Reply Header"
-                      valueHeader="Value"
+                      keyHeader={wt("drawer.replyHeader")}
+                      valueHeader={t("common.value")}
                       rows={Object.entries(reqResult.headers).map(([k, v]) => ({
                         key: k,
                         value: v,
@@ -1990,7 +2050,11 @@ await nc.flush();`;
                   <JsonCodeBlock
                     value={
                       reqResult.is_binary
-                        ? formatHexDump(reqResult.payload_b64, reqResult.payload)
+                        ? formatHexDump(
+                            reqResult.payload_b64,
+                            reqResult.payload,
+                            wt("payload.emptyHex"),
+                          )
                         : reqResult.payload
                     }
                     label={reqResult.is_binary ? "BINARY HEX" : undefined}
@@ -2007,18 +2071,18 @@ await nc.flush();`;
       {/* Clear Message History Confirmation Modal */}
       <Modal
         open={confirmClearOpen}
-        title="Clear Message History"
+        title={wt("modal.clearTitle")}
         onClose={() => setConfirmClearOpen(false)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Delete all <strong className="text-ink font-mono">{totalInRing.toLocaleString()}</strong>{" "}
-            persisted {totalInRing === 1 ? "message" : "messages"} from the NATS history ring? This
-            action cannot be undone.
+            {wt("modal.clearPromptPrefix")}
+            <strong className="text-ink font-mono">{totalInRing.toLocaleString()}</strong>
+            {wt(totalInRing === 1 ? "modal.clearPromptSuffixOne" : "modal.clearPromptSuffixMany")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button onClick={() => setConfirmClearOpen(false)} disabled={clearingHistory}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -2026,7 +2090,7 @@ await nc.flush();`;
               onClick={() => void handleClearHistory()}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{clearingHistory ? "Clearing..." : "Clear All"}</span>
+              <span>{clearingHistory ? wt("btn.clearing") : wt("btn.clearAll")}</span>
             </Button>
           </div>
         </div>

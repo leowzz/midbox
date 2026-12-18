@@ -3,6 +3,7 @@ import { Check, Copy, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import type { ProjectSummary, ServiceMeta, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { Button, IconButton, Modal, SlideDrawer, StatusPill } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 const VALID_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
@@ -11,18 +12,164 @@ function isSecretOption(key: string): boolean {
   return lower.includes("password") || lower.includes("secret") || lower.includes("token");
 }
 
+function clampOptionInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function formatEstimateDuration(seconds: number, locale: "zh" | "en"): string {
+  if (!Number.isFinite(seconds) || seconds < 1) {
+    return locale === "zh" ? "不足 1 秒" : "< 1s";
+  }
+  const s = Math.floor(seconds);
+  if (s < 60) {
+    return locale === "zh" ? `约 ${s} 秒` : `≈ ${s}s`;
+  }
+  if (s < 3600) {
+    const mins = Math.floor(s / 60);
+    const remSec = s % 60;
+    if (locale === "zh") {
+      return remSec > 0 && mins < 10 ? `约 ${mins} 分钟 ${remSec} 秒` : `约 ${mins} 分钟`;
+    }
+    return remSec > 0 && mins < 10 ? `≈ ${mins}m ${remSec}s` : `≈ ${mins}m`;
+  }
+  if (s < 86400) {
+    const hours = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (locale === "zh") {
+      return mins > 0 ? `约 ${hours} 小时 ${mins} 分钟` : `约 ${hours} 小时`;
+    }
+    return mins > 0 ? `≈ ${hours}h ${mins}m` : `≈ ${hours}h`;
+  }
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  if (locale === "zh") {
+    return hours > 0 ? `约 ${days} 天 ${hours} 小时` : `约 ${days} 天`;
+  }
+  return hours > 0 ? `≈ ${days}d ${hours}h` : `≈ ${days}d`;
+}
+
+function OtlpCapacityCard({
+  options,
+  runningServiceCount,
+}: {
+  options: Record<string, unknown>;
+  runningServiceCount: number;
+}) {
+  const { locale, t } = useI18n();
+
+  const selfMonitor = options.self_monitor !== undefined ? Boolean(options.self_monitor) : true;
+  const scrapeIntervalSec = clampOptionInt(options.scrape_interval_sec, 5, 1, 300);
+  const maxSpans = clampOptionInt(options.max_spans, 50000, 100, 500000);
+  const maxMetrics = clampOptionInt(options.max_metrics, 50000, 100, 500000);
+  const maxLogs = clampOptionInt(options.max_logs, 50000, 100, 500000);
+  const retentionHours = clampOptionInt(options.retention_hours, 168, 0, 8760);
+
+  const engines = Math.max(1, runningServiceCount);
+  const pointsPerScrape = 3 + engines * 6;
+  const maxScrapes = Math.floor(maxMetrics / pointsPerScrape);
+  const metricWindowSec = maxScrapes * scrapeIntervalSec;
+  const retentionSec = retentionHours > 0 ? retentionHours * 3600 : Number.POSITIVE_INFINITY;
+  const effectiveMetricSec = Math.min(metricWindowSec, retentionSec);
+  const cappedByMetrics = metricWindowSec < retentionSec;
+
+  const estTraces = Math.floor(maxSpans / 5);
+  const peakMemMB = (maxSpans * 0.7 + maxMetrics * 0.35 + maxLogs * 0.5) / 1024;
+  const formattedMemMB =
+    peakMemMB >= 100 ? Math.round(peakMemMB).toLocaleString("en-US") : peakMemMB.toFixed(1);
+
+  return (
+    <div className="rounded-[9px] border border-line bg-subtle p-3 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ background: "var(--engine-otlp)" }}
+          />
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+            {t("modal.otlpEstTitle")}
+          </span>
+        </div>
+        <span className="text-[11px] font-mono tnum text-muted bg-surface border border-line px-1.5 py-0.5 rounded-[5px]">
+          {t("modal.otlpEstPeakMem", { mb: formattedMemMB })}
+        </span>
+      </div>
+
+      {selfMonitor ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[12px] text-muted">{t("modal.otlpEstMetricWindow")}</span>
+            <span className="text-[13px] font-semibold font-mono tnum text-ink">
+              {formatEstimateDuration(effectiveMetricSec, locale)}
+            </span>
+          </div>
+          <div className="text-[11px] font-mono tnum text-faint leading-relaxed">
+            {t("modal.otlpEstBreakdown", {
+              interval: scrapeIntervalSec,
+              engines,
+              points: pointsPerScrape,
+              scrapes: maxScrapes.toLocaleString("en-US"),
+            })}
+          </div>
+          <div
+            className={`text-[11.5px] leading-snug rounded-[6px] px-2.5 py-1.5 border ${
+              cappedByMetrics
+                ? "text-warn bg-warn-soft border-warn/20"
+                : "text-ok bg-ok-soft border-ok/20"
+            }`}
+          >
+            {cappedByMetrics
+              ? t("modal.otlpEstCappedByMetrics")
+              : t("modal.otlpEstCappedByRetention", { hours: retentionHours })}
+          </div>
+        </div>
+      ) : (
+        <div className="text-[11.5px] leading-snug text-muted bg-surface border border-line rounded-[6px] px-2.5 py-1.5 tnum">
+          {t("modal.otlpEstSelfMonOff", {
+            maxMetrics: maxMetrics.toLocaleString("en-US"),
+          })}
+        </div>
+      )}
+
+      <div className="pt-2 border-t border-line flex flex-col gap-1.5 text-[11.5px]">
+        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+          <span className="text-muted">{t("modal.otlpEstSpansLabel")}</span>
+          <span className="font-mono tnum text-ink">
+            {t("modal.otlpEstSpansValue", {
+              spans: maxSpans.toLocaleString("en-US"),
+              traces: estTraces.toLocaleString("en-US"),
+            })}
+          </span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+          <span className="text-muted">{t("modal.otlpEstLogsLabel")}</span>
+          <span className="font-mono tnum text-ink">
+            {t("modal.otlpEstLogsValue", {
+              logs: maxLogs.toLocaleString("en-US"),
+            })}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ServiceConfigDrawer({
   service,
+  runningServiceCount = 0,
   onClose,
   onSave,
 }: {
   service: ServiceSnapshot | null;
+  runningServiceCount?: number;
   onClose: () => void;
   onSave: (
     type: string,
     payload: { host: string; port: number; options: Record<string, unknown> },
   ) => Promise<void>;
 }) {
+  const { t, optionLabel, optionDescription } = useI18n();
   const [host, setHost] = useState("");
   const [port, setPort] = useState(0);
   const [options, setOptions] = useState<Record<string, unknown>>({});
@@ -64,15 +211,15 @@ export function ServiceConfigDrawer({
   return (
     <SlideDrawer
       open={Boolean(service)}
-      title={`Configure ${service.meta.display_name}`}
+      title={t("modal.configureService", { name: service.meta.display_name })}
       subtitle={`${service.meta.protocol} · ${service.meta.engine}`}
       headerActions={<StatusPill state={service.state} />}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="submit" form={formId} variant="primary" disabled={saving}>
-            {saving ? "Saving..." : "Save & Apply"}
+            {saving ? t("common.saving") : t("modal.saveAndApply")}
           </Button>
         </>
       }
@@ -88,11 +235,11 @@ export function ServiceConfigDrawer({
         )}
         <div className="flex flex-col gap-2.5">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">
-            Network Endpoint
+            {t("modal.networkEndpoint")}
           </div>
           <div className="grid grid-cols-[1fr_120px] gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">Bind Host</span>
+              <span className="text-[12px] font-medium text-muted">{t("modal.bindHost")}</span>
               <input
                 type="text"
                 required
@@ -102,7 +249,7 @@ export function ServiceConfigDrawer({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">Port</span>
+              <span className="text-[12px] font-medium text-muted">{t("modal.port")}</span>
               <input
                 type="number"
                 min={1}
@@ -119,10 +266,12 @@ export function ServiceConfigDrawer({
         {(service.meta.options ?? []).length > 0 && (
           <div className="flex flex-col gap-3 pt-3 border-t border-line">
             <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">
-              Engine Options
+              {t("modal.engineOptions")}
             </div>
             {(service.meta.options ?? []).map((opt) => {
               const val = options[opt.key];
+              const optLabel = optionLabel(service.meta.type, opt.key, opt.label);
+              const optDesc = optionDescription(service.meta.type, opt.key, opt.description);
               if (opt.type === "bool") {
                 return (
                   <label
@@ -136,10 +285,8 @@ export function ServiceConfigDrawer({
                       className="w-4 h-4 mt-0.5 accent-accent shrink-0"
                     />
                     <span className="flex flex-col gap-0.5 min-w-0">
-                      <span className="text-[12.5px] font-medium text-ink">{opt.label}</span>
-                      {opt.description && (
-                        <span className="text-[11.5px] text-muted">{opt.description}</span>
-                      )}
+                      <span className="text-[12.5px] font-medium text-ink">{optLabel}</span>
+                      {optDesc && <span className="text-[11.5px] text-muted">{optDesc}</span>}
                     </span>
                   </label>
                 );
@@ -147,7 +294,7 @@ export function ServiceConfigDrawer({
               if (opt.type === "select") {
                 return (
                   <label key={opt.key} className="flex flex-col gap-1">
-                    <span className="text-[12px] font-medium text-muted">{opt.label}</span>
+                    <span className="text-[12px] font-medium text-muted">{optLabel}</span>
                     <select
                       value={String(val ?? "")}
                       onChange={(e) => setOptions((o) => ({ ...o, [opt.key]: e.target.value }))}
@@ -159,9 +306,7 @@ export function ServiceConfigDrawer({
                         </option>
                       ))}
                     </select>
-                    {opt.description && (
-                      <span className="text-[11.5px] text-faint">{opt.description}</span>
-                    )}
+                    {optDesc && <span className="text-[11.5px] text-faint">{optDesc}</span>}
                   </label>
                 );
               }
@@ -169,7 +314,7 @@ export function ServiceConfigDrawer({
               const revealed = Boolean(revealedSecrets[opt.key]);
               return (
                 <label key={opt.key} className="flex flex-col gap-1">
-                  <span className="text-[12px] font-medium text-muted">{opt.label}</span>
+                  <span className="text-[12px] font-medium text-muted">{optLabel}</span>
                   <div className="relative flex items-center">
                     <input
                       type={opt.type === "int" ? "number" : isSecret && !revealed ? "password" : "text"}
@@ -189,26 +334,31 @@ export function ServiceConfigDrawer({
                         onClick={() =>
                           setRevealedSecrets((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
                         }
-                        aria-label={revealed ? `Hide ${opt.label}` : `Show ${opt.label}`}
-                        title={revealed ? "Hide value" : "Show value"}
+                        aria-label={
+                          revealed
+                            ? t("modal.hideField", { label: optLabel })
+                            : t("modal.showField", { label: optLabel })
+                        }
+                        title={revealed ? t("modal.hideValue") : t("modal.showValue")}
                         className="absolute right-2 p-1 rounded text-faint hover:text-ink bg-transparent border-0 cursor-pointer"
                       >
                         {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                       </button>
                     )}
                   </div>
-                  {opt.description && (
-                    <span className="text-[11.5px] text-faint">{opt.description}</span>
-                  )}
+                  {optDesc && <span className="text-[11.5px] text-faint">{optDesc}</span>}
                 </label>
               );
             })}
+            {service.meta.type === "otlp" && (
+              <OtlpCapacityCard options={options} runningServiceCount={runningServiceCount} />
+            )}
           </div>
         )}
 
         <div className="pt-3 border-t border-line flex flex-col gap-1">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">
-            Data Directory
+            {t("modal.dataDirectory")}
           </div>
           <code className="text-[11.5px] font-mono text-muted bg-code border border-line rounded-[7px] px-2.5 py-2 break-all">
             {service.data_dir || "-"}
@@ -230,6 +380,7 @@ export function NewWorkspaceModal({
   onClose: () => void;
   onCreate: (name: string, description: string, enabledServices: string[]) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [enabledServices, setEnabledServices] = useState<string[]>(["redis"]);
@@ -259,11 +410,11 @@ export function NewWorkspaceModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!trimmedName) {
-      setError("Namespace name is required.");
+      setError(t("modal.nsNameRequired"));
       return;
     }
     if (!VALID_NAMESPACE_RE.test(trimmedName)) {
-      setError("Use 1–32 letters, digits, hyphens (-), or underscores (_), starting with a letter or digit.");
+      setError(t("modal.nsNameInvalid"));
       return;
     }
     setError(null);
@@ -279,7 +430,7 @@ export function NewWorkspaceModal({
   };
 
   return (
-    <Modal open={open} title="New Namespace" onClose={onClose}>
+    <Modal open={open} title={t("modal.newNamespaceTitle")} onClose={onClose}>
       <form onSubmit={handleSubmit} className="p-[18px] flex flex-col gap-3.5">
         {error && (
           <div
@@ -290,12 +441,12 @@ export function NewWorkspaceModal({
           </div>
         )}
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-medium text-muted">Namespace Name</span>
+          <span className="text-[12px] font-medium text-muted">{t("modal.nsNameLabel")}</span>
           <input
             autoFocus
             type="text"
             required
-            placeholder="e.g. staging, demo-ai"
+            placeholder={t("modal.nsNamePlaceholder")}
             value={name}
             onChange={(e) => {
               setName(e.target.value);
@@ -304,21 +455,19 @@ export function NewWorkspaceModal({
             className={`field-input font-mono ${isNameInvalid ? "!border-err" : ""}`}
           />
           {isNameInvalid ? (
-            <span className="text-[11px] text-err">
-              Only letters, digits, hyphens (-), and underscores (_) are allowed (max 32 chars).
-            </span>
+            <span className="text-[11px] text-err">{t("modal.nsNameHintError")}</span>
           ) : (
             <span className="text-[11px] text-faint">
-              Saved as standalone config file{" "}
+              {t("modal.nsNameHintPrefix")}
               <code className="font-mono">namespaces/{trimmedName || "<ns>"}.json</code>
             </span>
           )}
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-medium text-muted">Description</span>
+          <span className="text-[12px] font-medium text-muted">{t("modal.descriptionLabel")}</span>
           <input
             type="text"
-            placeholder="Isolated ports, config file & data directory"
+            placeholder={t("modal.nsDescPlaceholder")}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             className="field-input"
@@ -327,7 +476,7 @@ export function NewWorkspaceModal({
         {availableServices.length > 0 && (
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] font-medium text-muted">
-              Remembered Middlewares (Auto-start on switch / boot)
+              {t("modal.rememberedMiddlewares")}
             </span>
             <div className="grid grid-cols-2 gap-1.5">
               {availableServices.map((svc) => {
@@ -355,9 +504,9 @@ export function NewWorkspaceModal({
           </div>
         )}
         <div className="flex justify-end gap-2 mt-1">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="submit" variant="primary" disabled={saving}>
-            {saving ? "Creating..." : "Create & Activate"}
+            {saving ? t("modal.creating") : t("modal.createAndActivate")}
           </Button>
         </div>
       </form>
@@ -393,6 +542,7 @@ export function NamespaceManagerDrawer({
   ) => Promise<void>;
   onDeleteNamespace: (name: string, purge: boolean) => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editDesc, setEditDesc] = useState("");
   const [editEnabled, setEditEnabled] = useState<string[]>([]);
@@ -454,12 +604,12 @@ export function NamespaceManagerDrawer({
     <SlideDrawer
       open={open}
       size="lg"
-      title="Namespace Manager"
-      subtitle="Each namespace has its own JSON config file and remembers which middlewares to open."
+      title={t("modal.nsManagerTitle")}
+      subtitle={t("modal.nsManagerSubtitle")}
       headerActions={
         <Button size="sm" variant="primary" onClick={onNewNamespace}>
           <Plus className="w-3.5 h-3.5" />
-          <span>New</span>
+          <span>{t("common.new")}</span>
         </Button>
       }
       onClose={onClose}
@@ -469,7 +619,7 @@ export function NamespaceManagerDrawer({
           <div className="bg-subtle border border-line rounded-[8px] px-3 py-2 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint">
-                Namespaces Config Directory
+                {t("modal.nsConfigDir")}
               </div>
               <code className="block text-[11.5px] font-mono text-muted truncate mt-0.5">
                 {namespacesDir}
@@ -477,9 +627,9 @@ export function NamespaceManagerDrawer({
             </div>
             <IconButton
               subtle
-              onClick={() => onCopy(namespacesDir, "Copied namespaces directory")}
-              title="Copy namespaces directory"
-              aria-label="Copy namespaces directory"
+              onClick={() => onCopy(namespacesDir, t("modal.copiedNsDir"))}
+              title={t("modal.copyNsDir")}
+              aria-label={t("modal.copyNsDir")}
             >
               <Copy className="w-3.5 h-3.5" />
             </IconButton>
@@ -508,9 +658,12 @@ export function NamespaceManagerDrawer({
                       <span className="font-mono text-[13.5px] font-semibold text-ink">
                         {p.name}
                       </span>
-                      {isActive && <StatusPill state="running" label="active" />}
+                      {isActive && <StatusPill state="running" label={t("modal.activeBadge")} />}
                       <span className="text-[11px] font-mono text-faint tnum">
-                        {p.running_count} running · {remembered.length} remembered
+                        {t("modal.nsStats", {
+                          running: p.running_count,
+                          remembered: remembered.length,
+                        })}
                       </span>
                     </div>
                     {p.description && !isEditing && (
@@ -525,14 +678,14 @@ export function NamespaceManagerDrawer({
                         variant="primary"
                         onClick={() => void onActivate(p.name)}
                       >
-                        Switch
+                        {t("modal.switch")}
                       </Button>
                     )}
                     <Button
                       size="xs"
                       onClick={() => (isEditing ? setEditingName(null) : startEdit(p))}
                     >
-                      {isEditing ? "Cancel" : "Edit"}
+                      {isEditing ? t("common.cancel") : t("common.edit")}
                     </Button>
                     {p.name !== "default" && (
                       <IconButton
@@ -542,8 +695,8 @@ export function NamespaceManagerDrawer({
                           setDeletingName(isDeleting ? null : p.name);
                           setPurgeData(false);
                         }}
-                        title={`Delete namespace ${p.name}`}
-                        aria-label={`Delete namespace ${p.name}`}
+                        title={t("modal.deleteNsAria", { name: p.name })}
+                        aria-label={t("modal.deleteNsAria", { name: p.name })}
                       >
                         <Trash2 className="w-3.5 h-3.5 text-err" />
                       </IconButton>
@@ -558,18 +711,18 @@ export function NamespaceManagerDrawer({
                     </code>
                     <button
                       type="button"
-                      onClick={() => onCopy(p.config_path!, `Copied ${p.name}.json path`)}
+                      onClick={() => onCopy(p.config_path!, t("modal.copiedNsPath", { name: p.name }))}
                       className="text-[11px] text-muted hover:text-ink bg-transparent border-0 cursor-pointer inline-flex items-center gap-1 shrink-0"
                     >
                       <Copy className="w-3 h-3" />
-                      <span>Copy</span>
+                      <span>{t("common.copy")}</span>
                     </button>
                   </div>
                 )}
 
                 {!isEditing && (
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] text-faint">Remembered:</span>
+                    <span className="text-[11px] text-faint">{t("modal.rememberedPrefix")}</span>
                     {remembered.length > 0 ? (
                       remembered.map((svcType) => (
                         <span
@@ -581,7 +734,7 @@ export function NamespaceManagerDrawer({
                         </span>
                       ))
                     ) : (
-                      <span className="text-[11.5px] text-faint">None (manual start)</span>
+                      <span className="text-[11.5px] text-faint">{t("modal.noneManual")}</span>
                     )}
                   </div>
                 )}
@@ -589,19 +742,21 @@ export function NamespaceManagerDrawer({
                 {isEditing && (
                   <div className="pt-2 border-t border-line flex flex-col gap-3">
                     <label className="flex flex-col gap-1">
-                      <span className="text-[11.5px] font-medium text-muted">Description</span>
+                      <span className="text-[11.5px] font-medium text-muted">
+                        {t("modal.descriptionLabel")}
+                      </span>
                       <input
                         type="text"
                         value={editDesc}
                         onChange={(e) => setEditDesc(e.target.value)}
-                        placeholder="Optional namespace description"
+                        placeholder={t("modal.optionalDescPlaceholder")}
                         className="field-input text-[12.5px]"
                       />
                     </label>
 
                     <div className="flex flex-col gap-1.5">
                       <span className="text-[11.5px] font-medium text-muted">
-                        Remembered Middlewares
+                        {t("modal.rememberedMiddlewaresShort")}
                       </span>
                       <div className="grid grid-cols-2 gap-1.5">
                         {availableServices.map((svc) => {
@@ -635,12 +790,12 @@ export function NamespaceManagerDrawer({
                         onChange={(e) => setSyncRunning(e.target.checked)}
                         className="w-3.5 h-3.5 accent-accent"
                       />
-                      <span>Apply running state immediately (start checked / stop unchecked)</span>
+                      <span>{t("modal.syncRunningLabel")}</span>
                     </label>
 
                     <div className="flex justify-end gap-2">
                       <Button size="xs" onClick={() => setEditingName(null)}>
-                        Cancel
+                        {t("common.cancel")}
                       </Button>
                       <Button
                         size="xs"
@@ -648,7 +803,7 @@ export function NamespaceManagerDrawer({
                         disabled={saving}
                         onClick={() => void handleSaveEdit(p.name)}
                       >
-                        {saving ? "Saving..." : "Save Namespace"}
+                        {saving ? t("common.saving") : t("modal.saveNamespace")}
                       </Button>
                     </div>
                   </div>
@@ -657,8 +812,11 @@ export function NamespaceManagerDrawer({
                 {isDeleting && (
                   <div className="pt-2 border-t border-line flex flex-col gap-2.5 bg-err-soft/40 -mx-3.5 -mb-3.5 px-3.5 py-3 rounded-b-[10px]">
                     <div className="text-[12px] text-ink font-medium">
-                      Delete namespace <code className="font-mono">{p.name}</code> and remove{" "}
-                      <code className="font-mono">{p.name}.json</code>?
+                      {t("modal.deleteNsPromptPrefix")}
+                      <code className="font-mono">{p.name}</code>
+                      {t("modal.deleteNsPromptMid")}
+                      <code className="font-mono">{p.name}.json</code>
+                      {t("modal.deleteNsPromptSuffix")}
                     </div>
                     <label className="flex items-center gap-2 text-[12px] text-muted cursor-pointer">
                       <input
@@ -667,11 +825,11 @@ export function NamespaceManagerDrawer({
                         onChange={(e) => setPurgeData(e.target.checked)}
                         className="w-3.5 h-3.5 accent-accent"
                       />
-                      <span>Also permanently delete persisted data directory</span>
+                      <span>{t("modal.purgeDataLabel")}</span>
                     </label>
                     <div className="flex justify-end gap-2">
                       <Button size="xs" onClick={() => setDeletingName(null)}>
-                        Cancel
+                        {t("common.cancel")}
                       </Button>
                       <Button
                         size="xs"
@@ -679,7 +837,7 @@ export function NamespaceManagerDrawer({
                         disabled={deleting}
                         onClick={() => void handleConfirmDelete(p.name)}
                       >
-                        {deleting ? "Deleting..." : "Confirm Delete"}
+                        {deleting ? t("common.deleting") : t("modal.confirmDelete")}
                       </Button>
                     </div>
                   </div>

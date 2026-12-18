@@ -26,6 +26,8 @@ import {
   WorkbenchShell,
   type TableColumn,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { esMessages } from "@/i18n/workbenches/es";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 // Local ES Workbench types (kept strictly within web/src/workbenches/search/)
@@ -111,9 +113,16 @@ type ConsoleResultTab = "table" | "json" | "raw";
 type DrawerDetailTab = "docs" | "mapping" | "settings";
 type SnippetLang = "curl" | "go" | "python" | "js";
 
+type PresetLabelKey =
+  | "preset.matchAll"
+  | "preset.boolRange"
+  | "preset.termsAgg"
+  | "preset.bulkIndex"
+  | "preset.clusterHealth";
+
 interface QueryPreset {
   id: string;
-  label: string;
+  labelKey: PresetLabelKey;
   method: HttpMethod;
   path: string;
   body: string;
@@ -122,7 +131,7 @@ interface QueryPreset {
 const QUERY_PRESETS: QueryPreset[] = [
   {
     id: "match_all",
-    label: "Match All",
+    labelKey: "preset.matchAll",
     method: "POST",
     path: "/_search",
     body: JSON.stringify(
@@ -136,7 +145,7 @@ const QUERY_PRESETS: QueryPreset[] = [
   },
   {
     id: "bool_range",
-    label: "Bool + Range",
+    labelKey: "preset.boolRange",
     method: "POST",
     path: "/products/_search",
     body: JSON.stringify(
@@ -157,7 +166,7 @@ const QUERY_PRESETS: QueryPreset[] = [
   },
   {
     id: "terms_agg",
-    label: "Terms Agg",
+    labelKey: "preset.termsAgg",
     method: "POST",
     path: "/products/_search",
     body: JSON.stringify(
@@ -179,7 +188,7 @@ const QUERY_PRESETS: QueryPreset[] = [
   },
   {
     id: "bulk_index",
-    label: "Bulk Index",
+    labelKey: "preset.bulkIndex",
     method: "POST",
     path: "/_bulk",
     body: [
@@ -192,7 +201,7 @@ const QUERY_PRESETS: QueryPreset[] = [
   },
   {
     id: "cluster_health",
-    label: "Cluster Health",
+    labelKey: "preset.clusterHealth",
     method: "GET",
     path: "/_cluster/health",
     body: "",
@@ -283,6 +292,8 @@ export default function EsWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(esMessages);
   const resolveTab = (t?: string): "console" | "indices" | "runtime" => {
     if (t === "indices") return "indices";
     if (t === "runtime" || t === "quickstart") return "runtime";
@@ -464,7 +475,7 @@ export default function EsWorkbench({
     setDeletingIndex(true);
     try {
       await inspect("delete_index", { index: name });
-      onToast(`Deleted index ${name}`);
+      onToast(wt("toast.indexDeleted", { name }));
       setDeleteConfirmIndex(null);
       setIndexDetail((prev) => {
         if (prev?.name === name) {
@@ -481,12 +492,12 @@ export default function EsWorkbench({
     } finally {
       setDeletingIndex(false);
     }
-  }, [deleteConfirmIndex, inspect, loadIndices, onRefresh, onToast]);
+  }, [deleteConfirmIndex, inspect, loadIndices, onRefresh, onToast, wt]);
 
   const handleDeleteSampleDoc = async (indexName: string, docId: string) => {
     try {
       await inspect("delete_doc", { index: indexName, id: docId });
-      onToast(`Deleted ${indexName}/${docId}`);
+      onToast(wt("toast.docDeleted", { target: `${indexName}/${docId}` }));
       await openIndexDetail(indexName);
       await loadIndices();
       await onRefresh();
@@ -512,7 +523,7 @@ export default function EsWorkbench({
       setNewIndexOpen(false);
       setNewIndexName("");
       setNewIndexMapping("");
-      onToast(`Created index ${name}`);
+      onToast(wt("toast.indexCreated", { name }));
       await loadIndices();
       await onRefresh();
     } catch (err) {
@@ -537,7 +548,7 @@ export default function EsWorkbench({
       });
       setIndexDocOpen(false);
       setDocIdInput("");
-      onToast(`Indexed ${idx}/${res._id} (${res.result})`);
+      onToast(wt("toast.docIndexed", { target: `${idx}/${res._id}`, result: res.result }));
       await loadIndices();
       await onRefresh();
       if (detailOpen && indexDetail?.name === idx) {
@@ -553,7 +564,7 @@ export default function EsWorkbench({
   const handleSeedDemo = async () => {
     try {
       const res = await inspect<EsSeedResult>("seed_demo");
-      onToast(`Seeded ${res.docs_seeded} docs across ${res.indices.join(", ")}`);
+      onToast(wt("toast.demoSeeded", { count: res.docs_seeded, indices: res.indices.join(", ") }));
       await loadIndices();
       await onRefresh();
       if (activeTab === "console") {
@@ -574,7 +585,7 @@ export default function EsWorkbench({
   const handleCompactSnapshot = async () => {
     try {
       const res = await inspect<EsCompactResult>("compact");
-      onToast(`Snapshot compacted (${formatBytes(res.storage_bytes || 0)})`);
+      onToast(wt("toast.snapshotCompacted", { size: formatBytes(res.storage_bytes || 0) }));
       await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
@@ -716,7 +727,7 @@ export default function EsWorkbench({
     () => [
       {
         key: "name",
-        header: "Index",
+        header: wt("col.index"),
         render: (row) => (
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-semibold text-ink truncate">{row.name}</span>
@@ -725,7 +736,7 @@ export default function EsWorkbench({
                 key={a}
                 className="text-[10px] font-mono px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-muted"
               >
-                alias:{a}
+                {wt("badge.alias", { name: a })}
               </span>
             ))}
           </div>
@@ -733,7 +744,7 @@ export default function EsWorkbench({
       },
       {
         key: "health",
-        header: "Health",
+        header: wt("col.health"),
         width: "96px",
         render: (row) => (
           <span className="inline-flex items-center gap-1.5 text-[11.5px] px-2 py-0.5 rounded-full bg-ok-soft text-ok capitalize">
@@ -744,21 +755,21 @@ export default function EsWorkbench({
       },
       {
         key: "docs_count",
-        header: "Docs",
+        header: wt("col.docs"),
         width: "110px",
         align: "right",
         render: (row) => row.docs_count.toLocaleString(),
       },
       {
         key: "size_bytes",
-        header: "Size",
+        header: wt("col.size"),
         width: "110px",
         align: "right",
         render: (row) => formatBytes(row.size_bytes),
       },
       {
         key: "fields_count",
-        header: "Fields",
+        header: wt("col.fields"),
         width: "90px",
         align: "right",
         render: (row) => row.fields_count.toLocaleString(),
@@ -789,12 +800,12 @@ export default function EsWorkbench({
                 });
               }}
             >
-              Query
+              {wt("btn.query")}
             </Button>
             <IconButton
               subtle
-              title={`Delete ${row.name}`}
-              aria-label={`Delete ${row.name}`}
+              title={wt("idx.deleteAria", { name: row.name })}
+              aria-label={wt("idx.deleteAria", { name: row.name })}
               onClick={() => setDeleteConfirmIndex(row.name)}
             >
               <Trash2 className="w-3.5 h-3.5 text-err" />
@@ -803,7 +814,7 @@ export default function EsWorkbench({
         ),
       },
     ],
-    [executeConsoleRequest],
+    [executeConsoleRequest, wt],
   );
 
   const clientSnippets = useMemo<Record<SnippetLang, string>>(
@@ -905,32 +916,32 @@ console.log(res.hits.hits);`,
     if (!consoleResult) return undefined;
     const parts: string[] = [`HTTP ${consoleResult.status}`];
     if (hitsMeta.took !== undefined) {
-      parts.push(`took ${hitsMeta.took} ms`);
+      parts.push(wt("meta.took", { ms: hitsMeta.took }));
     } else {
       parts.push(`${consoleResult.elapsed_ms.toFixed(1)} ms`);
     }
     if (hitsMeta.total !== undefined) {
-      parts.push(`${hitsMeta.total.toLocaleString()} hits`);
+      parts.push(wt("meta.hits", { count: hitsMeta.total.toLocaleString() }));
     }
     return parts.join(" · ");
-  }, [consoleResult, hitsMeta]);
+  }, [consoleResult, hitsMeta, wt]);
 
   const renderConsoleResultBody = () => {
     if (!consoleResult) {
       return (
         <EmptyState
           icon={<Search className="w-4 h-4" />}
-          title="Ready for Elasticsearch Query DSL"
-          description="Pick a preset chip above, edit the JSON body, or press ⌘↵ to run any REST request."
+          title={wt("console.emptyTitle")}
+          description={wt("console.emptyDesc")}
           action={
             indices.length === 0 ? (
               <Button onClick={() => void handleSeedDemo()}>
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Seed Demo Index</span>
+                <span>{wt("btn.seedDemoIndex")}</span>
               </Button>
             ) : (
               <Button variant="primary" onClick={() => void executeConsoleRequest()}>
-                <span>Run Query</span>
+                <span>{wt("btn.runQuery")}</span>
               </Button>
             )
           }
@@ -960,7 +971,7 @@ console.log(res.hits.hits);`,
               </span>
             ))}
           </div>
-          <JsonCodeBlock value={consoleResult.body} label="RAW RESPONSE" onCopy={onCopy} />
+          <JsonCodeBlock value={consoleResult.body} label={wt("label.rawResponse")} onCopy={onCopy} />
         </div>
       );
     }
@@ -982,7 +993,7 @@ console.log(res.hits.hits);`,
           columns={hitColumns}
           rows={flattenedHitRows}
           rowKey={(r, i) => `${r._index}-${r._id}-${i}`}
-          emptyText="No hits returned."
+          emptyText={wt("console.noHits")}
         />
       );
     }
@@ -1000,7 +1011,7 @@ console.log(res.hits.hits);`,
     return (
       <JsonCodeBlock
         value={consoleResult.body_json ?? consoleResult.body}
-        label="JSON (No tabular hits in response)"
+        label={wt("label.jsonNoHits")}
         onCopy={onCopy}
       />
     );
@@ -1026,7 +1037,7 @@ console.log(res.hits.hits);`,
         type="text"
         value={quickQuery}
         onChange={(e) => setQuickQuery(e.target.value)}
-        placeholder="Full-text search (English or 中文, e.g. wireless, 搜索引擎, NVMe)..."
+        placeholder={wt("dock.placeholder")}
         className="flex-1 min-w-0 border-0 bg-transparent outline-none font-mono text-[12px] text-ink placeholder:text-faint"
       />
       <Button
@@ -1035,7 +1046,7 @@ console.log(res.hits.hits);`,
         size="xs"
         disabled={quickSearching}
       >
-        {quickSearching ? "..." : "Search"}
+        {quickSearching ? "..." : wt("btn.search")}
       </Button>
     </form>
   );
@@ -1045,9 +1056,9 @@ console.log(res.hits.hits);`,
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "console", label: "Dev Console" },
-          { id: "indices", label: "Indices", badge: running ? indices.length : undefined },
-          { id: "runtime", label: "Quick Start / Runtime" },
+          { id: "console", label: wt("tab.console") },
+          { id: "indices", label: wt("tab.indices"), badge: running ? indices.length : undefined },
+          { id: "runtime", label: t("common.quickStartRuntime") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -1058,7 +1069,7 @@ console.log(res.hits.hits);`,
         allowWhenStopped={activeTab === "runtime"}
         contextSlot={
           <select
-            aria-label="Target Index Scope"
+            aria-label={wt("aria.indexScope")}
             value={selectedIndexScope}
             onChange={(e) => {
               const next = e.target.value;
@@ -1072,7 +1083,7 @@ console.log(res.hits.hits);`,
             }}
             className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs max-w-[160px]"
           >
-            <option value="">All Indices (*)</option>
+            <option value="">{wt("scope.allIndices")}</option>
             {indices.map((idx) => (
               <option key={idx.name} value={idx.name}>
                 {idx.name} ({idx.docs_count})
@@ -1091,7 +1102,7 @@ console.log(res.hits.hits);`,
               }}
             >
               <FilePlus2 className="w-3.5 h-3.5" />
-              <span>Index Doc</span>
+              <span>{wt("btn.indexDoc")}</span>
             </Button>
             <Button
               size="sm"
@@ -1100,7 +1111,7 @@ console.log(res.hits.hits);`,
               onClick={() => setNewIndexOpen(true)}
             >
               <FolderPlus className="w-3.5 h-3.5" />
-              <span>New Index</span>
+              <span>{wt("btn.newIndex")}</span>
             </Button>
           </div>
         }
@@ -1108,10 +1119,14 @@ console.log(res.hits.hits);`,
         onConfigure={onConfigure}
         onServiceAction={onServiceAction}
         dock={{
-          title: `Quick Search · ${selectedIndexScope || "All Indices"}`,
+          title: wt("dock.title", { scope: selectedIndexScope || wt("scope.allIndicesShort") }),
           summary:
             quickResult && quickLastQuery
-              ? `"${quickLastQuery}" → ${quickTotal ?? quickHits.length} hits (${quickResult.took} ms)`
+              ? wt("dock.summary", {
+                  query: quickLastQuery,
+                  count: quickTotal ?? quickHits.length,
+                  ms: quickResult.took,
+                })
               : undefined,
           open: dockOpen,
           onToggle: () => setDockOpen((o) => !o),
@@ -1120,12 +1135,10 @@ console.log(res.hits.hits);`,
             <>
               <div className="flex-1 overflow-y-auto px-3.5 py-2.5 flex flex-col gap-2 min-h-0">
                 {!quickResult ? (
-                  <div className="text-faint font-mono text-[12px]">
-                    Enter any English or Chinese full-text query below for instant BM25 search with highlights.
-                  </div>
+                  <div className="text-faint font-mono text-[12px]">{wt("dock.hint")}</div>
                 ) : quickHits.length === 0 ? (
                   <div className="text-muted font-mono text-[12px]">
-                    No documents matched &quot;{quickLastQuery}&quot; ({quickResult.took} ms).
+                    {wt("dock.noMatch", { query: quickLastQuery, ms: quickResult.took })}
                   </div>
                 ) : (
                   quickHits.map((hit) => {
@@ -1147,7 +1160,9 @@ console.log(res.hits.hits);`,
                             <span className="font-semibold text-ink truncate">{hit._id}</span>
                           </div>
                           <span className="text-faint tnum shrink-0">
-                            score {hit._score !== null ? hit._score.toFixed(3) : "-"}
+                            {wt("dock.score", {
+                              score: hit._score !== null ? hit._score.toFixed(3) : "-",
+                            })}
                           </span>
                         </div>
                         {hlSnippets.length > 0 ? (
@@ -1199,14 +1214,14 @@ console.log(res.hits.hits);`,
                     variant="default"
                     onClick={() => applyPreset(preset)}
                   >
-                    {preset.label}
+                    {wt(preset.labelKey)}
                   </Button>
                 ))}
               </div>
               {indices.length === 0 && (
                 <Button size="xs" variant="subtle" onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3 h-3" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
               )}
             </div>
@@ -1221,7 +1236,7 @@ console.log(res.hits.hits);`,
               editorToolbarExtra={
                 <div className="flex items-center gap-1.5 min-w-0">
                   <select
-                    aria-label="HTTP Method"
+                    aria-label={wt("aria.httpMethod")}
                     value={method}
                     onChange={(e) => setMethod(e.target.value as HttpMethod)}
                     className="field-input font-mono h-7 !py-0 !px-2 text-[11.5px] font-semibold"
@@ -1232,7 +1247,7 @@ console.log(res.hits.hits);`,
                     <option value="DELETE">DELETE</option>
                   </select>
                   <input
-                    aria-label="Request Path"
+                    aria-label={wt("aria.reqPath")}
                     type="text"
                     value={reqPath}
                     onChange={(e) => setReqPath(e.target.value)}
@@ -1242,7 +1257,7 @@ console.log(res.hits.hits);`,
                         void executeConsoleRequest();
                       }
                     }}
-                    placeholder="/_search or /products/_search"
+                    placeholder={wt("console.pathPlaceholder")}
                     className="field-input font-mono h-7 !py-0 !px-2.5 text-[12px] w-[200px] sm:w-[290px]"
                   />
                 </div>
@@ -1251,7 +1266,7 @@ console.log(res.hits.hits);`,
               resultTabs={[
                 {
                   id: "table",
-                  label: "Table",
+                  label: wt("view.table"),
                   badge:
                     flattenedHitRows.length > 0
                       ? flattenedHitRows.length
@@ -1260,7 +1275,7 @@ console.log(res.hits.hits);`,
                         : undefined,
                 },
                 { id: "json", label: "JSON" },
-                { id: "raw", label: "Raw" },
+                { id: "raw", label: wt("view.raw") },
               ]}
               activeResultTab={resultTab}
               onResultTabChange={(id) => setResultTab(id as ConsoleResultTab)}
@@ -1274,7 +1289,10 @@ console.log(res.hits.hits);`,
                     }`}
                   >
                     {hitsMeta.total !== undefined
-                      ? `${hitsMeta.total.toLocaleString()} hits · ${hitsMeta.took ?? 0}ms`
+                      ? wt("console.hitsBadge", {
+                          count: hitsMeta.total.toLocaleString(),
+                          ms: hitsMeta.took ?? 0,
+                        })
                       : `HTTP ${consoleResult.status}`}
                   </span>
                 )
@@ -1286,22 +1304,25 @@ console.log(res.hits.hits);`,
 
         {activeTab === "indices" && (
           <ResourceTable
-            title="Indices"
+            title={wt("tab.indices")}
             filter={indexFilter}
-            filterPlaceholder="Filter indices or aliases..."
+            filterPlaceholder={wt("idx.filterPlaceholder")}
             onFilterChange={setIndexFilter}
-            summary={`${filteredIndices.length} indices · ${service.metrics.item_count.toLocaleString()} docs`}
+            summary={wt("idx.summary", {
+              indices: filteredIndices.length,
+              docs: service.metrics.item_count.toLocaleString(),
+            })}
             actions={
               <>
                 <Button size="xs" onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3 h-3" />
-                  <span>Seed Demo</span>
+                  <span>{t("common.seedDemo")}</span>
                 </Button>
                 <IconButton
                   subtle
                   onClick={() => void loadIndices()}
-                  title="Refresh indices"
-                  aria-label="Refresh indices"
+                  title={wt("idx.refresh")}
+                  aria-label={wt("idx.refresh")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
@@ -1312,7 +1333,7 @@ console.log(res.hits.hits);`,
             rowKey={(r) => r.name}
             selectedKey={detailOpen ? indexDetail?.name : null}
             onRowClick={(row) => void openIndexDetail(row.name)}
-            emptyText="No indices yet. Click New Index or Seed Demo to create sample products and logs."
+            emptyText={wt("idx.empty")}
           />
         )}
 
@@ -1322,26 +1343,26 @@ console.log(res.hits.hits);`,
               {/* Live Metrics Cards */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Documents</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.documents")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.item_count.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Indices</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.indices")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {indices.length.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Throughput</div>
+                  <div className="text-[11.5px] text-muted">{t("common.throughput")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.round(service.metrics.ops_per_sec).toLocaleString()}{" "}
                     <span className="text-[11.5px] font-normal text-muted">ops/s</span>
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">WAL / Snapshot</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.walSnapshot")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(service.metrics.storage_bytes)}
                   </div>
@@ -1351,20 +1372,16 @@ console.log(res.hits.hits);`,
               {/* Quick Actions */}
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <div className="text-[13.5px] font-semibold text-ink">
-                    Quick Start &amp; Maintenance
-                  </div>
-                  <div className="text-[12px] text-muted mt-0.5">
-                    Seed realistic bilingual e-commerce products &amp; application logs, or compact the WAL into an atomic snapshot.
-                  </div>
+                  <div className="text-[13.5px] font-semibold text-ink">{wt("maint.title")}</div>
+                  <div className="text-[12px] text-muted mt-0.5">{wt("maint.desc")}</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="primary" disabled={!running} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Seed Demo Index</span>
+                    <span>{wt("btn.seedDemoIndex")}</span>
                   </Button>
                   <Button size="sm" disabled={!running} onClick={() => void handleCompactSnapshot()}>
-                    Compact Snapshot
+                    {wt("maint.compactSnapshot")}
                   </Button>
                 </div>
               </div>
@@ -1375,7 +1392,7 @@ console.log(res.hits.hits);`,
                   <div className="flex items-center gap-2">
                     <Database className="w-4 h-4 text-muted" />
                     <span className="text-[13.5px] font-semibold text-ink">
-                      Client Quick Start
+                      {wt("quickstart.title")}
                     </span>
                   </div>
                   <SegmentedTabs
@@ -1398,8 +1415,8 @@ console.log(res.hits.hits);`,
 
               {/* Runtime Properties */}
               <KeyValueTable
-                keyHeader="Runtime Property"
-                valueHeader="Value"
+                keyHeader={wt("runtime.property")}
+                valueHeader={t("common.value")}
                 rows={runtimeRows}
               />
             </div>
@@ -1411,10 +1428,14 @@ console.log(res.hits.hits);`,
       <SlideDrawer
         open={detailOpen}
         size="lg"
-        title={indexDetail?.name ?? "Index Inspector"}
+        title={indexDetail?.name ?? wt("drawer.detailTitle")}
         subtitle={
           indexDetail
-            ? `${indexDetail.docs_count.toLocaleString()} docs · ${formatBytes(indexDetail.size_bytes)} · uuid ${indexDetail.uuid}`
+            ? wt("drawer.detailSubtitle", {
+                docs: indexDetail.docs_count.toLocaleString(),
+                size: formatBytes(indexDetail.size_bytes),
+                uuid: indexDetail.uuid,
+              })
             : undefined
         }
         onClose={() => setDetailOpen(false)}
@@ -1426,27 +1447,27 @@ console.log(res.hits.hits);`,
               onClick={() => setDeleteConfirmIndex(indexDetail.name)}
             >
               <Trash2 className="w-3 h-3" />
-              <span>Delete Index</span>
+              <span>{wt("btn.deleteIndex")}</span>
             </Button>
           )
         }
       >
         {detailLoading || !indexDetail ? (
           <div className="text-[12.5px] text-muted font-mono py-8 text-center">
-            Loading index details...
+            {wt("drawer.loadingDetail")}
           </div>
         ) : (
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <SegmentedTabs
                 items={[
-                  { id: "docs", label: "Sample Docs", badge: indexDetail.sample_docs.length },
+                  { id: "docs", label: wt("drawer.tabDocs"), badge: indexDetail.sample_docs.length },
                   {
                     id: "mapping",
-                    label: "Mapping",
+                    label: wt("drawer.tabMapping"),
                     badge: Object.keys(indexDetail.fields ?? {}).length,
                   },
-                  { id: "settings", label: "Settings" },
+                  { id: "settings", label: wt("drawer.tabSettings") },
                 ]}
                 value={detailTab}
                 onChange={(id) => setDetailTab(id as DrawerDetailTab)}
@@ -1459,7 +1480,7 @@ console.log(res.hits.hits);`,
                 }}
               >
                 <FilePlus2 className="w-3 h-3" />
-                <span>Add Doc</span>
+                <span>{wt("btn.addDoc")}</span>
               </Button>
             </div>
 
@@ -1467,8 +1488,8 @@ console.log(res.hits.hits);`,
               <div className="flex flex-col gap-2.5">
                 {indexDetail.sample_docs.length === 0 ? (
                   <EmptyState
-                    title="Index has no documents"
-                    description="Index a JSON document or run a _bulk request in Dev Console."
+                    title={wt("drawer.noDocsTitle")}
+                    description={wt("drawer.noDocsDesc")}
                   />
                 ) : (
                   indexDetail.sample_docs.map((doc) => (
@@ -1487,7 +1508,7 @@ console.log(res.hits.hits);`,
                           onClick={() => void handleDeleteSampleDoc(indexDetail.name, doc._id)}
                         >
                           <Trash2 className="w-3 h-3" />
-                          <span>Delete</span>
+                          <span>{t("common.delete")}</span>
                         </Button>
                       </div>
                       <pre className="m-0 px-3 py-2.5 font-mono text-[11.5px] leading-relaxed bg-code text-ink overflow-x-auto whitespace-pre-wrap break-words">
@@ -1503,8 +1524,8 @@ console.log(res.hits.hits);`,
               <div className="flex flex-col gap-3.5">
                 {Object.keys(indexDetail.fields ?? {}).length > 0 && (
                   <KeyValueTable
-                    keyHeader="Field Path"
-                    valueHeader="Type"
+                    keyHeader={wt("col.fieldPath")}
+                    valueHeader={wt("col.type")}
                     rows={Object.entries(indexDetail.fields)
                       .sort(([a], [b]) => a.localeCompare(b))
                       .map(([k, v]) => ({ key: k, value: v }))}
@@ -1512,7 +1533,7 @@ console.log(res.hits.hits);`,
                 )}
                 <JsonCodeBlock
                   value={indexDetail.mappings}
-                  label="MAPPING JSON"
+                  label={wt("label.mappingJson")}
                   onCopy={onCopy}
                 />
               </div>
@@ -1521,7 +1542,7 @@ console.log(res.hits.hits);`,
             {detailTab === "settings" && (
               <JsonCodeBlock
                 value={indexDetail.settings}
-                label="INDEX SETTINGS"
+                label={wt("label.indexSettings")}
                 onCopy={onCopy}
               />
             )}
@@ -1532,19 +1553,19 @@ console.log(res.hits.hits);`,
       {/* New Index SlideDrawer */}
       <SlideDrawer
         open={newIndexOpen}
-        title="Create Index"
+        title={wt("drawer.createIndexTitle")}
         subtitle={endpoint}
         onClose={() => setNewIndexOpen(false)}
         footer={
           <>
-            <Button onClick={() => setNewIndexOpen(false)}>Cancel</Button>
+            <Button onClick={() => setNewIndexOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="es-new-index-form"
               variant="primary"
               disabled={creatingIndex}
             >
-              {creatingIndex ? "Creating..." : "Create Index"}
+              {creatingIndex ? wt("btn.creating") : wt("drawer.createIndexTitle")}
             </Button>
           </>
         }
@@ -1555,7 +1576,7 @@ console.log(res.hits.hits);`,
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Index Name (lowercase)</span>
+            <span className="text-[12px] font-medium text-muted">{wt("drawer.indexNameLabel")}</span>
             <input
               autoFocus
               type="text"
@@ -1568,7 +1589,7 @@ console.log(res.hits.hits);`,
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">
-              Mapping JSON (optional)
+              {wt("drawer.mappingLabel")}
             </span>
             <textarea
               rows={9}
@@ -1584,19 +1605,19 @@ console.log(res.hits.hits);`,
       {/* Index Document SlideDrawer */}
       <SlideDrawer
         open={indexDocOpen}
-        title="Index Document"
+        title={wt("drawer.indexDocTitle")}
         subtitle={endpoint}
         onClose={() => setIndexDocOpen(false)}
         footer={
           <>
-            <Button onClick={() => setIndexDocOpen(false)}>Cancel</Button>
+            <Button onClick={() => setIndexDocOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="es-index-doc-form"
               variant="primary"
               disabled={indexingDoc}
             >
-              {indexingDoc ? "Indexing..." : "Index Document"}
+              {indexingDoc ? wt("btn.indexing") : wt("drawer.indexDocTitle")}
             </Button>
           </>
         }
@@ -1607,7 +1628,7 @@ console.log(res.hits.hits);`,
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Target Index</span>
+            <span className="text-[12px] font-medium text-muted">{wt("drawer.targetIndexLabel")}</span>
             <input
               autoFocus
               type="text"
@@ -1626,7 +1647,7 @@ console.log(res.hits.hits);`,
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">
-              Document ID (leave empty to auto-generate)
+              {wt("drawer.docIdLabel")}
             </span>
             <input
               type="text"
@@ -1637,7 +1658,7 @@ console.log(res.hits.hits);`,
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">JSON Document Body</span>
+            <span className="text-[12px] font-medium text-muted">{wt("drawer.docBodyLabel")}</span>
             <textarea
               rows={10}
               required
@@ -1651,30 +1672,30 @@ console.log(res.hits.hits);`,
       {/* Delete Index Confirmation Modal */}
       <Modal
         open={deleteConfirmIndex !== null}
-        title="Delete Index"
+        title={wt("btn.deleteIndex")}
         onClose={() => {
           if (!deletingIndex) setDeleteConfirmIndex(null);
         }}
       >
         <div className="p-5 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Permanently delete index{" "}
-            <strong className="font-mono text-ink">{deleteConfirmIndex}</strong> and all of its
-            documents? This action cannot be undone.
+            {wt("modal.deleteIndexPrefix")}
+            <strong className="font-mono text-ink">{deleteConfirmIndex}</strong>
+            {wt("modal.deleteIndexSuffix")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button
               disabled={deletingIndex}
               onClick={() => setDeleteConfirmIndex(null)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
               disabled={deletingIndex}
               onClick={() => void confirmDeleteIndex()}
             >
-              {deletingIndex ? "Deleting..." : "Delete Index"}
+              {deletingIndex ? t("common.deleting") : wt("btn.deleteIndex")}
             </Button>
           </div>
         </div>

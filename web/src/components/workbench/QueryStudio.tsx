@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Play } from "lucide-react";
 import { Button, Kbd, SegmentedTabs, type SegmentedTabItem } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 interface QueryStudioProps {
   title: string;
@@ -22,7 +23,7 @@ interface QueryStudioProps {
 export function QueryStudio({
   title,
   query,
-  placeholder = "Enter SQL, JSON DSL, or query expression...",
+  placeholder,
   onQueryChange,
   onRun,
   running = false,
@@ -35,6 +36,8 @@ export function QueryStudio({
   resultBody,
   defaultEditorHeight = 190,
 }: QueryStudioProps) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = placeholder ?? t("wb.queryPlaceholder");
   const [editorHeight, setEditorHeight] = useState(defaultEditorHeight);
 
   const startResize = (e: React.MouseEvent) => {
@@ -69,7 +72,7 @@ export function QueryStudio({
           </div>
           <Button size="sm" variant="primary" disabled={running} onClick={onRun}>
             <Play className="w-3 h-3 fill-current" />
-            <span>{running ? "Running..." : "Run"}</span>
+            <span>{running ? t("common.running") : t("common.run")}</span>
             <Kbd className="!bg-transparent !border-accent-fg/30 !text-accent-fg ml-0.5">⌘↵</Kbd>
           </Button>
         </div>
@@ -83,7 +86,7 @@ export function QueryStudio({
             }
           }}
           spellCheck={false}
-          placeholder={placeholder}
+          placeholder={resolvedPlaceholder}
           className="flex-1 w-full resize-none border-0 outline-none bg-code text-ink font-mono text-[12.5px] leading-[1.6] px-3.5 py-3 placeholder:text-faint"
         />
       </div>
@@ -93,7 +96,7 @@ export function QueryStudio({
         role="separator"
         aria-orientation="horizontal"
         onMouseDown={startResize}
-        title="Drag to resize editor"
+        title={t("wb.dragResizeEditor")}
         className="h-3 shrink-0 cursor-row-resize flex items-center justify-center group select-none"
       >
         <div className="h-[2px] w-10 rounded-full bg-transparent group-hover:bg-line-strong transition-colors" />
@@ -110,7 +113,7 @@ export function QueryStudio({
                 onChange={onResultTabChange}
               />
             ) : (
-              <span className="text-[12px] font-semibold text-ink">Results</span>
+              <span className="text-[12px] font-semibold text-ink">{t("common.results")}</span>
             )}
             {resultMeta && (
               <span className="text-[11.5px] font-mono text-muted tnum truncate">{resultMeta}</span>

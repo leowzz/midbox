@@ -31,6 +31,8 @@ import {
   WorkbenchShell,
   type BrowserItem,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { mailMessages } from "@/i18n/workbenches/mail";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 interface MailAttachmentMeta {
@@ -201,6 +203,8 @@ export default function MailWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(mailMessages);
   const resolveTab = (t?: string): MailTab => {
     if (t === "quickstart" || t === "runtime") return "quickstart";
     return "inbox";
@@ -383,7 +387,7 @@ export default function MailWorkbench({
     const targetId = detail.id;
     try {
       await inspect("delete", { id: targetId });
-      onToast("Deleted email");
+      onToast(wt("toast.emailDeleted"));
       setSelectedId(null);
       setDetail(null);
       await onRefresh();
@@ -399,7 +403,7 @@ export default function MailWorkbench({
     setClearingAll(true);
     try {
       const res = await inspect<{ deleted: number }>("clear");
-      onToast(`Cleared ${res.deleted} emails`);
+      onToast(wt("toast.clearedEmails", { count: res.deleted }));
       setConfirmClearOpen(false);
       setSelectedId(null);
       setDetail(null);
@@ -416,7 +420,7 @@ export default function MailWorkbench({
   const handleSeedDemo = async () => {
     try {
       const res = await inspect<{ count: number; ids?: string[] }>("seed_demo");
-      onToast(`Seeded ${res.count} demo emails`);
+      onToast(wt("toast.seededDemo", { count: res.count }));
       setFilterText("");
       setAppliedQuery("");
       await onRefresh();
@@ -436,13 +440,13 @@ export default function MailWorkbench({
     e.preventDefault();
     const to = compTo.trim();
     if (!to) {
-      const msg = "Recipient (To) is required.";
+      const msg = wt("err.recipientRequired");
       setCompError(msg);
       onToast(msg, true);
       return;
     }
     if (!compText.trim() && !compHtml.trim()) {
-      const msg = "Enter a Plain Text or HTML body before sending.";
+      const msg = wt("err.bodyRequired");
       setCompError(msg);
       onToast(msg, true);
       return;
@@ -453,11 +457,11 @@ export default function MailWorkbench({
       const res = await inspect<{ id: string }>("send_test", {
         from: compFrom.trim() || "noreply@midbox.local",
         to,
-        subject: compSubject.trim() || "(No Subject)",
+        subject: compSubject.trim() || wt("mail.noSubject"),
         text: compText,
         html: compHtml,
       });
-      onToast("Test email delivered to Inbox");
+      onToast(wt("toast.testSent"));
       setComposerOpen(false);
       await onRefresh();
       await loadMessages(appliedQuery);
@@ -508,19 +512,19 @@ export default function MailWorkbench({
 
   const browserItems = useMemo<BrowserItem[]>(() => {
     return messages.map((m) => {
-      const subj = m.subject || "(No Subject)";
+      const subj = m.subject || wt("mail.noSubject");
       const label = m.read ? subj : `● ${subj}`;
-      const sublabel = `${m.from || m.envelope_from || "unknown"} · ${formatShortTime(m.received_at)}`;
+      const sublabel = `${m.from || m.envelope_from || wt("mail.unknownSender")} · ${formatShortTime(m.received_at)}`;
       let badge: string | undefined;
       let badgeClass: string | undefined;
       if (m.otp_code) {
         badge = m.otp_code;
         badgeClass = "badge-zset";
       } else if (m.attachment_count > 0) {
-        badge = `${m.attachment_count} ATT`;
+        badge = wt("badge.attachments", { count: m.attachment_count });
         badgeClass = "badge-set";
       } else if (!m.read) {
-        badge = "NEW";
+        badge = wt("badge.new");
         badgeClass = "badge-string";
       } else {
         badge = formatBytes(m.size);
@@ -534,7 +538,7 @@ export default function MailWorkbench({
         badgeClass,
       };
     });
-  }, [messages]);
+  }, [messages, wt]);
 
   const smtpHost = stats?.host || service.host || "127.0.0.1";
   const smtpPort = stats?.port || service.port || 1025;
@@ -652,7 +656,7 @@ await transporter.sendMail({
     if (loadingDetail && !detail) {
       return (
         <div className="text-[12.5px] text-faint py-8 text-center font-mono">
-          Loading email...
+          {wt("detail.loading")}
         </div>
       );
     }
@@ -661,22 +665,22 @@ await transporter.sendMail({
       return (
         <EmptyState
           icon={<Mail className="w-4 h-4" />}
-          title={totalCount === 0 ? "Inbox is empty" : "Select an email to inspect"}
+          title={totalCount === 0 ? wt("empty.inboxEmpty") : wt("empty.selectEmail")}
           description={
             totalCount === 0
-              ? `Point your app's SMTP client to ${smtpHost}:${smtpPort}, send a test message, or seed realistic demo emails.`
-              : "Choose any caught email from the inbox to preview sandboxed HTML, plain text, headers, raw .eml, or download attachments."
+              ? wt("empty.inboxEmptyDesc", { addr: `${smtpHost}:${smtpPort}` })
+              : wt("empty.selectEmailDesc")
           }
           action={
             totalCount === 0 ? (
               <>
                 <Button onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Seed Demo Emails</span>
+                  <span>{wt("btn.seedDemoEmails")}</span>
                 </Button>
                 <Button variant="primary" onClick={() => setComposerOpen(true)}>
                   <Send className="w-3.5 h-3.5" />
-                  <span>Send Test Email</span>
+                  <span>{wt("btn.sendTestEmail")}</span>
                 </Button>
               </>
             ) : undefined
@@ -686,13 +690,13 @@ await transporter.sendMail({
     }
 
     const subTabs = [
-      { id: "html", label: "HTML" },
-      { id: "text", label: "Text" },
-      { id: "headers", label: "Headers", badge: headerRows.length },
-      { id: "raw", label: "Raw .eml" },
+      { id: "html", label: wt("subtab.html") },
+      { id: "text", label: wt("subtab.text") },
+      { id: "headers", label: wt("subtab.headers"), badge: headerRows.length },
+      { id: "raw", label: wt("subtab.raw") },
       {
         id: "attachments",
-        label: "Attachments",
+        label: wt("subtab.attachments"),
         badge: detail.attachments?.length ?? 0,
       },
     ];
@@ -702,26 +706,34 @@ await transporter.sendMail({
         {/* Envelope & Address Metadata */}
         <div className="bg-subtle border border-line rounded-[9px] px-3.5 py-2.5 flex flex-col gap-1.5 text-[12.5px]">
           <div className="flex items-baseline gap-2 min-w-0">
-            <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">From</span>
+            <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">
+              {wt("meta.from")}
+            </span>
             <span className="font-mono text-ink break-all">
               {detail.from || detail.envelope_from || "-"}
             </span>
           </div>
           <div className="flex items-baseline gap-2 min-w-0">
-            <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">To</span>
+            <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">
+              {wt("meta.to")}
+            </span>
             <span className="font-mono text-ink break-all">
               {(detail.to && detail.to.length > 0 ? detail.to : detail.envelope_to).join(", ") || "-"}
             </span>
           </div>
           {detail.cc && detail.cc.length > 0 && (
             <div className="flex items-baseline gap-2 min-w-0">
-              <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">Cc</span>
+              <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">
+                {wt("meta.cc")}
+              </span>
               <span className="font-mono text-muted break-all">{detail.cc.join(", ")}</span>
             </div>
           )}
           <div className="flex items-baseline justify-between gap-2 flex-wrap pt-0.5">
             <div className="flex items-baseline gap-2 min-w-0">
-              <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">Date</span>
+              <span className="text-faint font-mono text-[11px] uppercase w-14 shrink-0">
+                {wt("meta.date")}
+              </span>
               <span className="font-mono text-[12px] text-muted tnum">
                 {formatTimestamp(detail.date || detail.received_at)}
               </span>
@@ -730,7 +742,7 @@ await transporter.sendMail({
               <button
                 type="button"
                 onClick={() => onCopy(detail.message_id || "")}
-                title="Copy Message-ID"
+                title={wt("btn.copyMessageId")}
                 className="inline-flex items-center gap-1 text-[11px] font-mono text-faint hover:text-ink bg-transparent border-0 cursor-pointer p-0 truncate max-w-[260px]"
               >
                 <span className="truncate">{detail.message_id}</span>
@@ -745,7 +757,7 @@ await transporter.sendMail({
           <div className="flex items-center gap-2 flex-wrap px-3.5 py-2.5 rounded-[9px] bg-ok-soft border border-line">
             <div className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ok shrink-0">
               <KeyRound className="w-3.5 h-3.5" />
-              <span>Detected Verification Code</span>
+              <span>{wt("detail.detectedOtp")}</span>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               {detail.otp_codes.map((code) => {
@@ -755,7 +767,7 @@ await transporter.sendMail({
                     key={code}
                     type="button"
                     onClick={() => handleCopyOtp(code)}
-                    title={`Copy OTP ${code}`}
+                    title={wt("detail.copyOtpTitle", { code })}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-surface border border-line-strong text-ink font-mono text-[13.5px] font-bold tracking-[0.12em] tnum cursor-pointer shadow-xs hover:bg-hover transition-colors"
                   >
                     <span>{code}</span>
@@ -786,8 +798,9 @@ await transporter.sendMail({
             >
               <Paperclip className="w-3 h-3" />
               <span>
-                {detail.attachments.length}{" "}
-                {detail.attachments.length === 1 ? "attachment" : "attachments"}
+                {detail.attachments.length === 1
+                  ? wt("detail.attachmentCountOne", { count: 1 })
+                  : wt("detail.attachmentCountMany", { count: detail.attachments.length })}
               </span>
             </button>
           )}
@@ -798,7 +811,7 @@ await transporter.sendMail({
           detail.html_body ? (
             <div className="border border-line rounded-[9px] overflow-hidden bg-white shadow-xs">
               <iframe
-                title={`Email HTML preview: ${detail.subject || detail.id}`}
+                title={wt("detail.htmlPreviewTitle", { subject: detail.subject || detail.id })}
                 sandbox=""
                 srcDoc={detail.html_body}
                 className="w-full min-h-[380px] border-0 block bg-white"
@@ -807,12 +820,12 @@ await transporter.sendMail({
           ) : (
             <EmptyState
               icon={<Code2 className="w-4 h-4" />}
-              title="No HTML body"
-              description="This email only contains a plain text body."
+              title={wt("detail.noHtmlTitle")}
+              description={wt("detail.noHtmlDesc")}
               action={
                 detail.text_body ? (
                   <Button size="sm" onClick={() => setDetailTab("text")}>
-                    View Plain Text
+                    {wt("btn.viewPlainText")}
                   </Button>
                 ) : undefined
               }
@@ -829,15 +842,15 @@ await transporter.sendMail({
           ) : (
             <EmptyState
               icon={<FileText className="w-4 h-4" />}
-              title="No plain text part"
-              description="This email does not include a text/plain MIME part."
+              title={wt("detail.noTextTitle")}
+              description={wt("detail.noTextDesc")}
             />
           )
         ) : detailTab === "headers" ? (
-          <KeyValueTable keyHeader="Header" valueHeader="Value" rows={headerRows} />
+          <KeyValueTable keyHeader={wt("col.header")} valueHeader={t("common.value")} rows={headerRows} />
         ) : detailTab === "raw" ? (
           <JsonCodeBlock
-            label={`RAW .EML (${formatBytes(detail.size)})`}
+            label={wt("detail.rawEmlLabel", { size: formatBytes(detail.size) })}
             value={detail.raw}
             onCopy={onCopy}
             maxHeight="max-h-[480px]"
@@ -847,8 +860,8 @@ await transporter.sendMail({
             {!detail.attachments || detail.attachments.length === 0 ? (
               <EmptyState
                 icon={<Paperclip className="w-4 h-4" />}
-                title="No attachments"
-                description="This email does not contain any MIME attachments."
+                title={wt("detail.noAttachmentsTitle")}
+                description={wt("detail.noAttachmentsDesc")}
               />
             ) : (
               detail.attachments.map((att) => (
@@ -867,7 +880,7 @@ await transporter.sendMail({
                         </span>
                         {att.inline && (
                           <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-[5px] bg-surface border border-line text-muted shrink-0">
-                            inline
+                            {wt("detail.inlineBadge")}
                           </span>
                         )}
                       </div>
@@ -883,7 +896,9 @@ await transporter.sendMail({
                     onClick={() => void handleDownloadAttachment(detail.id, att)}
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>{downloadingIdx === att.index ? "Downloading..." : "Download"}</span>
+                    <span>
+                      {downloadingIdx === att.index ? wt("btn.downloading") : wt("btn.download")}
+                    </span>
                   </Button>
                 </div>
               ))
@@ -901,14 +916,14 @@ await transporter.sendMail({
         tabs={[
           {
             id: "inbox",
-            label: "Inbox",
+            label: wt("tab.inbox"),
             badge: running
               ? unreadCount > 0
                 ? `${unreadCount}/${totalCount}`
                 : totalCount
               : undefined,
           },
-          { id: "quickstart", label: "Quick Start" },
+          { id: "quickstart", label: t("common.quickStart") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -923,10 +938,10 @@ await transporter.sendMail({
               size="sm"
               disabled={!running}
               onClick={() => void handleSeedDemo()}
-              title="Seed realistic Chinese & English demo emails"
+              title={wt("btn.seedDemoTitle")}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Seed Demo</span>
+              <span>{t("common.seedDemo")}</span>
             </Button>
             <Button
               size="sm"
@@ -938,7 +953,7 @@ await transporter.sendMail({
               }}
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Send Test Email</span>
+              <span>{wt("btn.sendTestEmail")}</span>
             </Button>
           </>
         }
@@ -949,15 +964,22 @@ await transporter.sendMail({
         {activeTab === "inbox" ? (
           <SplitBrowser
             filter={filterText}
-            filterPlaceholder="Search subject, from, body..."
+            filterPlaceholder={wt("filter.placeholder")}
             filterResetValue=""
             liveFilter
             onFilterChange={(v) => setFilterText(v)}
             onFilterSubmit={handleSearchSubmit}
             countLabel={
               appliedQuery
-                ? `${messages.length} matched · ${totalCount} total (${unreadCount} unread)`
-                : `${totalCount} emails · ${unreadCount} unread`
+                ? wt("filter.matchedCount", {
+                    matched: messages.length,
+                    total: totalCount,
+                    unread: unreadCount,
+                  })
+                : wt("filter.totalCount", {
+                    total: totalCount,
+                    unread: unreadCount,
+                  })
             }
             toolbarExtra={
               <>
@@ -967,8 +989,8 @@ await transporter.sendMail({
                     void loadMessages(appliedQuery);
                     void loadStats();
                   }}
-                  title="Refresh inbox"
-                  aria-label="Refresh inbox"
+                  title={wt("btn.refreshInbox")}
+                  aria-label={wt("btn.refreshInbox")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
@@ -976,8 +998,8 @@ await transporter.sendMail({
                   <IconButton
                     subtle
                     onClick={() => setConfirmClearOpen(true)}
-                    title="Clear all emails"
-                    aria-label="Clear all emails"
+                    title={wt("btn.clearAllTitle")}
+                    aria-label={wt("btn.clearAllTitle")}
                   >
                     <Trash2 className="w-3.5 h-3.5 text-err" />
                   </IconButton>
@@ -988,8 +1010,8 @@ await transporter.sendMail({
             selectedId={selectedId}
             emptyText={
               appliedQuery
-                ? "No emails match your search."
-                : "No emails caught yet. Send a test email or seed demo messages."
+                ? wt("filter.searchEmpty")
+                : wt("filter.inboxEmpty")
             }
             onSelect={(id) => void selectMessage(id)}
             defaultLeftWidth={340}
@@ -998,9 +1020,9 @@ await transporter.sendMail({
                 <div className="flex items-center gap-2 min-w-0">
                   <strong
                     className="text-[13.5px] font-semibold truncate text-ink"
-                    title={detail?.subject || "(No Subject)"}
+                    title={detail?.subject || wt("mail.noSubject")}
                   >
-                    {detail ? detail.subject || "(No Subject)" : "Message Inspector"}
+                    {detail ? detail.subject || wt("mail.noSubject") : wt("detail.inspectorTitle")}
                   </strong>
                   {detail && (
                     <span className="text-[11px] font-mono text-faint tnum shrink-0">
@@ -1013,19 +1035,19 @@ await transporter.sendMail({
                     <Button
                       size="sm"
                       onClick={() => void handleToggleRead()}
-                      title={detail.read ? "Mark as unread" : "Mark as read"}
+                      title={detail.read ? wt("btn.markUnreadTitle") : wt("btn.markReadTitle")}
                     >
                       {detail.read ? (
                         <MailOpen className="w-3.5 h-3.5" />
                       ) : (
                         <MailCheck className="w-3.5 h-3.5" />
                       )}
-                      <span>{detail.read ? "Mark Unread" : "Mark Read"}</span>
+                      <span>{detail.read ? wt("btn.markUnread") : wt("btn.markRead")}</span>
                     </Button>
                     <Button
                       size="sm"
                       onClick={() => handleDownloadEml(detail)}
-                      title="Download raw .eml file"
+                      title={wt("btn.downloadEmlTitle")}
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>.eml</span>
@@ -1036,7 +1058,7 @@ await transporter.sendMail({
                       onClick={() => void handleDeleteMessage()}
                     >
                       <Trash2 className="w-3 h-3" />
-                      <span>Delete</span>
+                      <span>{t("common.delete")}</span>
                     </Button>
                   </div>
                 )}
@@ -1050,25 +1072,25 @@ await transporter.sendMail({
               {/* Live Metrics */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Caught Emails</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.caughtEmails")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {(stats?.total_messages ?? service.metrics.item_count).toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Unread</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.unread")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {(stats?.unread_messages ?? unreadCount).toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Storage Used</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.storageUsed")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(stats?.storage_bytes ?? service.metrics.storage_bytes)}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Total SMTP Ops</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.totalSmtpOps")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {(stats?.total_ops ?? service.metrics.total_ops).toLocaleString()}
                   </div>
@@ -1078,10 +1100,9 @@ await transporter.sendMail({
               {/* Demo Seed Card */}
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <div className="text-[13.5px] font-semibold text-ink">Demo Inbox Emails</div>
+                  <div className="text-[13.5px] font-semibold text-ink">{wt("demo.title")}</div>
                   <div className="text-[12px] text-muted mt-0.5">
-                    Populates realistic Chinese &amp; English OTP verification codes, an HTML order
-                    receipt with CSV/SVG attachments, and an ops alert email.
+                    {wt("demo.desc")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1091,7 +1112,7 @@ await transporter.sendMail({
                     onClick={() => setComposerOpen(true)}
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Send Test Email</span>
+                    <span>{wt("btn.sendTestEmail")}</span>
                   </Button>
                   <Button
                     size="sm"
@@ -1100,18 +1121,18 @@ await transporter.sendMail({
                     onClick={() => void handleSeedDemo()}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Seed Demo</span>
+                    <span>{t("common.seedDemo")}</span>
                   </Button>
                 </div>
               </div>
 
               {/* Connection & Runtime Table */}
               <KeyValueTable
-                keyHeader="SMTP Connection & Runtime"
-                valueHeader="Value"
+                keyHeader={wt("runtime.connectionHeader")}
+                valueHeader={t("common.value")}
                 rows={[
                   {
-                    key: "SMTP Address",
+                    key: wt("runtime.smtpAddress"),
                     value: (
                       <div className="flex items-center justify-between gap-2">
                         <span>
@@ -1123,36 +1144,36 @@ await transporter.sendMail({
                           onClick={() => onCopy(`${smtpHost}:${smtpPort}`)}
                         >
                           <Copy className="w-3 h-3" />
-                          <span>Copy</span>
+                          <span>{t("common.copy")}</span>
                         </Button>
                       </div>
                     ),
                   },
                   {
-                    key: "Authentication",
-                    value: "Disabled (dev mode — accepts anonymous or any AUTH PLAIN/LOGIN/CRAM-MD5/XOAUTH2 credentials)",
+                    key: wt("runtime.authentication"),
+                    value: wt("runtime.authDisabledDesc"),
                   },
                   {
-                    key: "Max Messages",
+                    key: wt("runtime.maxMessages"),
                     value: String(
                       stats?.max_messages ?? service.options?.max_messages ?? 500,
                     ),
                   },
                   {
-                    key: "Max Message Size",
+                    key: wt("runtime.maxMessageSize"),
                     value: `${stats?.max_size_mb ?? service.options?.max_size_mb ?? 10} MB`,
                   },
                   {
-                    key: "Persistence",
+                    key: wt("runtime.persistence"),
                     value:
                       (stats?.persist ?? Boolean(service.options?.persist ?? true))
-                        ? "Enabled (.eml files + index.jsonl)"
-                        : "In-memory only",
+                        ? wt("runtime.persistEnabled")
+                        : wt("runtime.persistMemoryOnly"),
                   },
-                  { key: "Engine", value: service.meta.engine },
-                  { key: "Data Directory", value: service.data_dir || "-" },
+                  { key: wt("runtime.engine"), value: service.meta.engine },
+                  { key: wt("runtime.dataDir"), value: service.data_dir || "-" },
                   {
-                    key: "Uptime",
+                    key: wt("runtime.uptime"),
                     value: formatDuration(
                       stats?.uptime_seconds ?? service.metrics.uptime_seconds ?? 0,
                     ),
@@ -1164,7 +1185,7 @@ await transporter.sendMail({
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="text-[13.5px] font-semibold text-ink">
-                    Quick Start Snippets
+                    {wt("quickstart.title")}
                   </div>
                   <div
                     role="tablist"
@@ -1202,8 +1223,8 @@ await transporter.sendMail({
       {/* Send Test Email SlideDrawer */}
       <SlideDrawer
         open={composerOpen}
-        title="Send Test Email"
-        subtitle={`Delivers directly into ${smtpHost}:${smtpPort} Inbox`}
+        title={wt("composer.title")}
+        subtitle={wt("composer.subtitle", { addr: `${smtpHost}:${smtpPort}` })}
         size="lg"
         onClose={() => {
           setCompError(null);
@@ -1217,7 +1238,7 @@ await transporter.sendMail({
                 setComposerOpen(false);
               }}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -1226,7 +1247,7 @@ await transporter.sendMail({
               disabled={sendingTest}
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{sendingTest ? "Sending..." : "Send Email"}</span>
+              <span>{sendingTest ? wt("composer.sending") : wt("composer.sendBtn")}</span>
             </Button>
           </>
         }
@@ -1247,7 +1268,7 @@ await transporter.sendMail({
           )}
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">From</span>
+            <span className="text-[12px] font-medium text-muted">{wt("composer.fromLabel")}</span>
             <input
               type="text"
               value={compFrom}
@@ -1262,7 +1283,8 @@ await transporter.sendMail({
 
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">
-              To <span className="text-faint font-normal">(comma-separated)</span>
+              {wt("composer.toLabel")}{" "}
+              <span className="text-faint font-normal">{wt("composer.toHint")}</span>
             </span>
             <input
               type="text"
@@ -1277,18 +1299,18 @@ await transporter.sendMail({
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Subject</span>
+            <span className="text-[12px] font-medium text-muted">{wt("composer.subjectLabel")}</span>
             <input
               type="text"
               value={compSubject}
               onChange={(e) => setCompSubject(e.target.value)}
-              placeholder="Test Email from MidBox"
+              placeholder={wt("composer.subjectPlaceholder")}
               className="field-input text-[12.5px] w-full"
             />
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Plain Text Body</span>
+            <span className="text-[12px] font-medium text-muted">{wt("composer.textBodyLabel")}</span>
             <textarea
               rows={4}
               value={compText}
@@ -1296,14 +1318,15 @@ await transporter.sendMail({
                 setCompText(e.target.value);
                 if (compError) setCompError(null);
               }}
-              placeholder="Plain text content..."
+              placeholder={wt("composer.textBodyPlaceholder")}
               className="field-input font-mono text-[12px] w-full resize-y"
             />
           </label>
 
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">
-              HTML Body <span className="text-faint font-normal">(optional)</span>
+              {wt("composer.htmlBodyLabel")}{" "}
+              <span className="text-faint font-normal">{wt("composer.optionalHint")}</span>
             </span>
             <textarea
               rows={6}
@@ -1312,7 +1335,7 @@ await transporter.sendMail({
                 setCompHtml(e.target.value);
                 if (compError) setCompError(null);
               }}
-              placeholder="<div>Optional HTML content...</div>"
+              placeholder={wt("composer.htmlBodyPlaceholder")}
               className="field-input font-mono text-[12px] w-full resize-y"
             />
           </label>
@@ -1322,18 +1345,20 @@ await transporter.sendMail({
       {/* Clear All Emails Confirmation Modal */}
       <Modal
         open={confirmClearOpen}
-        title="Clear Inbox"
+        title={wt("clearModal.title")}
         onClose={() => setConfirmClearOpen(false)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Delete all <strong className="text-ink font-mono">{totalCount}</strong> caught{" "}
-            {totalCount === 1 ? "email" : "emails"} from this namespace? This action cannot be
-            undone.
+            {wt("clearModal.promptPrefix")}
+            <strong className="text-ink font-mono">{totalCount}</strong>
+            {totalCount === 1
+              ? wt("clearModal.promptSuffixOne")
+              : wt("clearModal.promptSuffixMany")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button onClick={() => setConfirmClearOpen(false)} disabled={clearingAll}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -1341,7 +1366,7 @@ await transporter.sendMail({
               onClick={() => void handleClearAll()}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{clearingAll ? "Clearing..." : "Clear All"}</span>
+              <span>{clearingAll ? wt("clearModal.clearing") : wt("clearModal.confirmBtn")}</span>
             </Button>
           </div>
         </div>

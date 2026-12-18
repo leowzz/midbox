@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Modal } from "@/components/ui";
+import { useI18n } from "@/i18n";
 
 export interface PaletteItem {
   id: string;
@@ -19,6 +20,7 @@ export function CommandPalette({
   items: PaletteItem[];
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [idx, setIdx] = useState(0);
 
@@ -72,13 +74,13 @@ export function CommandPalette({
               execute(filtered[idx]);
             }
           }}
-          placeholder="Jump to view, namespace, or action..."
+          placeholder={t("palette.placeholder")}
           className="flex-1 bg-transparent border-0 outline-none text-[13.5px] text-ink placeholder:text-faint"
         />
         <button
           type="button"
           onClick={onClose}
-          title="Close (ESC)"
+          title={t("common.closeEsc")}
           className="font-mono text-[10px] px-1.5 py-0.5 rounded-[5px] bg-subtle border border-line text-faint hover:text-ink hover:border-line-strong cursor-pointer transition-colors"
         >
           ESC
@@ -87,7 +89,7 @@ export function CommandPalette({
 
       <div className="max-h-[290px] overflow-y-auto p-1.5 flex flex-col gap-0.5">
         {filtered.length === 0 ? (
-          <div className="text-faint text-[13px] px-2.5 py-3.5">No matching commands.</div>
+          <div className="text-faint text-[13px] px-2.5 py-3.5">{t("palette.empty")}</div>
         ) : (
           filtered.map((it, i) => (
             <button

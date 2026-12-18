@@ -29,6 +29,8 @@ import {
   type BrowserItem,
   type StreamEventRow,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { kafkaMessages } from "@/i18n/workbenches/kafka";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 interface KafkaPartitionInfo {
@@ -176,9 +178,11 @@ export default function KafkaWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
-  const resolveTab = (t?: string): StreamTab => {
-    if (t === "groups") return "groups";
-    if (t === "runtime" || t === "quickstart") return "runtime";
+  const { t } = useI18n();
+  const wt = useScopedT(kafkaMessages);
+  const resolveTab = (tab?: string): StreamTab => {
+    if (tab === "groups") return "groups";
+    if (tab === "runtime" || tab === "quickstart") return "runtime";
     return "stream";
   };
   const [activeTab, setActiveTab] = useState<StreamTab>(() => resolveTab(initialTab));
@@ -371,7 +375,7 @@ export default function KafkaWorkbench({
     setSeeding(true);
     try {
       await inspect("seed_demo");
-      onToast("Seeded demo Kafka topics & consumer groups");
+      onToast(wt("toast.demoSeeded"));
       await onRefresh();
       await loadTopics();
       await loadGroups();
@@ -392,7 +396,7 @@ export default function KafkaWorkbench({
       await inspect("create_topic", { name, partitions: Number(ntPartitions) || 3 });
       setNewTopicOpen(false);
       setNtName("");
-      onToast(`Created topic ${name}`);
+      onToast(wt("toast.topicCreated", { name }));
       await loadTopics();
       setSelectedTopic(name);
       setSelectedPartition(-1);
@@ -408,7 +412,7 @@ export default function KafkaWorkbench({
     setDeletingTopic(true);
     try {
       await inspect("delete_topic", { name });
-      onToast(`Deleted topic ${name}`);
+      onToast(wt("toast.topicDeleted", { name }));
       setConfirmDeleteTopic(null);
       if (selectedTopic === name) {
         messagesReqIdRef.current++;
@@ -451,7 +455,13 @@ export default function KafkaWorkbench({
         headers,
       });
       setProduceOpen(false);
-      onToast(`Produced to ${res.topic}[P${res.partition}] @ offset ${res.offset}`);
+      onToast(
+        wt("toast.produced", {
+          topic: res.topic,
+          partition: res.partition,
+          offset: res.offset,
+        }),
+      );
       await loadTopics();
       setSelectedTopic(topic);
       await loadMessages(topic);
@@ -468,7 +478,7 @@ export default function KafkaWorkbench({
     const topic = (qpTopic || selectedTopic || "").trim();
     const value = qpValue.trim();
     if (!topic) {
-      onToast("Select or enter a topic first", true);
+      onToast(wt("toast.selectTopicFirst"), true);
       return;
     }
     if (!value) return;
@@ -492,7 +502,13 @@ export default function KafkaWorkbench({
           value,
         },
       ]);
-      onToast(`Sent to ${res.topic}[P${res.partition}] #${res.offset}`);
+      onToast(
+        wt("toast.quickSent", {
+          topic: res.topic,
+          partition: res.partition,
+          offset: res.offset,
+        }),
+      );
       await loadTopics();
       if (selectedTopic === topic) {
         await loadMessages(topic);
@@ -526,7 +542,7 @@ export default function KafkaWorkbench({
         offset: Number(resetOffsetVal) || 0,
       });
       setSelectedGroup(updated);
-      onToast(`Reset offsets for ${selectedGroup.group_id} (${resetTopic})`);
+      onToast(wt("toast.offsetReset", { groupId: selectedGroup.group_id, topic: resetTopic }));
       await loadGroups();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
@@ -582,10 +598,10 @@ export default function KafkaWorkbench({
         id: msgRowId(m),
         timestamp: formatClock(m.timestamp),
         meta: `P${m.partition} #${m.offset}`,
-        source: m.key || "(no key)",
+        source: m.key || wt("stream.noKey"),
         preview: m.value.replace(/\s+/g, " ").trim(),
       })),
-    [filteredMessages],
+    [filteredMessages, wt],
   );
 
   const filteredGroups = useMemo(() => {
@@ -662,17 +678,17 @@ export default function KafkaWorkbench({
       }`}
     >
       <select
-        aria-label="Quick produce topic"
+        aria-label={wt("aria.quickProduceTopic")}
         value={qpTopic}
         onChange={(e) => setQpTopic(e.target.value)}
         className="field-input font-mono h-6 !py-0 !px-2 text-[11.5px] max-w-[165px] shrink-0"
       >
         {topics.length === 0 ? (
-          <option value="">No topics</option>
+          <option value="">{wt("dock.noTopics")}</option>
         ) : (
-          topics.map((t) => (
-            <option key={t.name} value={t.name}>
-              {t.name}
+          topics.map((topic) => (
+            <option key={topic.name} value={topic.name}>
+              {topic.name}
             </option>
           ))
         )}
@@ -681,7 +697,7 @@ export default function KafkaWorkbench({
         type="text"
         value={qpKey}
         onChange={(e) => setQpKey(e.target.value)}
-        placeholder="key (optional)"
+        placeholder={wt("dock.keyPlaceholder")}
         className="w-[110px] sm:w-[130px] shrink-0 border-0 bg-transparent outline-none font-mono text-[12px] text-muted placeholder:text-faint"
       />
       <span className="text-line-strong select-none">|</span>
@@ -690,7 +706,7 @@ export default function KafkaWorkbench({
         value={qpValue}
         onChange={(e) => setQpValue(e.target.value)}
         autoComplete="off"
-        placeholder='{"event":"hello"} — press Enter to produce'
+        placeholder={wt("dock.valuePlaceholder")}
         className="flex-1 min-w-0 border-0 bg-transparent outline-none font-mono text-[12px] text-ink placeholder:text-faint"
       />
       <Button
@@ -700,7 +716,7 @@ export default function KafkaWorkbench({
         disabled={!qpTopic || !qpValue.trim()}
       >
         <Send className="w-3 h-3" />
-        <span>Send</span>
+        <span>{wt("btn.send")}</span>
       </Button>
     </form>
   );
@@ -712,9 +728,9 @@ export default function KafkaWorkbench({
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "stream", label: "Topics & Stream", badge: running ? topics.length : undefined },
-          { id: "groups", label: "Consumer Groups", badge: running ? groups.length : undefined },
-          { id: "runtime", label: "Quick Start / Runtime" },
+          { id: "stream", label: wt("tab.stream"), badge: running ? topics.length : undefined },
+          { id: "groups", label: wt("tab.groups"), badge: running ? groups.length : undefined },
+          { id: "runtime", label: t("common.quickStartRuntime") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -726,12 +742,14 @@ export default function KafkaWorkbench({
         contextSlot={
           activeTab === "stream" && activeTopicObj ? (
             <select
-              aria-label="Partition filter"
+              aria-label={wt("aria.partitionFilter")}
               value={selectedPartition}
               onChange={(e) => setSelectedPartition(Number(e.target.value))}
               className="field-input font-mono h-7 !py-0 !px-2 text-[12px] shadow-xs"
             >
-              <option value={-1}>All Partitions ({activeTopicObj.num_partitions})</option>
+              <option value={-1}>
+                {wt("filter.allPartitions", { count: activeTopicObj.num_partitions })}
+              </option>
               {activeTopicObj.partitions.map((p) => (
                 <option key={p.id} value={p.id}>
                   P{p.id} ({p.base_offset}..{p.next_offset})
@@ -744,11 +762,11 @@ export default function KafkaWorkbench({
           <>
             <Button size="sm" disabled={!running} onClick={() => setNewTopicOpen(true)}>
               <Plus className="w-3.5 h-3.5" />
-              <span>New Topic</span>
+              <span>{wt("btn.newTopic")}</span>
             </Button>
             <Button size="sm" variant="primary" disabled={!running} onClick={openProduceDrawer}>
               <Send className="w-3.5 h-3.5" />
-              <span>Produce</span>
+              <span>{wt("btn.produce")}</span>
             </Button>
           </>
         }
@@ -756,7 +774,7 @@ export default function KafkaWorkbench({
         onConfigure={onConfigure}
         onServiceAction={onServiceAction}
         dock={{
-          title: "Quick Produce",
+          title: wt("dock.title"),
           summary: lastQuick
             ? `${lastQuick.topic}[P${lastQuick.partition}] #${lastQuick.offset}`
             : undefined,
@@ -770,9 +788,7 @@ export default function KafkaWorkbench({
                 className="flex-1 overflow-y-auto px-3.5 py-2.5 font-mono text-[12px] flex flex-col gap-1.5 min-h-0"
               >
                 {qpLog.length === 0 ? (
-                  <div className="text-faint text-[12px]">
-                    Send quick messages to any topic below (Enter to produce).
-                  </div>
+                  <div className="text-faint text-[12px]">{wt("dock.emptyHint")}</div>
                 ) : (
                   qpLog.map((entry) => (
                     <div key={entry.id} className="flex items-center gap-2.5 min-w-0 tnum">
@@ -798,17 +814,17 @@ export default function KafkaWorkbench({
             <div className="flex-1 bg-surface border border-line rounded-[10px] shadow-xs grid place-items-center">
               <EmptyState
                 icon={<Waves className="w-4 h-4" />}
-                title="No Kafka topics yet"
-                description="Create a topic, seed realistic demo event streams, or point any Kafka client at this broker (auto-create is enabled by default)."
+                title={wt("empty.noTopicsTitle")}
+                description={wt("empty.noTopicsDesc")}
                 action={
                   <>
                     <Button disabled={seeding} onClick={() => void handleSeedDemo()}>
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>{seeding ? "Seeding..." : "Seed Demo Topics"}</span>
+                      <span>{seeding ? wt("btn.seeding") : wt("btn.seedDemoTopics")}</span>
                     </Button>
                     <Button variant="primary" onClick={() => setNewTopicOpen(true)}>
                       <Plus className="w-3.5 h-3.5" />
-                      <span>New Topic</span>
+                      <span>{wt("btn.newTopic")}</span>
                     </Button>
                   </>
                 }
@@ -816,7 +832,7 @@ export default function KafkaWorkbench({
             </div>
           ) : (
             <LiveStreamDeck
-              channelTitle="Topics"
+              channelTitle={wt("stream.channelTitle")}
               channels={topicChannels}
               selectedChannel={selectedTopic}
               onSelectChannel={(name) => {
@@ -849,13 +865,13 @@ export default function KafkaWorkbench({
               }}
               emptyText={
                 selectedTopic
-                  ? `No messages in ${selectedTopic}. Click Produce or use Quick Produce (⌘J).`
-                  : "Select a topic on the left to inspect its stream."
+                  ? wt("stream.emptyInTopic", { topic: selectedTopic })
+                  : wt("stream.selectTopicHint")
               }
               streamActions={
                 <>
                   <select
-                    aria-label="Seek mode"
+                    aria-label={wt("aria.seekMode")}
                     value={seekMode}
                     onChange={(e) => {
                       setClearedOffsets({});
@@ -863,9 +879,9 @@ export default function KafkaWorkbench({
                     }}
                     className="field-input font-mono h-7 !py-0 !px-2 text-[11.5px]"
                   >
-                    <option value="latest">Tail (Latest)</option>
-                    <option value="earliest">From Earliest</option>
-                    <option value="offset">From Offset</option>
+                    <option value="latest">{wt("seek.latest")}</option>
+                    <option value="earliest">{wt("seek.earliest")}</option>
+                    <option value="offset">{wt("seek.offset")}</option>
                   </select>
                   {seekMode === "offset" && (
                     <input
@@ -876,7 +892,7 @@ export default function KafkaWorkbench({
                         setClearedOffsets({});
                         setSeekOffset(e.target.value);
                       }}
-                      aria-label="Start offset"
+                      aria-label={wt("aria.startOffset")}
                       className="field-input font-mono h-7 !py-0 !px-2 text-[11.5px] w-[76px]"
                     />
                   )}
@@ -886,8 +902,8 @@ export default function KafkaWorkbench({
                       void loadTopics();
                       void loadMessages();
                     }}
-                    title="Refresh stream"
-                    aria-label="Refresh stream"
+                    title={wt("action.refreshStream")}
+                    aria-label={wt("action.refreshStream")}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </IconButton>
@@ -895,8 +911,8 @@ export default function KafkaWorkbench({
                     <IconButton
                       subtle
                       onClick={() => setConfirmDeleteTopic(selectedTopic)}
-                      title={`Delete topic ${selectedTopic}`}
-                      aria-label={`Delete topic ${selectedTopic}`}
+                      title={wt("action.deleteTopicTitle", { topic: selectedTopic })}
+                      aria-label={wt("action.deleteTopicTitle", { topic: selectedTopic })}
                     >
                       <Trash2 className="w-3.5 h-3.5 text-err" />
                     </IconButton>
@@ -907,17 +923,17 @@ export default function KafkaWorkbench({
           )
         ) : activeTab === "groups" ? (
           <ResourceTable
-            title="Consumer Groups"
+            title={wt("groups.title")}
             filter={groupFilter}
-            filterPlaceholder="Filter groups or topics..."
+            filterPlaceholder={wt("groups.filterPlaceholder")}
             onFilterChange={setGroupFilter}
-            summary={`${filteredGroups.length} groups`}
+            summary={wt("groups.summary", { count: filteredGroups.length })}
             actions={
               <IconButton
                 subtle
                 onClick={() => void loadGroups()}
-                title="Refresh consumer groups"
-                aria-label="Refresh consumer groups"
+                title={wt("action.refreshGroups")}
+                aria-label={wt("action.refreshGroups")}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </IconButton>
@@ -925,25 +941,25 @@ export default function KafkaWorkbench({
             columns={[
               {
                 key: "group",
-                header: "Group ID",
+                header: wt("col.groupId"),
                 render: (g) => <span className="font-semibold text-ink">{g.group_id}</span>,
               },
               {
                 key: "state",
-                header: "State",
+                header: wt("col.state"),
                 width: "130px",
                 render: (g) => <StatusPill state={groupPillState(g.state)} label={g.state} />,
               },
               {
                 key: "members",
-                header: "Members",
+                header: wt("col.members"),
                 width: "90px",
                 align: "right",
                 render: (g) => g.member_count,
               },
               {
                 key: "topics",
-                header: "Topics",
+                header: wt("col.topics"),
                 render: (g) =>
                   g.topics.length > 0 ? (
                     <span className="text-muted">{g.topics.join(", ")}</span>
@@ -953,14 +969,14 @@ export default function KafkaWorkbench({
               },
               {
                 key: "offsets",
-                header: "Tracked Partitions",
+                header: wt("col.trackedPartitions"),
                 width: "145px",
                 align: "right",
                 render: (g) => g.offsets.length,
               },
               {
                 key: "lag",
-                header: "Total Lag",
+                header: wt("col.totalLag"),
                 width: "110px",
                 align: "right",
                 render: (g) => (
@@ -974,7 +990,7 @@ export default function KafkaWorkbench({
             rowKey={(g) => g.group_id}
             selectedKey={selectedGroup?.group_id ?? null}
             onRowClick={openGroupDrawer}
-            emptyText="No consumer groups registered yet. Connect a consumer or click Seed Demo Topics in Quick Start."
+            emptyText={wt("groups.empty")}
           />
         ) : (
           <div className="flex-1 overflow-y-auto min-h-0">
@@ -982,26 +998,26 @@ export default function KafkaWorkbench({
               {/* Broker Metrics KPI Strip */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Topics</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.topics")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {topics.length.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Messages</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.messages")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.max(totalMessages, service.metrics.item_count).toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Throughput</div>
+                  <div className="text-[11.5px] text-muted">{t("common.throughput")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.round(service.metrics.ops_per_sec).toLocaleString()}{" "}
                     <span className="text-[11.5px] font-normal text-muted">ops/s</span>
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Log Storage</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.logStorage")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(service.metrics.storage_bytes)}
                   </div>
@@ -1011,15 +1027,12 @@ export default function KafkaWorkbench({
               {/* One-click Seed Demo Topic Card */}
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <div className="text-[13.5px] font-semibold text-ink">Quick Start Data</div>
-                  <div className="text-[12px] text-muted mt-0.5">
-                    Create sample topics (orders.events, payments.ledger, telemetry.metrics) with
-                    JSON events, headers, and demo consumer group offsets.
-                  </div>
+                  <div className="text-[13.5px] font-semibold text-ink">{wt("maint.title")}</div>
+                  <div className="text-[12px] text-muted mt-0.5">{wt("maint.desc")}</div>
                 </div>
                 <Button size="sm" variant="primary" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{seeding ? "Seeding..." : "Seed Demo Topic"}</span>
+                  <span>{seeding ? wt("btn.seeding") : wt("btn.seedDemoTopic")}</span>
                 </Button>
               </div>
 
@@ -1027,10 +1040,13 @@ export default function KafkaWorkbench({
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <div className="text-[13.5px] font-semibold text-ink">Client Snippets</div>
+                    <div className="text-[13.5px] font-semibold text-ink">
+                      {wt("quickstart.title")}
+                    </div>
                     <div className="text-[12px] text-muted mt-0.5">
-                      Connect standard Kafka clients directly to{" "}
-                      <span className="font-mono text-ink">{brokerAddr}</span>.
+                      {wt("quickstart.descPrefix")}
+                      <span className="font-mono text-ink">{brokerAddr}</span>
+                      {wt("quickstart.descSuffix")}
                     </div>
                   </div>
                   <SegmentedTabs
@@ -1053,8 +1069,8 @@ export default function KafkaWorkbench({
 
               {/* Runtime Properties */}
               <KeyValueTable
-                keyHeader="Broker Runtime Property"
-                valueHeader="Value"
+                keyHeader={wt("runtime.property")}
+                valueHeader={t("common.value")}
                 rows={runtimeRows}
               />
             </div>
@@ -1069,7 +1085,7 @@ export default function KafkaWorkbench({
         title={
           selectedMsg
             ? `${selectedMsg.topic} · P${selectedMsg.partition} #${selectedMsg.offset}`
-            : "Message"
+            : wt("drawer.messageTitle")
         }
         subtitle={
           selectedMsg ? new Date(selectedMsg.timestamp).toISOString() : undefined
@@ -1078,7 +1094,7 @@ export default function KafkaWorkbench({
           selectedMsg && (
             <Button size="xs" onClick={() => onCopy(selectedMsg.value)}>
               <Copy className="w-3 h-3" />
-              <span>Copy Payload</span>
+              <span>{wt("btn.copyPayload")}</span>
             </Button>
           )
         }
@@ -1087,22 +1103,22 @@ export default function KafkaWorkbench({
         {selectedMsg && (
           <div className="flex flex-col gap-4">
             <KeyValueTable
-              keyHeader="Metadata"
-              valueHeader="Value"
+              keyHeader={wt("drawer.metadataHeader")}
+              valueHeader={t("common.value")}
               rows={[
                 { key: "topic", value: selectedMsg.topic },
                 { key: "partition", value: String(selectedMsg.partition) },
                 { key: "offset", value: String(selectedMsg.offset) },
                 { key: "timestamp", value: new Date(selectedMsg.timestamp).toISOString() },
-                { key: "key", value: selectedMsg.key || "(null)" },
+                { key: "key", value: selectedMsg.key || wt("drawer.nullValue") },
                 { key: "size", value: formatBytes(selectedMsg.size_bytes) },
               ]}
             />
 
             {selectedMsg.headers && Object.keys(selectedMsg.headers).length > 0 && (
               <KeyValueTable
-                keyHeader="Header"
-                valueHeader="Value"
+                keyHeader={wt("drawer.headerCol")}
+                valueHeader={t("common.value")}
                 rows={Object.entries(selectedMsg.headers).map(([k, v]) => ({
                   key: k,
                   value: v,
@@ -1110,7 +1126,11 @@ export default function KafkaWorkbench({
               />
             )}
 
-            <JsonCodeBlock label="Payload" value={selectedMsg.value} onCopy={onCopy} />
+            <JsonCodeBlock
+              label={wt("drawer.payloadLabel")}
+              value={selectedMsg.value}
+              onCopy={onCopy}
+            />
           </div>
         )}
       </SlideDrawer>
@@ -1119,10 +1139,14 @@ export default function KafkaWorkbench({
       <SlideDrawer
         open={selectedGroup !== null}
         size="lg"
-        title={selectedGroup ? selectedGroup.group_id : "Consumer Group"}
+        title={selectedGroup ? selectedGroup.group_id : wt("drawer.groupTitle")}
         subtitle={
           selectedGroup
-            ? `State: ${selectedGroup.state} · Gen ${selectedGroup.generation_id} · Lag ${selectedGroup.total_lag}`
+            ? wt("drawer.groupSubtitle", {
+                state: selectedGroup.state,
+                gen: selectedGroup.generation_id,
+                lag: selectedGroup.total_lag,
+              })
             : undefined
         }
         onClose={() => setSelectedGroup(null)}
@@ -1131,35 +1155,35 @@ export default function KafkaWorkbench({
           <div className="flex flex-col gap-5">
             <div>
               <div className="text-[12px] font-semibold text-ink mb-2">
-                Committed Offsets & Lag
+                {wt("drawer.committedOffsets")}
               </div>
               <StructuredTable
                 columns={[
-                  { key: "topic", header: "Topic", render: (o) => o.topic },
+                  { key: "topic", header: wt("col.topic"), render: (o) => o.topic },
                   {
                     key: "part",
-                    header: "Part",
+                    header: wt("col.part"),
                     width: "64px",
                     align: "right",
                     render: (o) => `P${o.partition}`,
                   },
                   {
                     key: "committed",
-                    header: "Committed",
+                    header: wt("col.committed"),
                     width: "96px",
                     align: "right",
                     render: (o) => o.committed_offset,
                   },
                   {
                     key: "leo",
-                    header: "End",
+                    header: wt("col.end"),
                     width: "80px",
                     align: "right",
                     render: (o) => o.log_end_offset,
                   },
                   {
                     key: "lag",
-                    header: "Lag",
+                    header: wt("col.lag"),
                     width: "76px",
                     align: "right",
                     render: (o) => (
@@ -1171,20 +1195,20 @@ export default function KafkaWorkbench({
                 ]}
                 rows={selectedGroup.offsets}
                 rowKey={(o) => `${o.topic}-${o.partition}`}
-                emptyText="No committed offsets recorded for this group."
+                emptyText={wt("drawer.noOffsets")}
               />
             </div>
 
             {selectedGroup.members.length > 0 && (
               <div>
                 <div className="text-[12px] font-semibold text-ink mb-2">
-                  Active Members ({selectedGroup.members.length})
+                  {wt("drawer.activeMembers", { count: selectedGroup.members.length })}
                 </div>
                 <StructuredTable
                   columns={[
-                    { key: "member", header: "Member ID", render: (m) => m.member_id },
-                    { key: "client", header: "Client", render: (m) => m.client_id || "-" },
-                    { key: "host", header: "Host", render: (m) => m.client_host || "-" },
+                    { key: "member", header: wt("col.memberId"), render: (m) => m.member_id },
+                    { key: "client", header: wt("col.client"), render: (m) => m.client_id || "-" },
+                    { key: "host", header: wt("col.host"), render: (m) => m.client_host || "-" },
                   ]}
                   rows={selectedGroup.members}
                   rowKey={(m) => m.member_id}
@@ -1196,10 +1220,10 @@ export default function KafkaWorkbench({
               onSubmit={(e) => void handleResetOffset(e)}
               className="border border-line rounded-[10px] p-3.5 bg-subtle flex flex-col gap-3"
             >
-              <div className="text-[12.5px] font-semibold text-ink">Reset Offsets</div>
+              <div className="text-[12.5px] font-semibold text-ink">{wt("reset.title")}</div>
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Topic</span>
+                  <span className="text-[11.5px] text-muted">{wt("field.topic")}</span>
                   <select
                     value={resetTopic}
                     onChange={(e) => {
@@ -1208,21 +1232,21 @@ export default function KafkaWorkbench({
                     }}
                     className="field-input font-mono text-[12px]"
                   >
-                    {topics.map((t) => (
-                      <option key={t.name} value={t.name}>
-                        {t.name}
+                    {topics.map((topic) => (
+                      <option key={topic.name} value={topic.name}>
+                        {topic.name}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Partition</span>
+                  <span className="text-[11.5px] text-muted">{wt("field.partition")}</span>
                   <select
                     value={resetPart}
                     onChange={(e) => setResetPart(Number(e.target.value))}
                     className="field-input font-mono text-[12px]"
                   >
-                    <option value={-1}>All Partitions</option>
+                    <option value={-1}>{wt("reset.allPartitions")}</option>
                     {(resetTopicObj?.partitions ?? []).map((p) => (
                       <option key={p.id} value={p.id}>
                         P{p.id} ({p.base_offset}..{p.next_offset})
@@ -1233,20 +1257,20 @@ export default function KafkaWorkbench({
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11.5px] text-muted">Target Position</span>
+                  <span className="text-[11.5px] text-muted">{wt("reset.targetPosition")}</span>
                   <select
                     value={resetMode}
                     onChange={(e) => setResetMode(e.target.value as SeekMode)}
                     className="field-input font-mono text-[12px]"
                   >
-                    <option value="earliest">Earliest (base offset)</option>
-                    <option value="latest">Latest (log end)</option>
-                    <option value="offset">Explicit Offset</option>
+                    <option value="earliest">{wt("reset.earliest")}</option>
+                    <option value="latest">{wt("reset.latest")}</option>
+                    <option value="offset">{wt("reset.explicit")}</option>
                   </select>
                 </label>
                 {resetMode === "offset" && (
                   <label className="flex flex-col gap-1">
-                    <span className="text-[11.5px] text-muted">Offset</span>
+                    <span className="text-[11.5px] text-muted">{wt("field.offset")}</span>
                     <input
                       type="number"
                       min={0}
@@ -1265,7 +1289,7 @@ export default function KafkaWorkbench({
                   disabled={resettingOffset || !resetTopic}
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>{resettingOffset ? "Resetting..." : "Apply Offset Reset"}</span>
+                  <span>{resettingOffset ? wt("btn.resetting") : wt("btn.applyReset")}</span>
                 </Button>
               </div>
             </form>
@@ -1277,19 +1301,19 @@ export default function KafkaWorkbench({
       <SlideDrawer
         open={newTopicOpen}
         size="sm"
-        title="New Topic"
+        title={wt("btn.newTopic")}
         subtitle={brokerAddr}
         onClose={() => setNewTopicOpen(false)}
         footer={
           <>
-            <Button onClick={() => setNewTopicOpen(false)}>Cancel</Button>
+            <Button onClick={() => setNewTopicOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="kafka-new-topic-form"
               variant="primary"
               disabled={creatingTopic}
             >
-              {creatingTopic ? "Creating..." : "Create Topic"}
+              {creatingTopic ? wt("btn.creating") : wt("btn.createTopic")}
             </Button>
           </>
         }
@@ -1300,7 +1324,7 @@ export default function KafkaWorkbench({
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Topic Name</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.topicName")}</span>
             <input
               autoFocus
               type="text"
@@ -1312,7 +1336,7 @@ export default function KafkaWorkbench({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Partitions</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.partitions")}</span>
             <input
               type="number"
               min={1}
@@ -1329,12 +1353,12 @@ export default function KafkaWorkbench({
       <SlideDrawer
         open={produceOpen}
         size="md"
-        title="Produce Message"
+        title={wt("drawer.produceTitle")}
         subtitle={brokerAddr}
         onClose={() => setProduceOpen(false)}
         footer={
           <>
-            <Button onClick={() => setProduceOpen(false)}>Cancel</Button>
+            <Button onClick={() => setProduceOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="kafka-produce-form"
@@ -1342,7 +1366,7 @@ export default function KafkaWorkbench({
               disabled={producing}
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{producing ? "Sending..." : "Produce Message"}</span>
+              <span>{producing ? wt("btn.sending") : wt("btn.produceMessage")}</span>
             </Button>
           </>
         }
@@ -1354,7 +1378,7 @@ export default function KafkaWorkbench({
         >
           <div className="grid grid-cols-[1fr_130px] gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">Topic</span>
+              <span className="text-[12px] font-medium text-muted">{wt("field.topic")}</span>
               {topics.length > 0 ? (
                 <select
                   value={prTopic}
@@ -1364,9 +1388,9 @@ export default function KafkaWorkbench({
                   }}
                   className="field-input font-mono"
                 >
-                  {topics.map((t) => (
-                    <option key={t.name} value={t.name}>
-                      {t.name}
+                  {topics.map((topic) => (
+                    <option key={topic.name} value={topic.name}>
+                      {topic.name}
                     </option>
                   ))}
                 </select>
@@ -1382,13 +1406,13 @@ export default function KafkaWorkbench({
               )}
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-muted">Partition</span>
+              <span className="text-[12px] font-medium text-muted">{wt("field.partition")}</span>
               <select
                 value={prPartition}
                 onChange={(e) => setPrPartition(Number(e.target.value))}
                 className="field-input font-mono"
               >
-                <option value={-1}>Auto (-1)</option>
+                <option value={-1}>{wt("field.autoPartition")}</option>
                 {(produceTopicObj?.partitions ?? []).map((p) => (
                   <option key={p.id} value={p.id}>
                     P{p.id}
@@ -1399,7 +1423,7 @@ export default function KafkaWorkbench({
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Key (optional)</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.keyOptional")}</span>
             <input
               type="text"
               placeholder="ord-9001"
@@ -1410,7 +1434,7 @@ export default function KafkaWorkbench({
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Payload (JSON or text)</span>
+            <span className="text-[12px] font-medium text-muted">{wt("field.payloadLabel")}</span>
             <textarea
               rows={8}
               value={prValue}
@@ -1422,7 +1446,7 @@ export default function KafkaWorkbench({
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-muted">Headers</span>
+              <span className="text-[12px] font-medium text-muted">{wt("field.headers")}</span>
               <Button
                 size="xs"
                 variant="subtle"
@@ -1431,14 +1455,14 @@ export default function KafkaWorkbench({
                 }
               >
                 <Plus className="w-3 h-3" />
-                <span>Add Header</span>
+                <span>{wt("btn.addHeader")}</span>
               </Button>
             </div>
             {prHeaders.map((h) => (
               <div key={h.id} className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-center">
                 <input
                   type="text"
-                  placeholder="header-key"
+                  placeholder={wt("placeholder.headerKey")}
                   value={h.key}
                   onChange={(e) =>
                     setPrHeaders((prev) =>
@@ -1449,7 +1473,7 @@ export default function KafkaWorkbench({
                 />
                 <input
                   type="text"
-                  placeholder="value"
+                  placeholder={wt("placeholder.headerValue")}
                   value={h.value}
                   onChange={(e) =>
                     setPrHeaders((prev) =>
@@ -1461,7 +1485,7 @@ export default function KafkaWorkbench({
                 <IconButton
                   subtle
                   onClick={() => setPrHeaders((prev) => prev.filter((x) => x.id !== h.id))}
-                  aria-label="Remove header"
+                  aria-label={wt("aria.removeHeader")}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </IconButton>
@@ -1474,18 +1498,18 @@ export default function KafkaWorkbench({
       {/* Delete Topic Confirmation Modal */}
       <Modal
         open={confirmDeleteTopic !== null}
-        title="Delete Topic"
+        title={wt("modal.deleteTopicTitle")}
         onClose={() => !deletingTopic && setConfirmDeleteTopic(null)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Permanently delete topic{" "}
-            <strong className="font-mono text-ink">{confirmDeleteTopic}</strong> and all of its
-            partition log segments? This cannot be undone.
+            {wt("modal.deleteTopicPrefix")}
+            <strong className="font-mono text-ink">{confirmDeleteTopic}</strong>
+            {wt("modal.deleteTopicSuffix")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button disabled={deletingTopic} onClick={() => setConfirmDeleteTopic(null)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -1493,7 +1517,7 @@ export default function KafkaWorkbench({
               onClick={() => confirmDeleteTopic && void handleDeleteTopic(confirmDeleteTopic)}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{deletingTopic ? "Deleting..." : "Delete Topic"}</span>
+              <span>{deletingTopic ? t("common.deleting") : wt("modal.deleteTopicTitle")}</span>
             </Button>
           </div>
         </div>

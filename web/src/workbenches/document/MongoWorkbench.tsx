@@ -33,6 +33,8 @@ import {
   type BrowserItem,
   type TableColumn,
 } from "@/components/workbench";
+import { useI18n, useScopedT } from "@/i18n";
+import { mongoMessages } from "@/i18n/workbenches/mongo";
 import type { WorkbenchProps } from "@/workbenches/registry";
 
 // --- Local TypeScript Types (kept strictly inside web/src/workbenches/document/) ---
@@ -153,8 +155,8 @@ function formatDuration(seconds: number): string {
   return `${h}h ${m % 60}m`;
 }
 
-function formatDocId(id: unknown): string {
-  if (id === null || id === undefined) return "(no _id)";
+function formatDocId(id: unknown, noIdLabel = "(no _id)"): string {
+  if (id === null || id === undefined) return noIdLabel;
   if (typeof id === "string" || typeof id === "number" || typeof id === "boolean") {
     return String(id);
   }
@@ -164,7 +166,7 @@ function formatDocId(id: unknown): string {
   return JSON.stringify(id);
 }
 
-function formatCellValue(v: unknown): string {
+function formatCellValue(v: unknown, formatArrayCount?: (count: number) => string): string {
   if (v === null) return "null";
   if (v === undefined) return "—";
   if (typeof v === "string") return v.length > 64 ? `${v.slice(0, 64)}…` : v;
@@ -177,7 +179,7 @@ function formatCellValue(v: unknown): string {
       return String((v as { $date: unknown }).$date);
     }
     if (Array.isArray(v)) {
-      return `[${v.length} items]`;
+      return formatArrayCount ? formatArrayCount(v.length) : `[${v.length} items]`;
     }
     const str = JSON.stringify(v);
     return str.length > 56 ? `${str.slice(0, 56)}…` : str;
@@ -185,7 +187,11 @@ function formatCellValue(v: unknown): string {
   return String(v);
 }
 
-function buildDynamicColumns(docs: MongoDoc[]): TableColumn<MongoDoc>[] {
+function buildDynamicColumns(
+  docs: MongoDoc[],
+  noIdLabel?: string,
+  formatArrayCount?: (count: number) => string,
+): TableColumn<MongoDoc>[] {
   const keys: string[] = [];
   const seen = new Set<string>();
   const addKey = (k: string) => {
@@ -212,7 +218,9 @@ function buildDynamicColumns(docs: MongoDoc[]): TableColumn<MongoDoc>[] {
         className={`block max-w-[240px] truncate ${k === "_id" ? "text-ink font-medium" : "text-muted"}`}
         title={typeof row[k] === "object" ? JSON.stringify(row[k]) : String(row[k] ?? "")}
       >
-        {k === "_id" ? formatDocId(row[k]) : formatCellValue(row[k])}
+        {k === "_id"
+          ? formatDocId(row[k], noIdLabel)
+          : formatCellValue(row[k], formatArrayCount)}
       </span>
     ),
   }));
@@ -229,6 +237,8 @@ export default function MongoWorkbench({
   onConfigure,
   onServiceAction,
 }: WorkbenchProps) {
+  const { t } = useI18n();
+  const wt = useScopedT(mongoMessages);
   const defaultDbOpt = String(service.options?.default_db || "test");
   const running = service.state === "running";
 
@@ -465,7 +475,7 @@ export default function MongoWorkbench({
     setSeeding(true);
     try {
       await inspect("seed_demo", { db: activeDb });
-      onToast(`Demo database seeded in "${activeDb}"`);
+      onToast(wt("toast.demoSeeded", { db: activeDb }));
       await onRefresh();
       await loadDatabases();
       await loadCollections(activeDb);
@@ -482,7 +492,7 @@ export default function MongoWorkbench({
   const handleCompactSnapshot = async () => {
     try {
       const res = await inspect<MongoCompactResult>("compact");
-      onToast(`Snapshot compacted (${formatBytes(res.size_bytes || 0)})`);
+      onToast(wt("toast.snapshotCompacted", { size: formatBytes(res.size_bytes || 0) }));
       await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
@@ -505,7 +515,7 @@ export default function MongoWorkbench({
       if (dbTarget !== activeDb) {
         setActiveDb(dbTarget);
       }
-      onToast(`Created ${dbTarget}.${collTarget}`);
+      onToast(wt("toast.collCreated", { target: `${dbTarget}.${collTarget}` }));
       await loadDatabases();
       await loadCollections(dbTarget);
       setSelectedColl(collTarget);
@@ -524,7 +534,7 @@ export default function MongoWorkbench({
     try {
       await inspect("drop_collection", { collection: selectedColl });
       setDropConfirmOpen(false);
-      onToast(`Dropped ${activeDb}.${selectedColl}`);
+      onToast(wt("toast.collDropped", { target: `${activeDb}.${selectedColl}` }));
       setSelectedColl(null);
       setDocuments([]);
       setDocTotal(0);
@@ -560,7 +570,7 @@ export default function MongoWorkbench({
         update: docEditorText,
       });
       setDocDrawerOpen(false);
-      onToast("Document updated");
+      onToast(wt("toast.docUpdated"));
       if (targetColl === selectedColl) {
         await loadDocuments();
       }
@@ -579,7 +589,7 @@ export default function MongoWorkbench({
     try {
       await inspect("delete_doc", { collection: targetColl, id: targetId });
       setDocDrawerOpen(false);
-      onToast("Document deleted");
+      onToast(wt("toast.docDeleted"));
       await loadCollections();
       if (targetColl === selectedColl) {
         await loadDocuments();
@@ -598,7 +608,7 @@ export default function MongoWorkbench({
       JSON.parse(insertText);
       await inspect("insert_doc", { collection: selectedColl, document: insertText });
       setInsertDrawerOpen(false);
-      onToast(`Inserted document into ${selectedColl}`);
+      onToast(wt("toast.docInserted", { collection: selectedColl }));
       await loadCollections();
       await loadDocuments(selectedColl, 0);
       setDocPage(0);
@@ -630,7 +640,7 @@ export default function MongoWorkbench({
       });
       setNewIdxName("");
       setNewIdxUnique(false);
-      onToast("Index created");
+      onToast(wt("toast.indexCreated"));
       await loadIndexes(selectedColl);
       await loadCollections();
       await onRefresh();
@@ -645,7 +655,7 @@ export default function MongoWorkbench({
     if (!selectedColl) return;
     try {
       await inspect("drop_index", { collection: selectedColl, name });
-      onToast(`Dropped index ${name}`);
+      onToast(wt("toast.indexDropped", { name }));
       await loadIndexes(selectedColl);
       await loadCollections();
       await onRefresh();
@@ -669,7 +679,7 @@ export default function MongoWorkbench({
   const handleRunQuery = async () => {
     const coll = queryColl || selectedColl || "";
     if (!coll) {
-      onToast("Select or create a collection first", true);
+      onToast(wt("toast.selectCollFirst"), true);
       return;
     }
     setQueryRunning(true);
@@ -703,13 +713,17 @@ export default function MongoWorkbench({
         setQueryDocs(res.documents || []);
         setQueryRaw(res);
         setQueryMeta(
-          `${res.returned} of ${res.total} docs · ${(res.elapsed_us / 1000).toFixed(2)} ms`,
+          wt("query.findMeta", {
+            returned: res.returned,
+            total: res.total,
+            ms: (res.elapsed_us / 1000).toFixed(2),
+          }),
         );
       } else {
         setLastQueryHasProjection(true);
         const parsed = JSON.parse(queryText.trim() || "[]");
         if (!Array.isArray(parsed)) {
-          throw new Error("Aggregation pipeline must be a JSON array of stage objects");
+          throw new Error(wt("err.pipelineArray"));
         }
         const res = await inspect<MongoAggregateResult>("aggregate", {
           collection: coll,
@@ -717,7 +731,9 @@ export default function MongoWorkbench({
         });
         setQueryDocs(res.documents || []);
         setQueryRaw(res);
-        setQueryMeta(`${res.count} docs · ${(res.elapsed_us / 1000).toFixed(2)} ms`);
+        setQueryMeta(
+          wt("query.aggMeta", { count: res.count, ms: (res.elapsed_us / 1000).toFixed(2) }),
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -750,18 +766,16 @@ export default function MongoWorkbench({
       try {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error(
-            'Command must be a JSON object, e.g. {"ping": 1} or {"listCollections": 1}.',
-          );
+          throw new Error(wt("err.cmdJsonObject"));
         }
       } catch (parseErr) {
         if (/^(db\.|show\s+|use\s+)/i.test(raw)) {
-          throw new Error(
-            'This console accepts MongoDB runCommand JSON (not mongosh JS). Try {"listCollections": 1}, {"find": "users", "filter": {}}, or {"ping": 1}.',
-          );
+          throw new Error(wt("err.cmdMongoshHint"));
         }
         throw new Error(
-          `Invalid JSON command (${parseErr instanceof Error ? parseErr.message : String(parseErr)}). Expected e.g. {"ping": 1}.`,
+          wt("err.cmdInvalidJson", {
+            reason: parseErr instanceof Error ? parseErr.message : String(parseErr),
+          }),
         );
       }
       const res = await inspect<MongoCommandResult>("command", { command: raw });
@@ -834,10 +848,13 @@ export default function MongoWorkbench({
       filteredCollections.map((c) => ({
         id: c.name,
         label: c.name,
-        sublabel: `${c.index_count} ${c.index_count === 1 ? "index" : "indexes"} · ${formatBytes(c.storage_bytes)}`,
+        sublabel: wt(c.index_count === 1 ? "coll.indexSingle" : "coll.indexPlural", {
+          count: c.index_count,
+          size: formatBytes(c.storage_bytes),
+        }),
         badge: c.count.toLocaleString(),
       })),
-    [filteredCollections],
+    [filteredCollections, wt],
   );
 
   const activeCollInfo = useMemo(
@@ -845,8 +862,19 @@ export default function MongoWorkbench({
     [collections, selectedColl],
   );
 
-  const browserColumns = useMemo(() => buildDynamicColumns(documents), [documents]);
-  const queryColumns = useMemo(() => buildDynamicColumns(queryDocs), [queryDocs]);
+  const formatArrayCount = useCallback(
+    (count: number) => wt("cell.arrayItems", { count }),
+    [wt],
+  );
+  const noIdLabel = wt("doc.noId");
+  const browserColumns = useMemo(
+    () => buildDynamicColumns(documents, noIdLabel, formatArrayCount),
+    [documents, noIdLabel, formatArrayCount],
+  );
+  const queryColumns = useMemo(
+    () => buildDynamicColumns(queryDocs, noIdLabel, formatArrayCount),
+    [queryDocs, noIdLabel, formatArrayCount],
+  );
 
   const totalPages = Math.max(1, Math.ceil(docTotal / PAGE_SIZE));
   const uri = `mongodb://${service.host}:${service.port}/${activeDb}`;
@@ -915,7 +943,7 @@ export default function MongoWorkbench({
         className="flex-1 min-w-0 border-0 bg-transparent outline-none font-mono text-[12px] text-ink placeholder:text-faint"
       />
       <Button type="submit" variant={compact ? "default" : "primary"} size="xs">
-        Run
+        {t("common.run")}
       </Button>
     </form>
   );
@@ -925,9 +953,9 @@ export default function MongoWorkbench({
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "collections", label: "Collections", badge: running ? collections.length : undefined },
-          { id: "query", label: "Query & Pipeline" },
-          { id: "quickstart", label: "Quick Start / Runtime" },
+          { id: "collections", label: wt("tab.collections"), badge: running ? collections.length : undefined },
+          { id: "query", label: wt("tab.query") },
+          { id: "quickstart", label: t("common.quickStartRuntime") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
@@ -939,7 +967,7 @@ export default function MongoWorkbench({
         contextSlot={
           <div className="flex items-center gap-1.5">
             <select
-              aria-label="MongoDB Database"
+              aria-label={wt("aria.databaseSelect")}
               value={activeDb}
               onChange={(e) => {
                 setActiveDb(e.target.value);
@@ -963,7 +991,7 @@ export default function MongoWorkbench({
               }}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New</span>
+              <span>{t("common.new")}</span>
             </Button>
           </div>
         }
@@ -975,17 +1003,17 @@ export default function MongoWorkbench({
             onClick={() => setInsertDrawerOpen(true)}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Insert Doc</span>
+            <span>{wt("btn.insertDoc")}</span>
           </Button>
         }
         onCopy={onCopy}
         onConfigure={onConfigure}
         onServiceAction={onServiceAction}
         dock={{
-          title: `MongoDB Command · ${activeDb}`,
+          title: wt("dock.title", { db: activeDb }),
           summary: lastCmdEntry
             ? `${lastCmdEntry.cmd} (${lastCmdEntry.elapsedUs} µs)`
-            : 'Run JSON commands e.g. {"ping": 1}',
+            : wt("dock.summaryDefault"),
           open: dockOpen,
           onToggle: () => setDockOpen((o) => !o),
           collapsedBar: dockForm(true),
@@ -997,7 +1025,9 @@ export default function MongoWorkbench({
               >
                 {cmdLog.length === 0 ? (
                   <div className="text-faint text-[12px]">
-                    Execute any MongoDB database command JSON against <code>{activeDb}</code> (ArrowUp/ArrowDown for history).
+                    {wt("dock.hintPrefix")}
+                    <code>{activeDb}</code>
+                    {wt("dock.hintSuffix")}
                   </div>
                 ) : (
                   cmdLog.map((entry) => (
@@ -1028,24 +1058,24 @@ export default function MongoWorkbench({
         {activeTab === "collections" && (
           <SplitBrowser
             filter={collFilter}
-            filterPlaceholder="Filter collections..."
+            filterPlaceholder={wt("coll.filterPlaceholder")}
             filterResetValue=""
             onFilterChange={setCollFilter}
             onFilterSubmit={() => void loadCollections()}
-            countLabel={`${collections.length} collections · ${activeDb}`}
+            countLabel={wt("coll.countLabel", { count: collections.length, db: activeDb })}
             toolbarExtra={
               <IconButton
                 subtle
                 onClick={() => void loadCollections()}
-                title="Refresh collections"
-                aria-label="Refresh collections"
+                title={wt("coll.refresh")}
+                aria-label={wt("coll.refresh")}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </IconButton>
             }
             items={browserItems}
             selectedId={selectedColl}
-            emptyText={`No collections in "${activeDb}". Seed demo data or click + New.`}
+            emptyText={wt("coll.emptyList", { db: activeDb })}
             onSelect={(id) => {
               setSelectedColl(id);
               setQueryColl(id);
@@ -1054,15 +1084,15 @@ export default function MongoWorkbench({
               <>
                 <div className="flex items-center gap-2 min-w-0">
                   <strong className="font-mono text-[13px] font-semibold truncate text-ink">
-                    {selectedColl ? `${activeDb}.${selectedColl}` : "Document Browser"}
+                    {selectedColl ? `${activeDb}.${selectedColl}` : wt("doc.browserTitle")}
                   </strong>
                   {activeCollInfo && (
                     <>
                       <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-[5px] bg-surface border border-line text-muted tnum shrink-0">
-                        {activeCollInfo.count.toLocaleString()} docs
+                        {wt("coll.docsBadge", { count: activeCollInfo.count.toLocaleString() })}
                       </span>
                       <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-[5px] bg-surface border border-line text-muted tnum shrink-0">
-                        {activeCollInfo.index_count} idx
+                        {wt("coll.idxBadge", { count: activeCollInfo.index_count })}
                       </span>
                     </>
                   )}
@@ -1071,15 +1101,15 @@ export default function MongoWorkbench({
                   <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                     <Button size="sm" onClick={() => void openIndexesDrawer()}>
                       <KeyRound className="w-3 h-3" />
-                      <span>Indexes</span>
+                      <span>{wt("btn.indexes")}</span>
                     </Button>
                     <Button size="sm" variant="primary" onClick={() => setInsertDrawerOpen(true)}>
                       <Plus className="w-3 h-3" />
-                      <span>Insert</span>
+                      <span>{wt("btn.insert")}</span>
                     </Button>
                     <Button size="sm" variant="danger" onClick={() => setDropConfirmOpen(true)}>
                       <Trash2 className="w-3 h-3" />
-                      <span>Drop</span>
+                      <span>{wt("btn.drop")}</span>
                     </Button>
                   </div>
                 )}
@@ -1091,20 +1121,20 @@ export default function MongoWorkbench({
                   icon={<Database className="w-4 h-4" />}
                   title={
                     collections.length === 0
-                      ? `Database "${activeDb}" is empty`
-                      : "Select a collection"
+                      ? wt("empty.dbEmpty", { db: activeDb })
+                      : wt("empty.selectColl")
                   }
                   description={
                     collections.length === 0
-                      ? "Seed a sample users/orders/products dataset with indexes, or create a new collection."
-                      : "Choose a collection from the explorer on the left to inspect and edit BSON documents."
+                      ? wt("empty.dbEmptyDesc")
+                      : wt("empty.selectCollDesc")
                   }
                   action={
                     collections.length === 0 ? (
                       <>
                         <Button disabled={seeding} onClick={() => void handleSeedDemo()}>
                           <Sparkles className="w-3.5 h-3.5" />
-                          <span>{seeding ? "Seeding..." : "Seed Demo Database"}</span>
+                          <span>{seeding ? wt("btn.seeding") : wt("btn.seedDemoDb")}</span>
                         </Button>
                         <Button
                           variant="primary"
@@ -1114,7 +1144,7 @@ export default function MongoWorkbench({
                           }}
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>New Collection</span>
+                          <span>{wt("btn.newColl")}</span>
                         </Button>
                       </>
                     ) : undefined
@@ -1132,7 +1162,9 @@ export default function MongoWorkbench({
                     className="flex items-center gap-2 flex-wrap"
                   >
                     <div className="flex-1 min-w-[200px] flex items-center gap-1.5">
-                      <span className="text-[11px] font-mono text-faint shrink-0">filter</span>
+                      <span className="text-[11px] font-mono text-faint shrink-0">
+                        {wt("doc.filterLabel")}
+                      </span>
                       <input
                         type="text"
                         value={docFilterText}
@@ -1142,7 +1174,9 @@ export default function MongoWorkbench({
                       />
                     </div>
                     <div className="w-[170px] flex items-center gap-1.5">
-                      <span className="text-[11px] font-mono text-faint shrink-0">sort</span>
+                      <span className="text-[11px] font-mono text-faint shrink-0">
+                        {wt("doc.sortLabel")}
+                      </span>
                       <input
                         type="text"
                         value={docSortText}
@@ -1152,12 +1186,12 @@ export default function MongoWorkbench({
                       />
                     </div>
                     <Button type="submit" size="sm" variant="primary" disabled={loadingDocs}>
-                      Find
+                      {wt("btn.find")}
                     </Button>
                     <SegmentedTabs
                       items={[
-                        { id: "cards", label: "Cards" },
-                        { id: "table", label: "Table" },
+                        { id: "cards", label: wt("view.cards") },
+                        { id: "table", label: wt("view.table") },
                       ]}
                       value={browserView}
                       onChange={(v) => setBrowserView(v as BrowserView)}
@@ -1168,8 +1202,8 @@ export default function MongoWorkbench({
                   {documents.length === 0 ? (
                     <EmptyState
                       icon={<FileJson className="w-4 h-4" />}
-                      title="No matching documents"
-                      description="Insert a document or adjust your JSON filter."
+                      title={wt("empty.noDocs")}
+                      description={wt("empty.noDocsDesc")}
                       action={
                         <>
                           {docFilterText.trim() !== "{}" && (
@@ -1180,12 +1214,12 @@ export default function MongoWorkbench({
                                 void loadDocuments(selectedColl, 0, "{}");
                               }}
                             >
-                              Clear Filter
+                              {t("common.clearFilter")}
                             </Button>
                           )}
                           <Button variant="primary" onClick={() => setInsertDrawerOpen(true)}>
                             <Plus className="w-3.5 h-3.5" />
-                            <span>Insert Document</span>
+                            <span>{wt("btn.insertDocument")}</span>
                           </Button>
                         </>
                       }
@@ -1200,7 +1234,7 @@ export default function MongoWorkbench({
                   ) : (
                     <div className="flex flex-col gap-2">
                       {documents.map((doc, idx) => {
-                        const idLabel = formatDocId(doc._id);
+                        const idLabel = formatDocId(doc._id, noIdLabel);
                         const entries = Object.entries(doc).filter(([k]) => k !== "_id");
                         return (
                           <div
@@ -1217,20 +1251,20 @@ export default function MongoWorkbench({
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <span className="text-[10.5px] font-mono text-faint mr-1 tnum">
-                                  {entries.length} fields
+                                  {wt("doc.fieldsCount", { count: entries.length })}
                                 </span>
                                 <IconButton
                                   subtle
-                                  title="Copy JSON"
-                                  aria-label="Copy document JSON"
+                                  title={wt("doc.copyJson")}
+                                  aria-label={wt("doc.copyJsonAria")}
                                   onClick={() => onCopy(JSON.stringify(doc, null, 2))}
                                 >
                                   <Copy className="w-3 h-3" />
                                 </IconButton>
                                 <IconButton
                                   subtle
-                                  title="Delete document"
-                                  aria-label="Delete document"
+                                  title={wt("doc.deleteDoc")}
+                                  aria-label={wt("doc.deleteDoc")}
                                   onClick={() => void handleDeleteDoc(doc._id, selectedColl)}
                                 >
                                   <Trash2 className="w-3 h-3 text-err" />
@@ -1241,12 +1275,14 @@ export default function MongoWorkbench({
                               {entries.slice(0, 8).map(([k, v]) => (
                                 <div key={k} className="flex items-baseline gap-1.5 min-w-0">
                                   <span className="text-faint shrink-0">{k}:</span>
-                                  <span className="text-ink truncate">{formatCellValue(v)}</span>
+                                  <span className="text-ink truncate">
+                                    {formatCellValue(v, formatArrayCount)}
+                                  </span>
                                 </div>
                               ))}
                               {entries.length > 8 && (
                                 <div className="text-faint text-[11px]">
-                                  +{entries.length - 8} more fields…
+                                  {wt("doc.moreFields", { count: entries.length - 8 })}
                                 </div>
                               )}
                             </div>
@@ -1263,8 +1299,12 @@ export default function MongoWorkbench({
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-line bg-subtle text-[11.5px] font-mono text-muted tnum shrink-0">
                   <span>
                     {docTotal === 0
-                      ? "0 documents"
-                      : `${docPage * PAGE_SIZE + 1}–${Math.min((docPage + 1) * PAGE_SIZE, docTotal)} of ${docTotal.toLocaleString()}`}
+                      ? wt("pager.zeroDocs")
+                      : wt("pager.range", {
+                          from: docPage * PAGE_SIZE + 1,
+                          to: Math.min((docPage + 1) * PAGE_SIZE, docTotal),
+                          total: docTotal.toLocaleString(),
+                        })}
                     {docElapsedUs !== null ? ` · ${(docElapsedUs / 1000).toFixed(2)} ms` : ""}
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -1278,7 +1318,7 @@ export default function MongoWorkbench({
                       }}
                     >
                       <ChevronLeft className="w-3 h-3" />
-                      <span>Prev</span>
+                      <span>{wt("pager.prev")}</span>
                     </Button>
                     <span className="px-1">
                       {docPage + 1} / {totalPages}
@@ -1292,7 +1332,7 @@ export default function MongoWorkbench({
                         void loadDocuments(selectedColl, next);
                       }}
                     >
-                      <span>Next</span>
+                      <span>{wt("pager.next")}</span>
                       <ChevronRight className="w-3 h-3" />
                     </Button>
                   </div>
@@ -1305,7 +1345,7 @@ export default function MongoWorkbench({
         {/* Tab 2: Query & Pipeline Studio */}
         {activeTab === "query" && (
           <QueryStudio
-            title={queryMode === "find" ? "Find Query (JSON)" : "Aggregation Pipeline (JSON Array)"}
+            title={queryMode === "find" ? wt("query.findTitle") : wt("query.aggTitle")}
             query={queryText}
             onQueryChange={setQueryText}
             onRun={() => void handleRunQuery()}
@@ -1319,20 +1359,20 @@ export default function MongoWorkbench({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <SegmentedTabs
                   items={[
-                    { id: "find", label: "Find" },
-                    { id: "aggregate", label: "Aggregate" },
+                    { id: "find", label: wt("query.modeFind") },
+                    { id: "aggregate", label: wt("query.modeAgg") },
                   ]}
                   value={queryMode}
                   onChange={(m) => handleSwitchQueryMode(m as QueryMode)}
                 />
                 <select
-                  aria-label="Target collection"
+                  aria-label={wt("aria.targetColl")}
                   value={queryColl}
                   onChange={(e) => setQueryColl(e.target.value)}
                   className="field-input font-mono h-6 !py-0 !px-2 text-[11.5px]"
                 >
                   {collections.length === 0 ? (
-                    <option value="">No collections</option>
+                    <option value="">{wt("query.noColls")}</option>
                   ) : (
                     collections.map((c) => (
                       <option key={c.name} value={c.name}>
@@ -1349,7 +1389,7 @@ export default function MongoWorkbench({
                       applyPreset("find", { filter: {}, sort: { _id: 1 }, limit: 25 })
                     }
                   >
-                    All Docs
+                    {wt("preset.allDocs")}
                   </Button>
                   <Button
                     size="xs"
@@ -1366,7 +1406,7 @@ export default function MongoWorkbench({
                       )
                     }
                   >
-                    Filter + Project
+                    {wt("preset.filterProject")}
                   </Button>
                   <Button
                     size="xs"
@@ -1390,7 +1430,7 @@ export default function MongoWorkbench({
                       )
                     }
                   >
-                    Group & Sum
+                    {wt("preset.groupSum")}
                   </Button>
                   <Button
                     size="xs"
@@ -1420,16 +1460,16 @@ export default function MongoWorkbench({
                       )
                     }
                   >
-                    $lookup Join
+                    {wt("preset.lookupJoin")}
                   </Button>
                 </div>
               </div>
             }
             resultMeta={queryMeta || undefined}
             resultTabs={[
-              { id: "table", label: "Table", badge: queryDocs.length || undefined },
+              { id: "table", label: wt("view.table"), badge: queryDocs.length || undefined },
               { id: "json", label: "JSON" },
-              { id: "raw", label: "Raw" },
+              { id: "raw", label: wt("view.raw") },
             ]}
             activeResultTab={resultView}
             onResultTabChange={(v) => setResultView(v as ResultView)}
@@ -1440,7 +1480,7 @@ export default function MongoWorkbench({
                   onClick={() => onCopy(JSON.stringify(resultView === "raw" ? queryRaw : queryDocs, null, 2))}
                 >
                   <Copy className="w-3 h-3" />
-                  <span>Copy</span>
+                  <span>{t("common.copy")}</span>
                 </Button>
               ) : undefined
             }
@@ -1452,8 +1492,8 @@ export default function MongoWorkbench({
               ) : queryRaw === null ? (
                 <EmptyState
                   icon={<Table2 className="w-4 h-4" />}
-                  title="Run a Find query or Aggregation pipeline"
-                  description="Pick a preset chip above or press ⌘↵ to execute against the selected collection."
+                  title={wt("query.emptyTitle")}
+                  description={wt("query.emptyDesc")}
                 />
               ) : resultView === "table" ? (
                 <StructuredTable
@@ -1467,12 +1507,12 @@ export default function MongoWorkbench({
                       queryMode === "aggregate" || lastQueryHasProjection || !("_id" in row),
                     )
                   }
-                  emptyText="Query returned 0 documents."
+                  emptyText={wt("query.zeroDocs")}
                 />
               ) : resultView === "json" ? (
-                <JsonCodeBlock value={queryDocs} label="DOCUMENTS JSON" onCopy={onCopy} />
+                <JsonCodeBlock value={queryDocs} label={wt("label.docsJson")} onCopy={onCopy} />
               ) : (
-                <JsonCodeBlock value={queryRaw} label="RAW RESPONSE" onCopy={onCopy} />
+                <JsonCodeBlock value={queryRaw} label={wt("label.rawResponse")} onCopy={onCopy} />
               )
             }
           />
@@ -1485,26 +1525,26 @@ export default function MongoWorkbench({
               {/* Live Metrics */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Documents</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.documents")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {service.metrics.item_count.toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Collections</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.collections")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Number(service.metrics.extra?.collections ?? collections.length).toLocaleString()}
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">Throughput</div>
+                  <div className="text-[11.5px] text-muted">{t("common.throughput")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {Math.round(service.metrics.ops_per_sec).toLocaleString()}{" "}
                     <span className="text-[11.5px] font-normal text-muted">ops/s</span>
                   </div>
                 </div>
                 <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs">
-                  <div className="text-[11.5px] text-muted">WAL + Snapshot</div>
+                  <div className="text-[11.5px] text-muted">{wt("metric.walSnapshot")}</div>
                   <div className="text-[19px] font-semibold font-mono mt-0.5">
                     {formatBytes(service.metrics.storage_bytes)}
                   </div>
@@ -1514,20 +1554,27 @@ export default function MongoWorkbench({
               {/* Demo Seed & Snapshot Compaction */}
               <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex items-center justify-between gap-3 flex-wrap">
                 <div>
-                  <div className="text-[13.5px] font-semibold text-ink">Quick Actions</div>
+                  <div className="text-[13.5px] font-semibold text-ink">{wt("maint.title")}</div>
                   <div className="text-[12px] text-muted mt-0.5">
-                    Populate <code>users</code>, <code>products</code>, and <code>orders</code> with
-                    unique &amp; compound indexes in <code>{activeDb}</code>, or compact the binary WAL.
+                    {wt("maint.desc1")}
+                    <code>users</code>
+                    {wt("maint.desc2")}
+                    <code>products</code>
+                    {wt("maint.desc3")}
+                    <code>orders</code>
+                    {wt("maint.desc4")}
+                    <code>{activeDb}</code>
+                    {wt("maint.desc5")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="primary" disabled={!running || seeding} onClick={() => void handleSeedDemo()}>
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{seeding ? "Seeding..." : "Seed Demo Database"}</span>
+                    <span>{seeding ? wt("btn.seeding") : wt("btn.seedDemoDb")}</span>
                   </Button>
                   <Button size="sm" disabled={!running} onClick={() => void handleCompactSnapshot()}>
                     <Layers className="w-3.5 h-3.5" />
-                    <span>Compact Snapshot</span>
+                    <span>{wt("maint.compactSnapshot")}</span>
                   </Button>
                 </div>
               </div>
@@ -1538,7 +1585,7 @@ export default function MongoWorkbench({
                   <div className="flex items-center gap-2">
                     <Code2 className="w-4 h-4 text-muted" />
                     <span className="text-[13.5px] font-semibold text-ink">
-                      Connect with Standard MongoDB Drivers
+                      {wt("quickstart.title")}
                     </span>
                   </div>
                   <SegmentedTabs
@@ -1557,7 +1604,7 @@ export default function MongoWorkbench({
                   <span className="truncate text-ink">{uri}</span>
                   <Button size="xs" onClick={() => onCopy(uri)}>
                     <Copy className="w-3 h-3" />
-                    <span>Copy URI</span>
+                    <span>{wt("quickstart.copyUri")}</span>
                   </Button>
                 </div>
 
@@ -1569,8 +1616,8 @@ export default function MongoWorkbench({
               </div>
 
               <KeyValueTable
-                keyHeader="Runtime Property"
-                valueHeader="Value"
+                keyHeader={wt("runtime.property")}
+                valueHeader={t("common.value")}
                 rows={runtimeRows}
               />
             </div>
@@ -1581,20 +1628,20 @@ export default function MongoWorkbench({
       {/* Drawer 1: New Database / Collection */}
       <SlideDrawer
         open={newCollDrawerOpen}
-        title="New Database / Collection"
+        title={wt("drawer.newCollTitle")}
         subtitle={`${service.host}:${service.port}`}
         size="sm"
         onClose={() => setNewCollDrawerOpen(false)}
         footer={
           <>
-            <Button onClick={() => setNewCollDrawerOpen(false)}>Cancel</Button>
+            <Button onClick={() => setNewCollDrawerOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="mongo-new-coll-form"
               variant="primary"
               disabled={creatingColl}
             >
-              {creatingColl ? "Creating..." : "Create"}
+              {creatingColl ? wt("btn.creating") : wt("btn.create")}
             </Button>
           </>
         }
@@ -1605,7 +1652,7 @@ export default function MongoWorkbench({
           className="flex flex-col gap-3.5"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Database Name</span>
+            <span className="text-[12px] font-medium text-muted">{wt("drawer.dbName")}</span>
             <input
               type="text"
               required
@@ -1616,7 +1663,7 @@ export default function MongoWorkbench({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-muted">Collection Name</span>
+            <span className="text-[12px] font-medium text-muted">{wt("drawer.collName")}</span>
             <input
               autoFocus
               type="text"
@@ -1633,19 +1680,19 @@ export default function MongoWorkbench({
       {/* Drawer 2: Document Inspector & JSON Editor */}
       <SlideDrawer
         open={docDrawerOpen}
-        title={editingDocReadOnly ? "Inspect Result Document" : "Inspect & Edit Document"}
+        title={editingDocReadOnly ? wt("drawer.inspectResultTitle") : wt("drawer.editDocTitle")}
         subtitle={
           editingColl
-            ? `${activeDb}.${editingColl} · ${formatDocId(editingDocId)}`
-            : formatDocId(editingDocId)
+            ? `${activeDb}.${editingColl} · ${formatDocId(editingDocId, noIdLabel)}`
+            : formatDocId(editingDocId, noIdLabel)
         }
         size="lg"
         onClose={() => setDocDrawerOpen(false)}
         headerActions={
           <IconButton
             subtle
-            title="Copy JSON"
-            aria-label="Copy JSON"
+            title={wt("doc.copyJson")}
+            aria-label={wt("doc.copyJson")}
             onClick={() => onCopy(docEditorText)}
           >
             <Copy className="w-3.5 h-3.5" />
@@ -1653,24 +1700,24 @@ export default function MongoWorkbench({
         }
         footer={
           editingDocReadOnly ? (
-            <Button onClick={() => setDocDrawerOpen(false)}>Close</Button>
+            <Button onClick={() => setDocDrawerOpen(false)}>{t("common.close")}</Button>
           ) : (
             <>
               <Button variant="danger" onClick={() => void handleDeleteDoc()}>
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
+                <span>{t("common.delete")}</span>
               </Button>
               <div className="flex-1" />
-              <Button onClick={() => setDocDrawerOpen(false)}>Cancel</Button>
+              <Button onClick={() => setDocDrawerOpen(false)}>{t("common.cancel")}</Button>
               <Button type="submit" form="mongo-edit-doc-form" variant="primary" disabled={savingDoc}>
-                {savingDoc ? "Saving..." : "Save Document"}
+                {savingDoc ? t("common.saving") : wt("drawer.saveDoc")}
               </Button>
             </>
           )
         }
       >
         {editingDocReadOnly ? (
-          <JsonCodeBlock value={docEditorText} label="DOCUMENT JSON" onCopy={onCopy} />
+          <JsonCodeBlock value={docEditorText} label={wt("label.docJson")} onCopy={onCopy} />
         ) : (
           <form
             id="mongo-edit-doc-form"
@@ -1678,8 +1725,13 @@ export default function MongoWorkbench({
             className="flex flex-col gap-2.5 h-full"
           >
             <span className="text-[12px] text-muted">
-              Edit Extended JSON below (<code>_id</code> is immutable; supports <code>$oid</code> &amp;{" "}
-              <code>$date</code>).
+              {wt("drawer.editDocHint1")}
+              <code>_id</code>
+              {wt("drawer.editDocHint2")}
+              <code>$oid</code>
+              {wt("drawer.editDocHint3")}
+              <code>$date</code>
+              {wt("drawer.editDocHint4")}
             </span>
             <textarea
               rows={20}
@@ -1695,20 +1747,20 @@ export default function MongoWorkbench({
       {/* Drawer 3: Insert Document */}
       <SlideDrawer
         open={insertDrawerOpen}
-        title="Insert Document"
+        title={wt("btn.insertDocument")}
         subtitle={selectedColl ? `${activeDb}.${selectedColl}` : activeDb}
         size="md"
         onClose={() => setInsertDrawerOpen(false)}
         footer={
           <>
-            <Button onClick={() => setInsertDrawerOpen(false)}>Cancel</Button>
+            <Button onClick={() => setInsertDrawerOpen(false)}>{t("common.cancel")}</Button>
             <Button
               type="submit"
               form="mongo-insert-doc-form"
               variant="primary"
               disabled={insertingDoc}
             >
-              {insertingDoc ? "Inserting..." : "Insert"}
+              {insertingDoc ? wt("btn.inserting") : wt("btn.insert")}
             </Button>
           </>
         }
@@ -1719,7 +1771,9 @@ export default function MongoWorkbench({
           className="flex flex-col gap-2.5"
         >
           <span className="text-[12px] text-muted">
-            Omit <code>_id</code> to auto-generate a 12-byte ObjectID.
+            {wt("drawer.insertHintPrefix")}
+            <code>_id</code>
+            {wt("drawer.insertHintSuffix")}
           </span>
           <textarea
             autoFocus
@@ -1735,7 +1789,7 @@ export default function MongoWorkbench({
       {/* Drawer 4: Collection Indexes */}
       <SlideDrawer
         open={indexesDrawerOpen}
-        title="Collection Indexes"
+        title={wt("drawer.indexesTitle")}
         subtitle={selectedColl ? `${activeDb}.${selectedColl}` : activeDb}
         size="md"
         onClose={() => setIndexesDrawerOpen(false)}
@@ -1745,13 +1799,13 @@ export default function MongoWorkbench({
             columns={[
               {
                 key: "name",
-                header: "Name",
+                header: wt("col.name"),
                 render: (row) => (
                   <div className="flex items-center gap-1.5">
                     <span className="text-ink font-medium">{row.name}</span>
                     {row.unique && (
                       <span className="text-[10px] uppercase px-1.5 py-0.5 rounded-[4px] bg-ok-soft text-ok font-semibold">
-                        unique
+                        {wt("badge.unique")}
                       </span>
                     )}
                   </div>
@@ -1759,7 +1813,7 @@ export default function MongoWorkbench({
               },
               {
                 key: "key",
-                header: "Key Spec",
+                header: wt("col.keySpec"),
                 render: (row) => <span className="text-muted">{JSON.stringify(row.key)}</span>,
               },
               {
@@ -1771,8 +1825,8 @@ export default function MongoWorkbench({
                   row.name !== "_id_" ? (
                     <IconButton
                       subtle
-                      title={`Drop ${row.name}`}
-                      aria-label={`Drop ${row.name}`}
+                      title={wt("idx.dropAria", { name: row.name })}
+                      aria-label={wt("idx.dropAria", { name: row.name })}
                       onClick={() => void handleDropIndex(row.name)}
                     >
                       <Trash2 className="w-3.5 h-3.5 text-err" />
@@ -1782,32 +1836,32 @@ export default function MongoWorkbench({
             ]}
             rows={indexes}
             rowKey={(r) => r.name}
-            emptyText="No indexes."
+            emptyText={wt("idx.empty")}
           />
 
           <form
             onSubmit={(e) => void handleCreateIndex(e)}
             className="border border-line rounded-[10px] p-3.5 bg-subtle flex flex-col gap-3"
           >
-            <div className="text-[12.5px] font-semibold text-ink">Create Secondary Index</div>
+            <div className="text-[12.5px] font-semibold text-ink">{wt("idx.createTitle")}</div>
             <label className="flex flex-col gap-1">
-              <span className="text-[11.5px] text-muted">Key Specification (JSON)</span>
+              <span className="text-[11.5px] text-muted">{wt("idx.keySpecLabel")}</span>
               <input
                 type="text"
                 required
                 value={newIdxKey}
                 onChange={(e) => setNewIdxKey(e.target.value)}
-                placeholder='{"email": 1} or {"org": 1, "status": 1}'
+                placeholder={wt("idx.keySpecPlaceholder")}
                 className="field-input font-mono text-[12px]"
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[11.5px] text-muted">Index Name (optional)</span>
+              <span className="text-[11.5px] text-muted">{wt("idx.nameLabel")}</span>
               <input
                 type="text"
                 value={newIdxName}
                 onChange={(e) => setNewIdxName(e.target.value)}
-                placeholder="auto-generated from key"
+                placeholder={wt("idx.namePlaceholder")}
                 className="field-input font-mono text-[12px]"
               />
             </label>
@@ -1817,12 +1871,12 @@ export default function MongoWorkbench({
                 checked={newIdxUnique}
                 onChange={(e) => setNewIdxUnique(e.target.checked)}
               />
-              <span>Enforce unique constraint (E11000 on duplicate)</span>
+              <span>{wt("idx.uniqueLabel")}</span>
             </label>
             <div className="flex justify-end">
               <Button type="submit" size="sm" variant="primary" disabled={creatingIdx}>
                 <Plus className="w-3.5 h-3.5" />
-                <span>{creatingIdx ? "Creating..." : "Create Index"}</span>
+                <span>{creatingIdx ? wt("btn.creating") : wt("idx.createBtn")}</span>
               </Button>
             </div>
           </form>
@@ -1832,20 +1886,20 @@ export default function MongoWorkbench({
       {/* Confirm Drop Collection Modal */}
       <Modal
         open={dropConfirmOpen}
-        title="Drop Collection"
+        title={wt("modal.dropCollTitle")}
         onClose={() => !droppingColl && setDropConfirmOpen(false)}
       >
         <div className="px-[18px] py-4 flex flex-col gap-4">
           <p className="m-0 text-[13px] text-muted leading-relaxed">
-            Permanently drop{" "}
+            {wt("modal.dropCollPrefix")}
             <strong className="font-mono text-ink">
               {activeDb}.{selectedColl}
             </strong>
-            ? All documents and secondary indexes in this collection will be deleted.
+            {wt("modal.dropCollSuffix")}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button disabled={droppingColl} onClick={() => setDropConfirmOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -1853,7 +1907,7 @@ export default function MongoWorkbench({
               onClick={() => void handleDropCollection()}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{droppingColl ? "Dropping..." : "Drop Collection"}</span>
+              <span>{droppingColl ? wt("btn.dropping") : wt("modal.dropCollTitle")}</span>
             </Button>
           </div>
         </div>

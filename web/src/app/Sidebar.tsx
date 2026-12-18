@@ -15,6 +15,7 @@ import {
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { IconButton, StatusDot } from "@/components/ui";
+import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
 
 interface SidebarProps {
@@ -34,6 +35,7 @@ interface SidebarProps {
   onCopyDataDir: () => void;
   onOpenPalette: () => void;
   onToggleTheme: () => void;
+  onToggleLocale: () => void;
 }
 
 export function Sidebar({
@@ -53,7 +55,9 @@ export function Sidebar({
   onCopyDataDir,
   onOpenPalette,
   onToggleTheme,
+  onToggleLocale,
 }: SidebarProps) {
+  const { locale, t, statusLabel } = useI18n();
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const wsPopoverRef = useRef<HTMLDivElement | null>(null);
   const otlpSvc = services.find((s) => s.meta.type === "otlp");
@@ -105,7 +109,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => onSelectView("overview")}
-          title={`midbox v${version} · Overview`}
+          title={t("nav.brandTitle", { version })}
           className="w-7 h-7 rounded-[7px] bg-accent text-accent-fg font-bold text-[13px] tracking-[-0.04em] grid place-items-center shrink-0 cursor-pointer border-0"
         >
           M
@@ -116,8 +120,8 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => setWsPopoverOpen((v) => !v)}
-            title={`Namespace: ${activeProject} (click to switch)`}
-            aria-label={`Switch namespace (${activeProject})`}
+            title={t("nav.namespaceSwitchTitle", { name: activeProject })}
+            aria-label={t("nav.namespaceSwitchAria", { name: activeProject })}
             className="w-9 h-7 rounded-[7px] border border-line bg-surface text-ink font-mono text-[10.5px] font-semibold tracking-[0.03em] shadow-xs cursor-pointer hover:border-line-strong transition-colors"
           >
             {wsBadge}
@@ -126,7 +130,7 @@ export function Sidebar({
           {wsPopoverOpen && (
             <div className="absolute left-[46px] top-0 w-[200px] bg-surface border border-line-strong rounded-[10px] shadow-md p-1.5 z-40 flex flex-col gap-0.5">
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-faint">
-                Namespace
+                {t("nav.namespace")}
               </div>
               {projects.map((p) => {
                 const active = p.name === activeProject;
@@ -162,7 +166,7 @@ export function Sidebar({
                 className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-[6px] text-[12px] text-muted hover:text-ink hover:bg-hover cursor-pointer border-0 bg-transparent text-left transition-colors"
               >
                 <FolderCog className="w-3.5 h-3.5" />
-                <span>Manage namespaces</span>
+                <span>{t("nav.manageNamespaces")}</span>
               </button>
               <button
                 type="button"
@@ -173,7 +177,7 @@ export function Sidebar({
                 className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-[6px] text-[12px] text-muted hover:text-ink hover:bg-hover cursor-pointer border-0 bg-transparent text-left transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>New namespace</span>
+                <span>{t("nav.newNamespace")}</span>
               </button>
             </div>
           )}
@@ -183,13 +187,13 @@ export function Sidebar({
 
         <nav
           className="flex flex-col items-center gap-1.5 flex-1 overflow-y-auto min-h-0 w-full px-2"
-          aria-label="Main navigation"
+          aria-label={t("nav.main")}
         >
           <button
             type="button"
             onClick={() => onSelectView("overview")}
-            title="Overview"
-            aria-label="Overview"
+            title={t("nav.overview")}
+            aria-label={t("nav.overview")}
             className={railBtnCls(activeView === "overview")}
           >
             <LayoutGrid className="w-[15px] h-[15px]" />
@@ -198,8 +202,8 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => onSelectView("dashboard")}
-            title={selfMonitorLive ? "Dashboard · Self-monitoring live" : "Dashboard"}
-            aria-label="Dashboard"
+            title={selfMonitorLive ? t("nav.dashboardLive") : t("nav.dashboard")}
+            aria-label={t("nav.dashboard")}
             className={railBtnCls(activeView === "dashboard")}
           >
             <Activity className="w-[15px] h-[15px]" />
@@ -223,7 +227,7 @@ export function Sidebar({
                 key={s.meta.type}
                 type="button"
                 onClick={() => onSelectView(s.meta.type)}
-                title={`${s.meta.display_name} (:${s.port} · ${s.state})`}
+                title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
                 aria-label={s.meta.display_name}
                 className={railBtnCls(active)}
               >
@@ -240,8 +244,8 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => onSelectView("catalog")}
-            title="Engine Catalog"
-            aria-label="Engine Catalog"
+            title={t("nav.catalog")}
+            aria-label={t("nav.catalog")}
             className={railBtnCls(activeView === "catalog")}
           >
             <Box className="w-[15px] h-[15px]" />
@@ -252,24 +256,34 @@ export function Sidebar({
           <IconButton
             subtle
             onClick={onOpenPalette}
-            title="Quick actions (⌘K)"
-            aria-label="Quick actions"
+            title={t("nav.quickActionsTitle")}
+            aria-label={t("nav.quickActionsAria")}
           >
             <Search className="w-3.5 h-3.5" />
           </IconButton>
           <IconButton
             subtle
+            onClick={onToggleLocale}
+            title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
+            aria-label={t("lang.toggleTitle")}
+          >
+            <span className="font-mono text-[10.5px] font-semibold leading-none">
+              {t("lang.short")}
+            </span>
+          </IconButton>
+          <IconButton
+            subtle
             onClick={onToggleTheme}
-            title="Toggle theme"
-            aria-label="Toggle theme"
+            title={t("nav.toggleTheme")}
+            aria-label={t("nav.toggleTheme")}
           >
             {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </IconButton>
           <IconButton
             subtle
             onClick={onToggleCollapse}
-            title="Expand sidebar (⌘B)"
-            aria-label="Expand sidebar"
+            title={t("nav.expandSidebar")}
+            aria-label={t("nav.expandSidebarAria")}
           >
             <PanelLeftOpen className="w-3.5 h-3.5" />
           </IconButton>
@@ -295,8 +309,8 @@ export function Sidebar({
         <IconButton
           subtle
           onClick={onToggleCollapse}
-          title="Collapse to rail (⌘B)"
-          aria-label="Collapse sidebar"
+          title={t("nav.collapseSidebar")}
+          aria-label={t("nav.collapseSidebarAria")}
         >
           <PanelLeftClose className="w-3.5 h-3.5" />
         </IconButton>
@@ -304,7 +318,7 @@ export function Sidebar({
 
       <div className="flex items-center gap-1.5">
         <select
-          aria-label="Namespace"
+          aria-label={t("nav.namespace")}
           value={activeProject}
           onChange={(e) => onSelectProject(e.target.value)}
           className="field-input flex-1 min-w-0 h-[31px] !py-0 !px-2 text-[12.5px] font-medium shadow-xs"
@@ -317,19 +331,23 @@ export function Sidebar({
         </select>
         <IconButton
           onClick={onManageNamespaces}
-          title="Manage namespaces"
-          aria-label="Manage namespaces"
+          title={t("nav.manageNamespaces")}
+          aria-label={t("nav.manageNamespaces")}
         >
           <FolderCog className="w-3.5 h-3.5" />
         </IconButton>
-        <IconButton onClick={onNewProject} title="New namespace" aria-label="New namespace">
+        <IconButton
+          onClick={onNewProject}
+          title={t("nav.newNamespace")}
+          aria-label={t("nav.newNamespace")}
+        >
           <Plus className="w-3.5 h-3.5" />
         </IconButton>
       </div>
 
       <nav
         className="flex flex-col gap-0.5 flex-1 overflow-y-auto min-h-0"
-        aria-label="Main navigation"
+        aria-label={t("nav.main")}
       >
         <button
           type="button"
@@ -338,7 +356,7 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2 min-w-0">
             <LayoutGrid className="w-[15px] h-[15px] shrink-0 opacity-80" />
-            <span>Overview</span>
+            <span>{t("nav.overview")}</span>
           </span>
         </button>
 
@@ -349,13 +367,13 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2 min-w-0">
             <Activity className="w-[15px] h-[15px] shrink-0 opacity-80" />
-            <span>Dashboard</span>
+            <span>{t("nav.dashboard")}</span>
           </span>
           {selfMonitorLive && <StatusDot state="running" />}
         </button>
 
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
-          Services
+          {t("nav.services")}
         </div>
         <div className="flex flex-col gap-0.5">
           {services.map((s) => {
@@ -382,7 +400,7 @@ export function Sidebar({
         </div>
 
         <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint px-2 pt-3 pb-1">
-          Platform
+          {t("nav.platform")}
         </div>
         <button
           type="button"
@@ -391,7 +409,7 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2 min-w-0">
             <Box className="w-[15px] h-[15px] shrink-0 opacity-80" />
-            <span>Engine Catalog</span>
+            <span>{t("nav.catalog")}</span>
           </span>
         </button>
       </nav>
@@ -400,10 +418,10 @@ export function Sidebar({
         <button
           type="button"
           onClick={onCopyDataDir}
-          title={dataDir ? `Copy: ${dataDir}` : "Data directory"}
+          title={dataDir ? t("nav.copyDataDirTitle", { dir: dataDir }) : t("nav.dataDir")}
           className="w-full text-left px-1.5 py-1 rounded-[6px] hover:bg-hover transition-colors cursor-pointer bg-transparent border-0"
         >
-          <div className="text-[10.5px] text-faint">Data Dir</div>
+          <div className="text-[10.5px] text-faint">{t("nav.dataDir")}</div>
           <code className="block text-[11px] text-muted font-mono truncate">{dataDir || "-"}</code>
         </button>
 
@@ -411,13 +429,28 @@ export function Sidebar({
           <button
             type="button"
             onClick={onOpenPalette}
-            title="Quick actions (⌘K)"
-            className="flex-1 h-7 rounded-[7px] border border-line bg-surface text-muted text-[11.5px] px-2 inline-flex items-center gap-1.5 shadow-xs cursor-pointer hover:text-ink hover:border-line-strong transition-colors"
+            title={t("nav.quickActionsTitle")}
+            className="flex-1 h-7 rounded-[7px] border border-line bg-surface text-muted text-[11.5px] px-2 inline-flex items-center gap-1.5 shadow-xs cursor-pointer hover:text-ink hover:border-line-strong transition-colors min-w-0"
           >
-            <span className="font-mono">⌘K</span>
-            <span>Quick jump</span>
+            <span className="font-mono shrink-0">⌘K</span>
+            <span className="truncate">{t("nav.quickJump")}</span>
           </button>
-          <IconButton subtle onClick={onToggleTheme} title="Toggle theme" aria-label="Toggle theme">
+          <IconButton
+            subtle
+            onClick={onToggleLocale}
+            title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
+            aria-label={t("lang.toggleTitle")}
+          >
+            <span className="font-mono text-[10.5px] font-semibold leading-none">
+              {t("lang.short")}
+            </span>
+          </IconButton>
+          <IconButton
+            subtle
+            onClick={onToggleTheme}
+            title={t("nav.toggleTheme")}
+            aria-label={t("nav.toggleTheme")}
+          >
             {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </IconButton>
         </div>
@@ -433,6 +466,7 @@ export function MobileBar({
   onSelectProject,
   onOpenPalette,
   onToggleTheme,
+  onToggleLocale,
 }: {
   activeProject: string;
   projects: ProjectSummary[];
@@ -440,7 +474,9 @@ export function MobileBar({
   onSelectProject: (name: string) => void;
   onOpenPalette: () => void;
   onToggleTheme: () => void;
+  onToggleLocale: () => void;
 }) {
+  const { locale, t } = useI18n();
   return (
     <div className="flex md:hidden items-center justify-between px-4 py-2.5 bg-sidebar border-b border-line gap-2.5 shrink-0">
       <div className="flex items-center gap-2">
@@ -451,7 +487,7 @@ export function MobileBar({
       </div>
       <div className="flex items-center gap-1.5">
         <select
-          aria-label="Namespace"
+          aria-label={t("nav.namespace")}
           value={activeProject}
           onChange={(e) => onSelectProject(e.target.value)}
           className="field-input w-[116px] h-[29px] !py-0 !px-2 text-[12px]"
@@ -462,10 +498,20 @@ export function MobileBar({
             </option>
           ))}
         </select>
-        <IconButton subtle onClick={onOpenPalette} aria-label="Quick jump">
+        <IconButton subtle onClick={onOpenPalette} aria-label={t("nav.quickJump")}>
           <Search className="w-3.5 h-3.5" />
         </IconButton>
-        <IconButton subtle onClick={onToggleTheme} aria-label="Toggle theme">
+        <IconButton
+          subtle
+          onClick={onToggleLocale}
+          title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
+          aria-label={t("lang.toggleTitle")}
+        >
+          <span className="font-mono text-[10.5px] font-semibold leading-none">
+            {t("lang.short")}
+          </span>
+        </IconButton>
+        <IconButton subtle onClick={onToggleTheme} aria-label={t("nav.toggleTheme")}>
           {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </IconButton>
       </div>
@@ -482,6 +528,7 @@ export function MobileNav({
   services: ServiceSnapshot[];
   onSelectView: (view: string) => void;
 }) {
+  const { t } = useI18n();
   const otlpSvc = services.find((s) => s.meta.type === "otlp");
   const selfMonitorLive =
     otlpSvc?.state === "running" &&
@@ -499,7 +546,7 @@ export function MobileNav({
             : "bg-transparent text-muted font-medium"
         }`}
       >
-        Overview
+        {t("nav.overview")}
       </button>
       <button
         type="button"
@@ -511,7 +558,7 @@ export function MobileNav({
         }`}
       >
         {selfMonitorLive && <StatusDot state="running" />}
-        <span>Dashboard</span>
+        <span>{t("nav.dashboard")}</span>
       </button>
       {services.map((s) => (
         <button
@@ -537,7 +584,7 @@ export function MobileNav({
             : "bg-transparent text-muted font-medium"
         }`}
       >
-        Catalog
+        {t("nav.catalogShort")}
       </button>
     </nav>
   );

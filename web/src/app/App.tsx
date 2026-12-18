@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { api } from "@/api/client";
 import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { Toast } from "@/components/ui";
+import { useI18n } from "@/i18n";
 import { resolveWorkbench } from "@/workbenches/registry";
 import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
@@ -64,6 +65,7 @@ function readInitialSidebarCollapsed(): boolean {
 }
 
 export function App() {
+  const { locale, toggleLocale, t } = useI18n();
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [route, setRoute] = useState<RouteState>(parseRouteFromLocation);
   const view = route.view;
@@ -140,7 +142,7 @@ export function App() {
   const copyText = useCallback(
     async (text: string, label?: string) => {
       const compactLabel =
-        label || (text.length > 64 ? "Copied to clipboard" : `Copied ${text}`);
+        label || (text.length > 64 ? t("common.copied") : t("common.copiedItem", { item: text }));
       try {
         await navigator.clipboard.writeText(text);
         showToast(compactLabel);
@@ -148,7 +150,7 @@ export function App() {
         showToast(compactLabel);
       }
     },
-    [showToast],
+    [showToast, t],
   );
 
   useEffect(() => {
@@ -208,12 +210,12 @@ export function App() {
       try {
         await api.activateProject(name);
         await refreshAll();
-        showToast(`Namespace: ${name}`);
+        showToast(t("app.namespaceSwitched", { name }));
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [refreshAll, showToast],
+    [refreshAll, showToast, t],
   );
 
   const handleCreateProject = useCallback(
@@ -225,14 +227,14 @@ export function App() {
           activate: true,
           enabled_services: enabledServices,
         });
-        showToast(`Namespace "${name}" created`);
+        showToast(t("app.namespaceCreated", { name }));
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         throw err;
       }
     },
-    [refreshAll, showToast],
+    [refreshAll, showToast, t],
   );
 
   const handleUpdateProject = useCallback(
@@ -242,41 +244,47 @@ export function App() {
     ) => {
       try {
         await api.updateProject(name, payload);
-        showToast(`Namespace "${name}" saved`);
+        showToast(t("app.namespaceSaved", { name }));
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         throw err;
       }
     },
-    [refreshAll, showToast],
+    [refreshAll, showToast, t],
   );
 
   const handleDeleteProject = useCallback(
     async (name: string, purge: boolean) => {
       try {
         await api.deleteProject(name, purge);
-        showToast(`Namespace "${name}" deleted`);
+        showToast(t("app.namespaceDeleted", { name }));
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         throw err;
       }
     },
-    [refreshAll, showToast],
+    [refreshAll, showToast, t],
   );
 
   const handleServiceAction = useCallback(
     async (type: string, action: "start" | "stop" | "restart") => {
       try {
         await api.serviceAction(activeProject, type, action);
-        showToast(`${type}: ${action} ok`);
+        const actionLabel =
+          action === "start"
+            ? t("app.actionStart")
+            : action === "stop"
+              ? t("app.actionStop")
+              : t("app.actionRestart");
+        showToast(t("app.serviceActionOk", { type, action: actionLabel }));
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeProject, refreshAll, showToast],
+    [activeProject, refreshAll, showToast, t],
   );
 
   const handleBulkServiceAction = useCallback(
@@ -290,18 +298,23 @@ export function App() {
           if (errEntries.length > 0) {
             const firstReason = errEntries[0][1];
             showToast(
-              `Started ${count}, ${errEntries.length} failed (${errEntries.map(([k]) => k).join(", ")}): ${firstReason}`,
+              t("app.bulkStartedPartial", {
+                count,
+                failed: errEntries.length,
+                names: errEntries.map(([k]) => k).join(", "),
+                reason: firstReason,
+              }),
               true,
             );
           } else {
-            showToast(count > 0 ? `Started ${count} services` : "All services already running");
+            showToast(count > 0 ? t("app.bulkStarted", { count }) : t("app.bulkAlreadyRunning"));
           }
         } else {
           const count = res.stopped?.length ?? 0;
           if (errEntries.length > 0) {
-            showToast(`Stopped ${count}, ${errEntries.length} failed`, true);
+            showToast(t("app.bulkStoppedPartial", { count, failed: errEntries.length }), true);
           } else {
-            showToast(count > 0 ? `Stopped ${count} services` : "No running services");
+            showToast(count > 0 ? t("app.bulkStopped", { count }) : t("app.bulkNoneRunning"));
           }
         }
         await refreshAll();
@@ -311,7 +324,7 @@ export function App() {
         setBulkBusy(null);
       }
     },
-    [activeProject, refreshAll, showToast],
+    [activeProject, refreshAll, showToast, t],
   );
 
   const handleSaveConfig = useCallback(
@@ -321,90 +334,127 @@ export function App() {
     ) => {
       try {
         await api.updateServiceConfig(activeProject, type, payload);
-        showToast("Configuration saved");
+        showToast(t("app.configSaved"));
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         throw err;
       }
     },
-    [activeProject, refreshAll, showToast],
+    [activeProject, refreshAll, showToast, t],
   );
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
-      { id: "v-overview", label: "Go to Overview", hint: "View", run: () => openView("overview") },
+      {
+        id: "v-overview",
+        label: t("palette.goOverview"),
+        hint: t("palette.hintView"),
+        keywords: "overview control plane 总览 控制平面",
+        run: () => openView("overview"),
+      },
       {
         id: "v-dashboard",
-        label: "Go to Dashboard",
-        hint: "View",
-        keywords: "otlp metrics monitoring self telemetry",
+        label: t("palette.goDashboard"),
+        hint: t("palette.hintView"),
+        keywords: "dashboard otlp metrics monitoring self telemetry 监控 仪表盘",
         run: () => openView("dashboard"),
       },
       {
         id: "v-catalog",
-        label: "Go to Engine Catalog",
-        hint: "View",
+        label: t("palette.goCatalog"),
+        hint: t("palette.hintView"),
+        keywords: "catalog engine 目录 引擎",
         run: () => openView("catalog"),
       },
       {
         id: "a-sidebar",
-        label: sidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar to Rail",
+        label: sidebarCollapsed ? t("palette.expandSidebar") : t("palette.collapseSidebar"),
         hint: "⌘B",
+        keywords: "sidebar rail collapse expand 侧边栏 折叠 展开",
         run: toggleSidebar,
       },
-      { id: "a-refresh", label: "Refresh Metrics", hint: "Action", run: () => void refreshAll() },
+      {
+        id: "a-refresh",
+        label: t("palette.refreshMetrics"),
+        hint: t("palette.hintAction"),
+        keywords: "refresh metrics 刷新 指标",
+        run: () => void refreshAll(),
+      },
       {
         id: "a-start-all",
-        label: `Start All Services (${activeProject})`,
-        hint: "Bulk",
+        label: t("palette.startAll", { project: activeProject }),
+        hint: t("palette.hintBulk"),
+        keywords: "start all services 启动 全部",
         run: () => void handleBulkServiceAction("start-all"),
       },
       {
         id: "a-stop-all",
-        label: `Stop All Services (${activeProject})`,
-        hint: "Bulk",
+        label: t("palette.stopAll", { project: activeProject }),
+        hint: t("palette.hintBulk"),
+        keywords: "stop all services 停止 全部",
         run: () => void handleBulkServiceAction("stop-all"),
       },
       {
         id: "a-manage-ns",
-        label: "Manage Namespaces",
-        hint: "Drawer",
+        label: t("palette.manageNamespaces"),
+        hint: t("palette.hintDrawer"),
+        keywords: "namespace manage project 命名空间 管理",
         run: () => setNsManagerOpen(true),
       },
       {
         id: "a-new-ws",
-        label: "New Namespace",
-        hint: "Action",
+        label: t("palette.newNamespace"),
+        hint: t("palette.hintAction"),
+        keywords: "new namespace create 新建 命名空间",
         run: () => setNewProjOpen(true),
       },
-      { id: "a-theme", label: "Toggle Light / Dark Theme", hint: "Theme", run: toggleTheme },
+      {
+        id: "a-theme",
+        label: t("palette.toggleTheme"),
+        hint: t("palette.hintTheme"),
+        keywords: "theme dark light 主题 深色 浅色",
+        run: toggleTheme,
+      },
+      {
+        id: "a-lang",
+        label: t("palette.toggleLanguage"),
+        hint: t("palette.hintLang"),
+        keywords: "language locale i18n chinese english 语言 中文 英文",
+        run: toggleLocale,
+      },
     ];
 
     for (const s of services) {
       const running = s.state === "running";
       items.push({
         id: `open-${s.meta.type}`,
-        label: `Open ${s.meta.display_name} Workbench`,
-        hint: "Service",
+        label: t("palette.openWorkbench", { name: s.meta.display_name }),
+        hint: t("palette.hintService"),
+        keywords: `${s.meta.type} ${s.meta.display_name} workbench 打开 工作台`,
         run: () => openView(s.meta.type),
       });
       items.push({
         id: `quickstart-${s.meta.type}`,
-        label: `${s.meta.display_name} Quick Start / Runtime`,
-        hint: "Quick Start",
+        label: t("palette.openQuickStart", { name: s.meta.display_name }),
+        hint: t("palette.hintQuickStart"),
+        keywords: `${s.meta.type} quickstart runtime 快速上手 运行时`,
         run: () => openView(s.meta.type, "runtime"),
       });
       items.push({
         id: `toggle-${s.meta.type}`,
-        label: `${running ? "Stop" : "Start"} ${s.meta.display_name}`,
+        label: running
+          ? t("palette.stopService", { name: s.meta.display_name })
+          : t("palette.startService", { name: s.meta.display_name }),
         hint: `:${s.port}`,
+        keywords: `${s.meta.type} start stop 启动 停止`,
         run: () => void handleServiceAction(s.meta.type, running ? "stop" : "start"),
       });
       items.push({
         id: `cfg-${s.meta.type}`,
-        label: `Configure ${s.meta.display_name}`,
-        hint: "Drawer",
+        label: t("palette.configureService", { name: s.meta.display_name }),
+        hint: t("palette.hintDrawer"),
+        keywords: `${s.meta.type} configure config 配置`,
         run: () => setConfigTarget(s),
       });
     }
@@ -413,8 +463,9 @@ export function App() {
       if (p.name !== activeProject) {
         items.push({
           id: `ws-${p.name}`,
-          label: `Switch namespace → ${p.name}`,
-          hint: "Namespace",
+          label: t("palette.switchNamespace", { name: p.name }),
+          hint: t("palette.hintNamespace"),
+          keywords: `switch namespace ${p.name} 切换 命名空间`,
           run: () => void handleActivateProject(p.name),
         });
       }
@@ -430,6 +481,8 @@ export function App() {
     refreshAll,
     services,
     sidebarCollapsed,
+    t,
+    toggleLocale,
     toggleSidebar,
     toggleTheme,
   ]);
@@ -440,6 +493,10 @@ export function App() {
   );
 
   const availableMetas = useMemo(() => services.map((s) => s.meta), [services]);
+  const runningServiceCount = useMemo(
+    () => services.filter((s) => s.state === "running").length,
+    [services],
+  );
 
   // Redirect invalid deep-linked service URLs back to Overview once services load.
   useEffect(() => {
@@ -457,15 +514,15 @@ export function App() {
   // Keep browser tab title aligned with current view for readable Back/Forward history.
   useEffect(() => {
     if (view === "overview") {
-      document.title = `MidBox · ${activeProject}`;
+      document.title = t("title.overview", { project: activeProject });
     } else if (view === "dashboard") {
-      document.title = `Dashboard · MidBox`;
+      document.title = t("title.dashboard");
     } else if (view === "catalog") {
-      document.title = `Engine Catalog · MidBox`;
+      document.title = t("title.catalog");
     } else if (activeService) {
-      document.title = `${activeService.meta.display_name} · MidBox`;
+      document.title = t("title.service", { name: activeService.meta.display_name });
     }
-  }, [view, activeProject, activeService]);
+  }, [view, activeProject, activeService, t, locale]);
 
   const ActiveWorkbench = activeService ? resolveWorkbench(activeService) : null;
 
@@ -486,10 +543,11 @@ export function App() {
         onNewProject={() => setNewProjOpen(true)}
         onManageNamespaces={() => setNsManagerOpen(true)}
         onCopyDataDir={() => {
-          if (overview?.data_dir) void copyText(overview.data_dir, "Copied data directory");
+          if (overview?.data_dir) void copyText(overview.data_dir, t("app.copiedDataDir"));
         }}
         onOpenPalette={() => setPaletteOpen(true)}
         onToggleTheme={toggleTheme}
+        onToggleLocale={toggleLocale}
       />
 
       <MobileBar
@@ -499,6 +557,7 @@ export function App() {
         onSelectProject={(n) => void handleActivateProject(n)}
         onOpenPalette={() => setPaletteOpen(true)}
         onToggleTheme={toggleTheme}
+        onToggleLocale={toggleLocale}
       />
 
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
@@ -543,7 +602,7 @@ export function App() {
           <Suspense
             fallback={
               <div className="flex-1 grid place-items-center text-muted text-[13px]">
-                Loading {activeService.meta.display_name} workbench...
+                {t("app.loadingWorkbench", { name: activeService.meta.display_name })}
               </div>
             }
           >
@@ -567,6 +626,7 @@ export function App() {
 
       <ServiceConfigDrawer
         service={configTarget}
+        runningServiceCount={runningServiceCount}
         onClose={() => setConfigTarget(null)}
         onSave={handleSaveConfig}
       />

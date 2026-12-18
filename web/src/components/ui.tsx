@@ -1,5 +1,6 @@
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Check, Copy, X } from "lucide-react";
+import { useI18n } from "@/i18n";
 
 type ButtonVariant = "default" | "primary" | "danger" | "subtle";
 type ButtonSize = "md" | "sm" | "xs";
@@ -104,6 +105,7 @@ export function StatusPill({
   state: "running" | "stopped" | "starting" | "error" | "neutral";
   label?: string;
 }) {
+  const { statusLabel } = useI18n();
   const pillStyle =
     state === "running"
       ? "bg-ok-soft text-ok border-transparent"
@@ -118,7 +120,7 @@ export function StatusPill({
       className={`inline-flex items-center gap-1.5 text-[11.5px] font-medium px-2.5 py-[3px] rounded-full border capitalize whitespace-nowrap ${pillStyle}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full ${dotStyle}`} />
-      {label ?? state}
+      {label ?? statusLabel(state)}
     </span>
   );
 }
@@ -130,11 +132,12 @@ export function AddrChip({
   addr: string;
   onCopy: (text: string) => void;
 }) {
+  const { t } = useI18n();
   return (
     <button
       type="button"
       onClick={() => onCopy(addr)}
-      title={`Copy ${addr}`}
+      title={t("common.copyAddr", { addr })}
       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-code border border-line text-muted text-[12px] font-mono tnum cursor-pointer transition-colors hover:text-ink hover:border-line-strong hover:bg-surface whitespace-nowrap"
     >
       <span>{addr}</span>
@@ -237,6 +240,7 @@ export function Modal({
   children: ReactNode;
   maxWidth?: string;
 }) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -267,7 +271,7 @@ export function Modal({
         {title && (
           <div className="flex items-center justify-between px-[18px] py-3.5 border-b border-line">
             <h2 className="m-0 text-[15px] font-semibold tracking-[-0.015em]">{title}</h2>
-            <IconButton subtle onClick={onClose} aria-label="Close">
+            <IconButton subtle onClick={onClose} aria-label={t("common.close")}>
               <X className="w-4 h-4" />
             </IconButton>
           </div>
@@ -305,6 +309,7 @@ export function SlideDrawer({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -344,7 +349,12 @@ export function SlideDrawer({
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {headerActions}
-            <IconButton subtle onClick={onClose} aria-label="Close drawer" title="Close (ESC)">
+            <IconButton
+              subtle
+              onClick={onClose}
+              aria-label={t("common.closeDrawer")}
+              title={t("common.closeEsc")}
+            >
               <X className="w-4 h-4" />
             </IconButton>
           </div>
