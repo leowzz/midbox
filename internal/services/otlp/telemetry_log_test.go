@@ -260,9 +260,9 @@ func TestOTLPSelfMonitoringNonRecursionAndCleanClearAll(t *testing.T) {
 	svc.store.ExpireNow()
 	svc.store.WaitCompaction()
 
-	if res := svc.store.QueryLogs("midbox", "", "", "retention.expired", 10, 0); res.Total == 0 {
+	if res := svc.store.QueryLogs("midbox", "", "", "", "retention.expired", 10, 0); res.Total == 0 {
 		// Check by attribute since Body has "expired 1 telemetry records"
-		all := svc.store.QueryLogs("midbox", "", "", "", 20, 0)
+		all := svc.store.QueryLogs("midbox", "", "", "", "", 20, 0)
 		found := false
 		for _, l := range all.Logs {
 			if l.Attributes["midbox.event"] == "retention.expired" {
@@ -279,7 +279,7 @@ func TestOTLPSelfMonitoringNonRecursionAndCleanClearAll(t *testing.T) {
 	if _, err := svc.Inspect(ctx, "clear", map[string]any{"signal": "traces"}); err != nil {
 		t.Fatalf("clear traces: %v", err)
 	}
-	allLogs := svc.store.QueryLogs("midbox", "", "", "", 20, 0)
+	allLogs := svc.store.QueryLogs("midbox", "", "", "", "", 20, 0)
 	foundCleared := false
 	for _, l := range allLogs.Logs {
 		if l.Attributes["midbox.event"] == "telemetry.cleared" && l.Attributes["signal"] == "traces" {

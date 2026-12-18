@@ -598,7 +598,7 @@ func TestInspectorJSONSerialization(t *testing.T) {
 		st.QuerySelfDashboard(true, 5, "127.0.0.1:4318", "", "all", 120, 15, 0),
 		st.QueryTraces("", "", "", 10, 0),
 		st.QueryMetrics("", "", "", 10, 0),
-		st.QueryLogs("", "", "", "", 10, 0),
+		st.QueryLogs("", "", "", "", "", 10, 0),
 	} {
 		if _, err := json.Marshal(val); err != nil {
 			t.Fatalf("marshal %T failed: %v", val, err)
@@ -1057,7 +1057,7 @@ func TestConcurrentAppendDuringAsyncCompaction(t *testing.T) {
 				default:
 					_ = st.QueryTraces("", "", "", 20, 0)
 					_ = st.QueryMetrics("", "", "", 20, 0)
-					_ = st.QueryLogs("", "", "", "", 20, 0)
+					_ = st.QueryLogs("", "", "", "", "", 20, 0)
 					_ = st.Summary(true, 5)
 				}
 			}
@@ -1150,7 +1150,7 @@ func TestConcurrentAppendDuringAsyncCompaction(t *testing.T) {
 	if len(mRes.Points) != 1 || mRes.Points[0].Value != 777 {
 		t.Fatalf("sentinel metric lost during async compaction: %+v", mRes)
 	}
-	lRes := st2.QueryLogs("", "ERROR", "", "sentinel-log", 10, 0)
+	lRes := st2.QueryLogs("", "", "ERROR", "", "sentinel-log", 10, 0)
 	if len(lRes.Logs) != 1 || lRes.Logs[0].Body != "sentinel-log" {
 		t.Fatalf("sentinel log lost during async compaction: %+v", lRes)
 	}
@@ -1517,6 +1517,109 @@ func TestOptionDefaultsAndBounds(t *testing.T) {
 	if svc2.maxSpans != 500000 || svc2.maxMetrics != 500000 || svc2.maxLogs != 100 {
 		t.Fatalf("clamped caps = (%d, %d, %d), want (500000, 500000, 100)", svc2.maxSpans, svc2.maxMetrics, svc2.maxLogs)
 	}
+}
+
+func TestQueryLogsComponentFilterAndDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	port := freePort(t)
+	svc := New().(*Service)
+	if err := svc.Start(context.Background(), core.StartOptions{
+		Project: "default",
+		Host:    "127.0.0.1",
+		Port:    port,
+		DataDir: dir,
+		Options: map[string]any{"persist": false, "self_monitor": false},
+	}); err != nil {
+		t.Fatalf("start otlp: %v", err)
+	}
+	defer func() { _ = svc.Stop(context.Background()) }()
+
+	now := time.Now().UnixNano()
+	svc.store.AppendLogs([]LogRecord{
+		{
+			TimeUnixNano: now + 1, SeverityNumber: 9, SeverityText: "INFO",
+			Body: "AOF replayed", Service: "midbox",
+			Attributes: map[string]any{"midbox.service": "redis", "midbox.event": "aof.replayed"},
+		},
+		{
+			TimeUnixNano: now + 2, SeverityNumber: 9, SeverityText: "INFO",
+			Body: "topic created", Service: "midbox",
+			Attributes: map[string]any{"midbox.service": "kafka", "midbox.event": "topic.created"},
+		},
+		{
+			TimeUnixNano: now + 3, SeverityNumber: 13, SeverityText: "WARN",
+			Body: "bucket warning", Service: "midbox",
+			Attributes: map[string]any{"midbox.service": "s3", "midbox.event": "bucket.created"},
+		},
+		{
+			TimeUnixNano: now + 4, SeverityNumber: 17, SeverityText: "ERROR",
+			Body: "invoice charge failed", Service: "billing-api",
+			Attributes: map[string]any{"component": "billing"},
+		},
+		{
+			TimeUnixNano: now + 5, SeverityNumber: 9, SeverityText: "INFO",
+			Body: "token refreshed", Service: "auth-api",
+			Attributes: map[string]any{"subsystem": "auth-worker"},
+		},
+		{
+			TimeUnixNano: now + 6, SeverityNumber: 9, SeverityText: "INFO",
+			Body: "request handled", Service: "gateway", ScopeName: "otelhttp",
+		},
+		{
+			TimeUnixNano: now + 7, SeverityNumber: 9, SeverityText: "INFO",
+			Body: "plain log without component", Service: "misc-svc",
+		},
+	})
+
+	wantComponents := []string{"auth-worker", "billing", "kafka", "otelhttp", "redis", "s3"}
+	checkComponents := func(label string, got []string) {
+		t.Helper()
+		if len(got) != len(wantComponents) {
+			t.Fatalf("%s: components = %v, want %v", label, got, wantComponents)
+		}
+		for i := range wantComponents {
+			if got[i] != wantComponents[i] {
+				t.Fatalf("%s: components[%d] = %q, want %q (all=%v)", label, i, got[i], wantComponents[i], got)
+			}
+		}
+	}
+
+	// Unfiltered query discovers all components in sorted order.
+	all := svc.store.QueryLogs("", "", "", "", "", 50, 0)
+	if all.Total != 7 || len(all.Logs) != 7 {
+		t.Fatalf("expected 7 logs, got total=%d len=%d", all.Total, len(all.Logs))
+	}
+	checkComponents("unfiltered", all.Components)
+
+	// Case-insensitive filtering against midbox.service, component, subsystem, and scope.
+	cases := []struct {
+		filter   string
+		wantBody string
+	}{
+		{"REDIS", "AOF replayed"},
+		{"billing", "invoice charge failed"},
+		{"AUTH-WORKER", "token refreshed"},
+		{"OtelHTTP", "request handled"},
+	}
+	for _, tc := range cases {
+		res := svc.store.QueryLogs("", tc.filter, "", "", "", 50, 0)
+		if res.Total != 1 || len(res.Logs) != 1 || res.Logs[0].Body != tc.wantBody {
+			t.Fatalf("component=%q: got total=%d logs=%+v, want body=%q", tc.filter, res.Total, res.Logs, tc.wantBody)
+		}
+		// Components list must still include all discovered components even while filtered.
+		checkComponents("filtered:"+tc.filter, res.Components)
+	}
+
+	// Verify Inspector action wires component parameter end-to-end.
+	raw, err := svc.Inspect(context.Background(), "logs", map[string]any{"component": "kafka"})
+	if err != nil {
+		t.Fatalf("inspect logs component=kafka: %v", err)
+	}
+	res := raw.(LogsResult)
+	if res.Total != 1 || len(res.Logs) != 1 || res.Logs[0].Body != "topic created" {
+		t.Fatalf("inspect component=kafka: unexpected result %+v", res)
+	}
+	checkComponents("inspect:kafka", res.Components)
 }
 
 func BenchmarkStoreAppendMetricsAtCap50k(b *testing.B) {

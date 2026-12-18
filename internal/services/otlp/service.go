@@ -484,6 +484,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 
 	case "logs":
 		service := optString(params, "service", "")
+		component := optString(params, "component", "")
 		severity := optString(params, "severity", "")
 		traceID := optString(params, "trace_id", "")
 		q := optString(params, "q", "")
@@ -492,7 +493,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		if err != nil {
 			return nil, err
 		}
-		return store.QueryLogs(service, severity, traceID, q, limit, sinceNs), nil
+		return store.QueryLogs(service, component, severity, traceID, q, limit, sinceNs), nil
 
 	case "clear":
 		signal := strings.ToLower(strings.TrimSpace(optString(params, "signal", "all")))

@@ -152,9 +152,10 @@ type MetricsResult struct {
 
 // LogsResult is returned by the `logs` inspector action.
 type LogsResult struct {
-	Total    int         `json:"total"`
-	Services []string    `json:"services"`
-	Logs     []LogRecord `json:"logs"`
+	Total      int         `json:"total"`
+	Services   []string    `json:"services"`
+	Components []string    `json:"components"`
+	Logs       []LogRecord `json:"logs"`
 }
 
 // SelfDashboardPoint is a compact timestamp/value sample for self-monitoring charts.

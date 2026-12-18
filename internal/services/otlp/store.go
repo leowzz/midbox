@@ -1686,8 +1686,8 @@ func summarizeMetricPoints(pts []MetricRecord) MetricSeriesSummary {
 	}
 }
 
-// QueryLogs filters stored logs by service, severity, trace_id, text search, and sinceNs, returning newest first.
-func (s *Store) QueryLogs(service, severity, traceID, q string, limit int, sinceNs int64) LogsResult {
+// QueryLogs filters stored logs by service, component, severity, trace_id, text search, and sinceNs, returning newest first.
+func (s *Store) QueryLogs(service, component, severity, traceID, q string, limit int, sinceNs int64) LogsResult {
 	if limit <= 0 {
 		limit = 200
 	}
@@ -1695,6 +1695,7 @@ func (s *Store) QueryLogs(service, severity, traceID, q string, limit int, since
 		limit = 2000
 	}
 	service = strings.TrimSpace(service)
+	component = strings.TrimSpace(component)
 	severity = strings.ToUpper(strings.TrimSpace(severity))
 	traceID = strings.ToLower(strings.TrimSpace(traceID))
 	qLower := strings.ToLower(strings.TrimSpace(q))
@@ -1715,6 +1716,9 @@ func (s *Store) QueryLogs(service, severity, traceID, q string, limit int, since
 		if service != "" && l.Service != service {
 			continue
 		}
+		if component != "" && !logMatchesComponent(l, component) {
+			continue
+		}
 		if severity != "" && severity != "ALL" && strings.ToUpper(l.SeverityText) != severity {
 			continue
 		}
@@ -1724,6 +1728,7 @@ func (s *Store) QueryLogs(service, severity, traceID, q string, limit int, since
 		if qLower != "" {
 			if !strings.Contains(strings.ToLower(l.Body), qLower) &&
 				!strings.Contains(strings.ToLower(l.Service), qLower) &&
+				!strings.Contains(strings.ToLower(l.ScopeName), qLower) &&
 				!strings.Contains(strings.ToLower(l.TraceID), qLower) &&
 				!attrsMatchQuery(l.Attributes, qLower) {
 				continue
@@ -1736,10 +1741,64 @@ func (s *Store) QueryLogs(service, severity, traceID, q string, limit int, since
 	}
 
 	return LogsResult{
-		Total:    total,
-		Services: s.discoveredServicesLocked(),
-		Logs:     out,
+		Total:      total,
+		Services:   s.discoveredServicesLocked(),
+		Components: s.discoveredLogComponentsLocked(),
+		Logs:       out,
 	}
+}
+
+func logComponent(l *LogRecord) string {
+	if l == nil {
+		return ""
+	}
+	for _, key := range []string{"midbox.service", "component", "subsystem"} {
+		if v := attrString(l.Attributes, key); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(l.ScopeName)
+}
+
+func logMatchesComponent(l *LogRecord, component string) bool {
+	if component == "" {
+		return true
+	}
+	if l == nil {
+		return false
+	}
+	for _, key := range []string{"midbox.service", "component", "subsystem"} {
+		if v := attrString(l.Attributes, key); v != "" && strings.EqualFold(v, component) {
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(l.ScopeName), component)
+}
+
+func (s *Store) discoveredLogComponentsLocked() []string {
+	seen := make(map[string]string)
+	for i := 0; i < s.logs.Len(); i++ {
+		c := logComponent(s.logs.At(i))
+		if c == "" {
+			continue
+		}
+		key := strings.ToLower(c)
+		if _, exists := seen[key]; !exists {
+			seen[key] = c
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, v := range seen {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		li, lj := strings.ToLower(out[i]), strings.ToLower(out[j])
+		if li != lj {
+			return li < lj
+		}
+		return out[i] < out[j]
+	})
+	return out
 }
 
 func attrsMatchQuery(attrs map[string]any, qLower string) bool {
