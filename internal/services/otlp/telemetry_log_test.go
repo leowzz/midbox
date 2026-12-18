@@ -240,11 +240,11 @@ func TestOTLPSelfMonitoringNonRecursionAndCleanClearAll(t *testing.T) {
 	internalLogs := make([]core.TelemetryLog, 220)
 	for i := range internalLogs {
 		internalLogs[i] = core.TelemetryLog{
-			TimeUnixNano: nowNs + int64(i),
+			TimeUnixNano:   nowNs + int64(i),
 			SeverityNumber: 9,
-			SeverityText: "INFO",
-			Body:         fmt.Sprintf("internal-%d", i),
-			Service:      "midbox",
+			SeverityText:   "INFO",
+			Body:           fmt.Sprintf("internal-%d", i),
+			Service:        "midbox",
 		}
 	}
 	svc.IngestInternalLogs(internalLogs)
