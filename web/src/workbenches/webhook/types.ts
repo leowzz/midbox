@@ -1,4 +1,4 @@
-export type WebhookTab = "requests" | "rules" | "quickstart";
+export type WebhookTab = "requests" | "targets" | "rules" | "quickstart";
 export type DetailSubTab = "body" | "headers" | "query" | "response" | "replays";
 export type SnippetKind = "curl" | "agent" | "go" | "node" | "python";
 
@@ -12,6 +12,8 @@ export interface SignatureCheck {
 
 export interface ReplayRecord {
   id: string;
+  target_id?: string;
+  target_name?: string;
   target_url: string;
   method: string;
   status_code: number;
@@ -20,6 +22,35 @@ export interface ReplayRecord {
   response_body?: string;
   error?: string;
   replayed_at: string;
+}
+
+export interface WebhookTarget {
+  id: string;
+  name: string;
+  base_url: string;
+  path_prefix?: string;
+  strip_prefix?: string;
+  rewrite_prefix?: string;
+  headers?: Record<string, string>;
+  is_default?: boolean;
+  auto_forward?: boolean;
+  last_used_at?: string;
+  last_status?: number;
+  last_error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WebhookTargetsResult {
+  targets: WebhookTarget[];
+  total: number;
+}
+
+export interface ResolvedTarget {
+  target_id?: string;
+  target_name?: string;
+  url: string;
+  reason: "mapped" | "last_replay" | "default" | "recent";
 }
 
 export interface WebhookRequestSummary {
@@ -38,6 +69,8 @@ export interface WebhookRequestSummary {
   duration_ms: number;
   rule_id?: string;
   rule_name?: string;
+  matched_target_id?: string;
+  matched_target_name?: string;
   forwarded_to?: string;
   forward_status?: number;
   forward_error?: string;
@@ -56,6 +89,7 @@ export interface WebhookRequestDetail extends WebhookRequestSummary {
   response_headers?: Record<string, string[]>;
   response_body?: string;
   replays?: ReplayRecord[];
+  resolved_target?: ResolvedTarget | null;
 }
 
 export interface WebhookRequestsResult {
@@ -82,6 +116,7 @@ export interface WebhookRule {
   fail_status: number;
   fail_body?: string;
   echo_field?: string;
+  target_id?: string;
   forward_url?: string;
   secret?: string;
   sig_scheme?: string;
@@ -98,6 +133,7 @@ export interface WebhookRulesResult {
 export interface WebhookStats {
   total_requests: number;
   total_rules: number;
+  total_targets?: number;
   storage_bytes: number;
   connections: number;
   total_ops: number;

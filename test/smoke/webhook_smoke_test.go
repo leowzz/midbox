@@ -159,20 +159,35 @@ func TestSmokeWebhook(t *testing.T) {
 		}
 
 		// Replay captured request to downstream mock
-		downstreamHit := false
+		downstreamPaths := make([]string, 0, 2)
 		downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			downstreamHit = true
+			downstreamPaths = append(downstreamPaths, r.URL.Path)
 			w.WriteHeader(204)
 		}))
 		defer downstream.Close()
+
+		// Save a persistent mapped target and test 1-click auto-resolved replay ("last")
+		env.inspect(t, "webhook", "save_target", map[string]any{
+			"name":           "Orders Local",
+			"base_url":       downstream.URL,
+			"path_prefix":    "/hooks/async-complete",
+			"strip_prefix":   "/hooks",
+			"rewrite_prefix": "/internal",
+			"is_default":     true,
+		})
+		autoRepRes := env.inspect(t, "webhook", "replay", map[string]any{"id": "last"})
+		autoRepObj, _ := autoRepRes["replay"].(map[string]any)
+		if autoRepObj == nil || int(autoRepObj["status_code"].(float64)) != 204 || autoRepObj["target_name"] != "Orders Local" {
+			t.Fatalf("unexpected auto-resolved replay result: %+v", autoRepRes)
+		}
 
 		repRes := env.inspect(t, "webhook", "replay", map[string]any{
 			"id":         persistedID,
 			"target_url": downstream.URL + "/replayed",
 		})
 		repObj, _ := repRes["replay"].(map[string]any)
-		if !downstreamHit || repObj == nil || int(repObj["status_code"].(float64)) != 204 {
-			t.Fatalf("unexpected replay result: hit=%v res=%+v", downstreamHit, repRes)
+		if len(downstreamPaths) != 2 || downstreamPaths[0] != "/internal/async-complete" || repObj == nil || int(repObj["status_code"].(float64)) != 204 {
+			t.Fatalf("unexpected replay result: paths=%v res=%+v", downstreamPaths, repRes)
 		}
 
 		// Seed demo & stats

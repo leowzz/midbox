@@ -88,6 +88,7 @@ func (h *webhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rule, hitNum := h.store.MatchAndConsumeRule(r.Method, reqPath)
+	mappedTarget, hasMappedTarget := h.store.MatchTargetByPath(reqPath)
 
 	// Optional artificial delay (honors request cancellation / service shutdown).
 	if rule != nil && rule.DelayMs > 0 {
@@ -106,7 +107,7 @@ func (h *webhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sigCheck = VerifySignature(reqHeaders, rawBody, rule.Secret, rule.SigScheme)
 	}
 
-	// Resolve response via forward or rule/default.
+	// Resolve response via rule (Rule takes precedence over Target.AutoForward) or target auto-forward or default.
 	statusCode := h.defaultResp.StatusCode
 	contentType := h.defaultResp.ContentType
 	respBody := h.defaultResp.Body
@@ -115,22 +116,53 @@ func (h *webhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var forwardStatus int
 	var forwardErr string
 
+	execForward := func(targetURL string, extraHeaders map[string]string, trackTargetID string) {
+		forwardedTo = targetURL
+		fStatus, fHdrs, fBody, fErr := h.forwardRequestToURL(r.Context(), r, rawBody, targetURL, extraHeaders)
+		if fErr != nil {
+			forwardErr = fErr.Error()
+			h.errorCount.Add(1)
+			statusCode = http.StatusBadGateway
+			contentType = "application/json"
+			respBody = fmt.Sprintf(`{"ok":false,"error":%q}`, forwardErr)
+			if trackTargetID != "" {
+				h.store.RecordTargetDelivery(trackTargetID, 0, forwardErr)
+			}
+		} else {
+			forwardStatus = fStatus
+			statusCode = fStatus
+			copyResponseHeaders(respHeaders, fHdrs)
+			contentType = respHeaders.Get("Content-Type")
+			respBody = fBody
+			if trackTargetID != "" {
+				h.store.RecordTargetDelivery(trackTargetID, fStatus, "")
+			}
+		}
+	}
+
 	if rule != nil {
-		if rule.ForwardURL != "" {
-			forwardedTo = rule.ForwardURL
-			fStatus, fHdrs, fBody, fErr := h.forwardRequest(r.Context(), r, rawBody, rule.ForwardURL)
-			if fErr != nil {
-				forwardErr = fErr.Error()
-				h.errorCount.Add(1)
+		var ruleTarget Target
+		var hasRuleTarget bool
+		if rule.TargetID != "" {
+			ruleTarget, hasRuleTarget = h.store.FindTarget(rule.TargetID)
+		}
+		if hasRuleTarget {
+			if destURL, err := BuildTargetURL(ruleTarget, reqPath, r.URL.RawQuery); err == nil {
+				execForward(destURL, ruleTarget.Headers, ruleTarget.ID)
+			} else {
+				forwardErr = err.Error()
 				statusCode = http.StatusBadGateway
 				contentType = "application/json"
 				respBody = fmt.Sprintf(`{"ok":false,"error":%q}`, forwardErr)
+			}
+		} else if rule.ForwardURL != "" {
+			if destURL, err := resolveForwardURL(rule.ForwardURL, r.URL); err == nil {
+				execForward(destURL, nil, "")
 			} else {
-				forwardStatus = fStatus
-				statusCode = fStatus
-				copyResponseHeaders(respHeaders, fHdrs)
-				contentType = respHeaders.Get("Content-Type")
-				respBody = fBody
+				forwardErr = err.Error()
+				statusCode = http.StatusBadGateway
+				contentType = "application/json"
+				respBody = fmt.Sprintf(`{"ok":false,"error":%q}`, forwardErr)
 			}
 		} else {
 			for k, v := range rule.Headers {
@@ -156,6 +188,10 @@ func (h *webhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				contentType = rule.ContentType
 				respBody = rule.Body
 			}
+		}
+	} else if hasMappedTarget && mappedTarget.AutoForward {
+		if destURL, err := BuildTargetURL(mappedTarget, reqPath, r.URL.RawQuery); err == nil {
+			execForward(destURL, mappedTarget.Headers, mappedTarget.ID)
 		}
 	}
 
@@ -195,6 +231,10 @@ func (h *webhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		detail.RuleID = rule.ID
 		detail.RuleName = rule.Name
 	}
+	if hasMappedTarget {
+		detail.MatchedTargetID = mappedTarget.ID
+		detail.MatchedTargetName = mappedTarget.Name
+	}
 
 	stored, err := h.store.AddRequest(detail, rawBody)
 	if err != nil {
@@ -221,7 +261,7 @@ func (h *webhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *webhookHandler) forwardRequest(ctx context.Context, orig *http.Request, rawBody []byte, targetBase string) (int, http.Header, string, error) {
+func (h *webhookHandler) forwardRequestToURL(ctx context.Context, orig *http.Request, rawBody []byte, targetURL string, extraHeaders map[string]string) (int, http.Header, string, error) {
 	hops := 0
 	if hopVal := orig.Header.Get(forwardHopHeader); hopVal != "" {
 		_, _ = fmt.Sscanf(hopVal, "%d", &hops)
@@ -230,16 +270,16 @@ func (h *webhookHandler) forwardRequest(ctx context.Context, orig *http.Request,
 		return 0, nil, "", fmt.Errorf("forwarding loop detected (%d hops)", hops)
 	}
 
-	targetURL, err := resolveForwardURL(targetBase, orig.URL)
-	if err != nil {
-		return 0, nil, "", err
-	}
-
 	req, err := http.NewRequestWithContext(ctx, orig.Method, targetURL, bytes.NewReader(rawBody))
 	if err != nil {
 		return 0, nil, "", err
 	}
 	copyRequestHeaders(req.Header, orig.Header)
+	for k, v := range extraHeaders {
+		if tk := strings.TrimSpace(k); tk != "" {
+			req.Header.Set(tk, v)
+		}
+	}
 	req.Header.Set(forwardHopHeader, fmt.Sprintf("%d", hops+1))
 
 	resp, err := h.httpClient.Do(req)
@@ -255,27 +295,80 @@ func (h *webhookHandler) forwardRequest(ctx context.Context, orig *http.Request,
 	return resp.StatusCode, resp.Header, string(bodyBytes), nil
 }
 
-// ReplayRequest replays a captured webhook (with optional overrides) to targetURL.
-func (h *webhookHandler) ReplayRequest(ctx context.Context, id, targetURL, methodOverride string, headerOverrides map[string]string, bodyOverride *string) (ReplayRecord, RequestDetail, error) {
-	detail, rawBody, err := h.store.GetRequest(id)
+// ReplayOptions controls how a captured request is replayed.
+type ReplayOptions struct {
+	ID              string
+	TargetIDOrName  string
+	TargetURL       string
+	MethodOverride  string
+	HeaderOverrides map[string]string
+	BodyOverride    *string
+}
+
+// ReplayRequest replays a captured webhook to an explicit URL, a named/ID Target,
+// or the automatically resolved destination for that request.
+func (h *webhookHandler) ReplayRequest(ctx context.Context, ro ReplayOptions) (ReplayRecord, RequestDetail, error) {
+	reqID := strings.TrimSpace(ro.ID)
+	if strings.EqualFold(reqID, "last") || strings.EqualFold(reqID, "latest") {
+		reqID = h.store.LatestRequestID()
+		if reqID == "" {
+			return ReplayRecord{}, RequestDetail{}, fmt.Errorf("no captured webhook requests to replay")
+		}
+	}
+	detail, rawBody, err := h.store.GetRequest(reqID)
 	if err != nil {
 		return ReplayRecord{}, RequestDetail{}, err
 	}
-	targetURL = strings.TrimSpace(targetURL)
-	if targetURL == "" {
-		return ReplayRecord{}, RequestDetail{}, fmt.Errorf("missing target_url")
+
+	targetURL := strings.TrimSpace(ro.TargetURL)
+	var targetID, targetName string
+	var targetHeaders map[string]string
+
+	if targetURL == "" && strings.TrimSpace(ro.TargetIDOrName) != "" {
+		tgt, ok := h.store.FindTarget(ro.TargetIDOrName)
+		if !ok {
+			return ReplayRecord{}, RequestDetail{}, fmt.Errorf("target %q not found", ro.TargetIDOrName)
+		}
+		built, err := BuildTargetURL(tgt, detail.Path, detail.RawQuery)
+		if err != nil {
+			return ReplayRecord{}, RequestDetail{}, err
+		}
+		targetURL = built
+		targetID = tgt.ID
+		targetName = tgt.Name
+		targetHeaders = tgt.Headers
+	} else if targetURL == "" {
+		resolved := h.store.ResolveTargetForRequest(detail)
+		if resolved == nil || resolved.URL == "" {
+			return ReplayRecord{}, RequestDetail{}, fmt.Errorf("no target_url provided and no matching or default target configured")
+		}
+		targetURL = resolved.URL
+		targetID = resolved.TargetID
+		targetName = resolved.TargetName
+		if targetID != "" {
+			if tgt, ok := h.store.FindTarget(targetID); ok {
+				targetHeaders = tgt.Headers
+			}
+		}
+	} else if strings.TrimSpace(ro.TargetIDOrName) != "" {
+		if tgt, ok := h.store.FindTarget(ro.TargetIDOrName); ok {
+			targetID = tgt.ID
+			targetName = tgt.Name
+			targetHeaders = tgt.Headers
+		}
 	}
+
 	if _, err := url.ParseRequestURI(targetURL); err != nil {
 		return ReplayRecord{}, RequestDetail{}, fmt.Errorf("invalid target_url: %w", err)
 	}
 
-	method := strings.ToUpper(strings.TrimSpace(methodOverride))
+	method := strings.ToUpper(strings.TrimSpace(ro.MethodOverride))
 	if method == "" {
 		method = detail.Method
 	}
 	payload := rawBody
-	if bodyOverride != nil {
-		payload = []byte(*bodyOverride)
+	if ro.BodyOverride != nil {
+		payload = []byte(*ro.BodyOverride)
 	}
 
 	start := time.Now()
@@ -284,14 +377,21 @@ func (h *webhookHandler) ReplayRequest(ctx context.Context, id, targetURL, metho
 		return ReplayRecord{}, RequestDetail{}, err
 	}
 	copyRequestHeaders(req.Header, http.Header(detail.Headers))
-	for k, v := range headerOverrides {
+	for k, v := range targetHeaders {
 		if tk := strings.TrimSpace(k); tk != "" {
 			req.Header.Set(tk, v)
 		}
 	}
-	req.Header.Set("X-Midbox-Webhook-Replayed-From", id)
+	for k, v := range ro.HeaderOverrides {
+		if tk := strings.TrimSpace(k); tk != "" {
+			req.Header.Set(tk, v)
+		}
+	}
+	req.Header.Set("X-Midbox-Webhook-Replayed-From", reqID)
 
 	rec := ReplayRecord{
+		TargetID:   targetID,
+		TargetName: targetName,
 		TargetURL:  targetURL,
 		Method:     method,
 		ReplayedAt: time.Now().UTC(),
@@ -310,8 +410,12 @@ func (h *webhookHandler) ReplayRequest(ctx context.Context, id, targetURL, metho
 		rec.ResponseBody = string(respBytes)
 	}
 
+	if targetID != "" {
+		h.store.RecordTargetDelivery(targetID, rec.StatusCode, rec.Error)
+	}
+
 	h.totalOps.Add(1)
-	updated, err := h.store.AppendReplay(id, rec)
+	updated, err := h.store.AppendReplay(reqID, rec)
 	if err != nil {
 		return rec, RequestDetail{}, err
 	}

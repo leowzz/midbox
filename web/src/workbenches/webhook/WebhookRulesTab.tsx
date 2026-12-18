@@ -4,11 +4,12 @@ import { Button, IconButton, SlideDrawer } from "@/components/ui";
 import { ResourceTable, type TableColumn } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
 import { webhookMessages } from "@/i18n/workbenches/webhook";
-import type { WebhookRule } from "./types";
+import type { WebhookRule, WebhookTarget } from "./types";
 import { methodBadgeClass, statusBadgeClass } from "./utils";
 
 interface WebhookRulesTabProps {
   rules: WebhookRule[];
+  targets: WebhookTarget[];
   onSaveRule: (rule: Partial<WebhookRule>) => Promise<void>;
   onDeleteRule: (id: string) => Promise<void>;
   onResetHits: (id: string) => Promise<void>;
@@ -16,6 +17,7 @@ interface WebhookRulesTabProps {
 
 export function WebhookRulesTab({
   rules,
+  targets,
   onSaveRule,
   onDeleteRule,
   onResetHits,
@@ -98,39 +100,46 @@ export function WebhookRulesTab({
     {
       key: "behavior",
       header: wt("rules.colBehavior"),
-      render: (r) => (
-        <div className="flex items-center gap-1.5 flex-wrap font-mono">
-          {r.forward_url ? (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-badge-list-bg text-badge-list-fg">
-              FWD -&gt; {r.forward_url}
-            </span>
-          ) : (
-            <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded tnum ${statusBadgeClass(r.status_code)}`}>
-              {r.status_code}
-            </span>
-          )}
-          {r.delay_ms > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-subtle text-muted tnum">
-              +{r.delay_ms}ms
-            </span>
-          )}
-          {r.fail_first_n > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-err-soft text-err tnum">
-              fail {r.fail_first_n}x ({r.fail_status || 500})
-            </span>
-          )}
-          {r.echo_field && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-badge-hash-bg text-badge-hash-fg">
-              echo:{r.echo_field}
-            </span>
-          )}
-          {r.secret && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-ok-soft text-ok">
-              sig:{r.sig_scheme || "auto"}
-            </span>
-          )}
-        </div>
-      ),
+      render: (r) => {
+        const boundTarget = r.target_id ? targets.find((t) => t.id === r.target_id) : undefined;
+        return (
+          <div className="flex items-center gap-1.5 flex-wrap font-mono">
+            {boundTarget ? (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-badge-list-bg text-badge-list-fg">
+                FWD -&gt; {boundTarget.name}
+              </span>
+            ) : r.forward_url ? (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-badge-list-bg text-badge-list-fg">
+                FWD -&gt; {r.forward_url}
+              </span>
+            ) : (
+              <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded tnum ${statusBadgeClass(r.status_code)}`}>
+                {r.status_code}
+              </span>
+            )}
+            {r.delay_ms > 0 && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-subtle text-muted tnum">
+                +{r.delay_ms}ms
+              </span>
+            )}
+            {r.fail_first_n > 0 && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-err-soft text-err tnum">
+                fail {r.fail_first_n}x ({r.fail_status || 500})
+              </span>
+            )}
+            {r.echo_field && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-badge-hash-bg text-badge-hash-fg">
+                echo:{r.echo_field}
+              </span>
+            )}
+            {r.secret && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-ok-soft text-ok">
+                sig:{r.sig_scheme || "auto"}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "hits",
@@ -191,6 +200,7 @@ export function WebhookRulesTab({
       <RuleEditorDrawer
         open={drawerOpen}
         initial={editing}
+        targets={targets}
         onSave={onSaveRule}
         onClose={() => setDrawerOpen(false)}
       />
@@ -201,11 +211,12 @@ export function WebhookRulesTab({
 interface RuleEditorDrawerProps {
   open: boolean;
   initial: Partial<WebhookRule> | null;
+  targets: WebhookTarget[];
   onSave: (rule: Partial<WebhookRule>) => Promise<void>;
   onClose: () => void;
 }
 
-function RuleEditorDrawer({ open, initial, onSave, onClose }: RuleEditorDrawerProps) {
+function RuleEditorDrawer({ open, initial, targets, onSave, onClose }: RuleEditorDrawerProps) {
   const { t } = useI18n();
   const wt = useScopedT(webhookMessages);
   const [form, setForm] = useState<Partial<WebhookRule>>({});
@@ -375,6 +386,24 @@ function RuleEditorDrawer({ open, initial, onSave, onClose }: RuleEditorDrawerPr
             className="field-input font-mono text-[12px] w-full"
           />
         </label>
+
+        {targets.length > 0 && (
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium text-muted">{wt("rules.targetId")}</span>
+            <select
+              value={form.target_id ?? ""}
+              onChange={(e) => setForm((p) => ({ ...p, target_id: e.target.value }))}
+              className="field-input text-[12.5px]"
+            >
+              <option value="">{wt("rules.targetNone")}</option>
+              {targets.map((tgt) => (
+                <option key={tgt.id} value={tgt.id}>
+                  {tgt.name} ({tgt.base_url})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <div className="grid grid-cols-2 gap-2.5">
           <label className="flex flex-col gap-1">

@@ -19,6 +19,8 @@ type SignatureCheck struct {
 // ReplayRecord tracks an outbound replay execution for a captured webhook request.
 type ReplayRecord struct {
 	ID              string              `json:"id"`
+	TargetID        string              `json:"target_id,omitempty"`
+	TargetName      string              `json:"target_name,omitempty"`
 	TargetURL       string              `json:"target_url"`
 	Method          string              `json:"method"`
 	StatusCode      int                 `json:"status_code"`
@@ -29,29 +31,57 @@ type ReplayRecord struct {
 	ReplayedAt      time.Time           `json:"replayed_at"`
 }
 
+// Target represents a persisted local/intranet destination service and optional path mapping.
+type Target struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	BaseURL       string            `json:"base_url"`
+	PathPrefix    string            `json:"path_prefix,omitempty"`
+	StripPrefix   string            `json:"strip_prefix,omitempty"`
+	RewritePrefix string            `json:"rewrite_prefix,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	IsDefault     bool              `json:"is_default,omitempty"`
+	AutoForward   bool              `json:"auto_forward,omitempty"`
+	LastUsedAt    *time.Time        `json:"last_used_at,omitempty"`
+	LastStatus    int               `json:"last_status,omitempty"`
+	LastError     string            `json:"last_error,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+// ResolvedTarget is the computed default replay destination for a captured request.
+type ResolvedTarget struct {
+	TargetID   string `json:"target_id,omitempty"`
+	TargetName string `json:"target_name,omitempty"`
+	URL        string `json:"url"`
+	Reason     string `json:"reason"` // mapped | last_replay | default | recent
+}
+
 // RequestSummary is the compact list item stored in index.jsonl and returned by list queries.
 type RequestSummary struct {
-	ID            string          `json:"id"`
-	Method        string          `json:"method"`
-	Path          string          `json:"path"`
-	RawQuery      string          `json:"raw_query,omitempty"`
-	Host          string          `json:"host,omitempty"`
-	RemoteAddr    string          `json:"remote_addr,omitempty"`
-	ContentType   string          `json:"content_type,omitempty"`
-	BodySize      int64           `json:"body_size"`
-	BodyTruncated bool            `json:"body_truncated,omitempty"`
-	BodyPreview   string          `json:"body_preview,omitempty"`
-	TLS           bool            `json:"tls,omitempty"`
-	StatusCode    int             `json:"status_code"`
-	DurationMs    int64           `json:"duration_ms"`
-	RuleID        string          `json:"rule_id,omitempty"`
-	RuleName      string          `json:"rule_name,omitempty"`
-	ForwardedTo   string          `json:"forwarded_to,omitempty"`
-	ForwardStatus int             `json:"forward_status,omitempty"`
-	ForwardError  string          `json:"forward_error,omitempty"`
-	Signature     *SignatureCheck `json:"signature,omitempty"`
-	ReplayCount   int             `json:"replay_count,omitempty"`
-	ReceivedAt    time.Time       `json:"received_at"`
+	ID                string          `json:"id"`
+	Method            string          `json:"method"`
+	Path              string          `json:"path"`
+	RawQuery          string          `json:"raw_query,omitempty"`
+	Host              string          `json:"host,omitempty"`
+	RemoteAddr        string          `json:"remote_addr,omitempty"`
+	ContentType       string          `json:"content_type,omitempty"`
+	BodySize          int64           `json:"body_size"`
+	BodyTruncated     bool            `json:"body_truncated,omitempty"`
+	BodyPreview       string          `json:"body_preview,omitempty"`
+	TLS               bool            `json:"tls,omitempty"`
+	StatusCode        int             `json:"status_code"`
+	DurationMs        int64           `json:"duration_ms"`
+	RuleID            string          `json:"rule_id,omitempty"`
+	RuleName          string          `json:"rule_name,omitempty"`
+	MatchedTargetID   string          `json:"matched_target_id,omitempty"`
+	MatchedTargetName string          `json:"matched_target_name,omitempty"`
+	ForwardedTo       string          `json:"forwarded_to,omitempty"`
+	ForwardStatus     int             `json:"forward_status,omitempty"`
+	ForwardError      string          `json:"forward_error,omitempty"`
+	Signature         *SignatureCheck `json:"signature,omitempty"`
+	ReplayCount       int             `json:"replay_count,omitempty"`
+	ReceivedAt        time.Time       `json:"received_at"`
 }
 
 // RequestDetail extends RequestSummary with full headers, query params, bodies, and replay history.
@@ -66,6 +96,7 @@ type RequestDetail struct {
 	ResponseHeaders map[string][]string `json:"response_headers,omitempty"`
 	ResponseBody    string              `json:"response_body,omitempty"`
 	Replays         []ReplayRecord      `json:"replays,omitempty"`
+	ResolvedTarget  *ResolvedTarget     `json:"resolved_target,omitempty"`
 }
 
 // Rule configures custom response, fault injection, challenge echo, forwarding, or signature diagnostics.
@@ -85,6 +116,7 @@ type Rule struct {
 	FailStatus  int               `json:"fail_status,omitempty"`  // Status code while failing (default 500)
 	FailBody    string            `json:"fail_body,omitempty"`    // Response body while failing
 	EchoField   string            `json:"echo_field,omitempty"`   // Echo query param or JSON field (e.g. "challenge")
+	TargetID    string            `json:"target_id,omitempty"`    // Optional saved Target ID for forwarding
 	ForwardURL  string            `json:"forward_url,omitempty"`  // Optional live transparent forwarding target
 	Secret      string            `json:"secret,omitempty"`       // Optional secret for diagnostic signature check
 	SigScheme   string            `json:"sig_scheme,omitempty"`   // auto | hmac-sha256 | github | stripe | svix

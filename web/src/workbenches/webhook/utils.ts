@@ -1,4 +1,4 @@
-import type { SnippetKind, WebhookRequestDetail } from "./types";
+import type { SnippetKind, WebhookRequestDetail, WebhookTarget } from "./types";
 
 export function formatShortTime(iso: string): string {
   const d = new Date(iso);
@@ -51,6 +51,67 @@ export function parseHeaderLines(raw: string): Record<string, string> {
     if (key) out[key] = val;
   }
   return out;
+}
+
+export function formatHeaderLines(headers?: Record<string, string>): string {
+  if (!headers) return "";
+  return Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+}
+
+function normalizePathPrefix(raw?: string): string {
+  const s = (raw ?? "").trim();
+  if (!s) return "";
+  const prefixed = s.startsWith("/") ? s : `/${s}`;
+  return prefixed.length > 1 ? prefixed.replace(/\/+$/, "") : prefixed;
+}
+
+function pathMatchesPrefix(reqPath: string, prefix: string): boolean {
+  if (!prefix) return false;
+  if (prefix === "/") return true;
+  return reqPath === prefix || reqPath.startsWith(`${prefix}/`);
+}
+
+export function buildTargetUrlPreview(
+  target: Pick<WebhookTarget, "base_url" | "strip_prefix" | "rewrite_prefix">,
+  reqPath: string,
+  rawQuery = "",
+): string {
+  const rawBase = (target.base_url ?? "").trim().replace(/\/+$/, "");
+  if (!rawBase) return "";
+  try {
+    const u = new URL(rawBase);
+    let p = reqPath.trim() || "/";
+    if (!p.startsWith("/")) p = `/${p}`;
+
+    const strip = normalizePathPrefix(target.strip_prefix);
+    if (strip && pathMatchesPrefix(p, strip)) {
+      p = strip === "/" ? "" : p.slice(strip.length);
+      if (!p) p = "/";
+      else if (!p.startsWith("/")) p = `/${p}`;
+    }
+
+    const rewrite = normalizePathPrefix(target.rewrite_prefix);
+    if (rewrite) {
+      const rw = rewrite.replace(/\/+$/, "");
+      p = p === "/" ? rw || "/" : `${rw}${p}`;
+    }
+
+    const basePath = u.pathname.replace(/\/+$/, "");
+    if (basePath && basePath !== "/") {
+      u.pathname = p === "/" ? basePath : `${basePath}${p}`;
+    } else {
+      u.pathname = p;
+    }
+
+    if (!u.search && rawQuery) {
+      u.search = rawQuery.startsWith("?") ? rawQuery : `?${rawQuery}`;
+    }
+    return u.toString();
+  } catch {
+    return rawBase;
+  }
 }
 
 export function shellQuote(val: string): string {
@@ -107,8 +168,10 @@ midbox webhook wait --path /hooks/orders --method POST --wait 15s --json
 midbox webhook rule add --name "Flaky downstream" \\
   --path /hooks/orders --fail-first 2 --fail-status 503 --status 200
 
-# 4. Replay a captured request into your local debugger
-midbox webhook replay <request-id> --to http://127.0.0.1:8080/api/callback`,
+# 4. Save a persistent destination target & replay in one short command
+midbox webhook target add --name billing --url http://127.0.0.1:8081 \\
+  --path /hooks/orders --strip /hooks/orders --rewrite /api/callbacks
+midbox webhook replay last`,
     },
     go: {
       label: "Go (net/http)",

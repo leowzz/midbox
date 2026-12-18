@@ -55,6 +55,7 @@ func NormalizeRule(r Rule) Rule {
 		r.FailStatus = http.StatusInternalServerError
 	}
 	r.EchoField = strings.TrimSpace(r.EchoField)
+	r.TargetID = strings.TrimSpace(r.TargetID)
 	r.ForwardURL = strings.TrimSpace(r.ForwardURL)
 	r.SigScheme = strings.ToLower(strings.TrimSpace(r.SigScheme))
 	if r.SigScheme == "" && r.Secret != "" {

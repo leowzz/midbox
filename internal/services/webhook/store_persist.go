@@ -17,9 +17,13 @@ func (st *webhookStore) initPersistence() error {
 	st.bodiesDir = filepath.Join(st.dataDir, "bodies")
 	st.indexPath = filepath.Join(st.dataDir, "index.jsonl")
 	st.rulesPath = filepath.Join(st.dataDir, "rules.json")
+	st.targetsPath = filepath.Join(st.dataDir, "targets.json")
 
 	if err := os.MkdirAll(st.bodiesDir, 0o755); err != nil {
 		return fmt.Errorf("create webhook bodies dir: %w", err)
+	}
+	if err := st.loadTargetsFromDisk(); err != nil && st.logger != nil {
+		st.logger.Warn("webhook.load_targets", "failed to load webhook targets", map[string]any{"error": err.Error()})
 	}
 	if err := st.loadRulesFromDisk(); err != nil && st.logger != nil {
 		st.logger.Warn("webhook.load_rules", "failed to load webhook rules", map[string]any{"error": err.Error()})

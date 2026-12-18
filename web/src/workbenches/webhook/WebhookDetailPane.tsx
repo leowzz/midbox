@@ -1,13 +1,17 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   Copy,
+  Link2,
   Lock,
   RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
+  Star,
   Trash2,
 } from "lucide-react";
 import { formatBytes } from "@/api/client";
@@ -15,28 +19,74 @@ import { Button, IconButton } from "@/components/ui";
 import { JsonCodeBlock, KeyValueTable } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
 import { webhookMessages } from "@/i18n/workbenches/webhook";
-import type { DetailSubTab, SignatureCheck, WebhookRequestDetail } from "./types";
-import { buildCurlCommand, formatShortTime, methodBadgeClass, statusBadgeClass } from "./utils";
+import type {
+  DetailSubTab,
+  ReplayRecord,
+  SignatureCheck,
+  WebhookRequestDetail,
+  WebhookTarget,
+} from "./types";
+import {
+  buildCurlCommand,
+  buildTargetUrlPreview,
+  formatShortTime,
+  methodBadgeClass,
+  statusBadgeClass,
+} from "./utils";
 
 interface WebhookDetailHeaderProps {
   detail: WebhookRequestDetail | null;
+  targets: WebhookTarget[];
   baseUrl: string;
-  onReplay: () => void;
+  replaying: boolean;
+  onQuickReplay: (targetIdOrUrl?: { targetId?: string; targetUrl?: string }) => void;
+  onOpenReplayDrawer: () => void;
+  onMapCurrentPath: (path: string) => void;
   onCopyCurl: (cmd: string) => void;
   onDelete: () => void;
 }
 
 export function WebhookDetailHeader({
   detail,
+  targets,
   baseUrl,
-  onReplay,
+  replaying,
+  onQuickReplay,
+  onOpenReplayDrawer,
+  onMapCurrentPath,
   onCopyCurl,
   onDelete,
 }: WebhookDetailHeaderProps) {
   const wt = useScopedT(webhookMessages);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
   if (!detail) {
     return <span className="text-[12px] text-muted">{wt("detail.selectPrompt")}</span>;
   }
+
+  const resolved = detail.resolved_target;
+  const primaryLabel = resolved
+    ? wt("btn.replayTo", { target: resolved.target_name || resolved.url })
+    : wt("btn.replay");
 
   return (
     <div className="flex items-center justify-between gap-2 w-full min-w-0">
@@ -71,10 +121,107 @@ export function WebhookDetailHeader({
           <Copy className="w-3 h-3" />
           <span>{wt("btn.copyCurl")}</span>
         </Button>
-        <Button size="xs" variant="primary" onClick={onReplay}>
-          <RotateCcw className="w-3 h-3" />
-          <span>{wt("btn.replay")}</span>
-        </Button>
+
+        {/* Split 1-Click Replay Button */}
+        <div ref={menuRef} className="relative inline-flex items-stretch">
+          <Button
+            size="xs"
+            variant="primary"
+            disabled={replaying}
+            className="!rounded-r-none max-w-[220px]"
+            title={resolved ? `${resolved.url}` : wt("btn.replayCustom")}
+            onClick={() => {
+              if (resolved) {
+                onQuickReplay({ targetId: resolved.target_id, targetUrl: resolved.target_id ? undefined : resolved.url });
+              } else {
+                onOpenReplayDrawer();
+              }
+            }}
+          >
+            <RotateCcw className={`w-3 h-3 shrink-0 ${replaying ? "animate-spin" : ""}`} />
+            <span className="truncate">{primaryLabel}</span>
+          </Button>
+          <Button
+            size="xs"
+            variant="primary"
+            disabled={replaying}
+            aria-label={wt("btn.replayMenuTitle")}
+            title={wt("btn.replayMenuTitle")}
+            className="!rounded-l-none !px-1.5 border-l border-white/20"
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <ChevronDown className="w-3 h-3" />
+          </Button>
+
+          {menuOpen && (
+            <div className="absolute right-0 top-full mt-1.5 w-[300px] bg-surface border border-line-strong rounded-[10px] shadow-md z-40 py-1.5 flex flex-col">
+              {targets.length > 0 && (
+                <>
+                  <div className="px-3 py-1 text-[10.5px] font-medium uppercase tracking-wide text-faint">
+                    {wt("btn.replaySavedSection")}
+                  </div>
+                  <div className="max-h-[210px] overflow-y-auto">
+                    {targets.map((tgt) => {
+                      const preview = buildTargetUrlPreview(tgt, detail.path, detail.raw_query);
+                      const isResolved = resolved?.target_id === tgt.id;
+                      return (
+                        <button
+                          key={tgt.id}
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onQuickReplay({ targetId: tgt.id });
+                          }}
+                          className={`w-full text-left px-3 py-2 hover:bg-hover flex flex-col gap-0.5 cursor-pointer bg-transparent border-0 ${
+                            isResolved ? "bg-subtle" : ""
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[12.5px] font-medium text-ink flex items-center gap-1.5 truncate">
+                              <span>{tgt.name}</span>
+                              {tgt.is_default && <Star className="w-3 h-3 text-warn fill-current shrink-0" />}
+                            </span>
+                            {tgt.last_status ? (
+                              <span className={`text-[10.5px] font-mono px-1.5 py-0.5 rounded tnum ${statusBadgeClass(tgt.last_status)}`}>
+                                {tgt.last_status}
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="text-[11px] font-mono text-faint truncate">{preview || tgt.base_url}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="my-1 border-t border-line" />
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenReplayDrawer();
+                }}
+                className="w-full text-left px-3 py-2 text-[12.5px] text-ink hover:bg-hover flex items-center gap-2 cursor-pointer bg-transparent border-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-muted" />
+                <span>{wt("btn.replayCustom")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onMapCurrentPath(detail.path);
+                }}
+                className="w-full text-left px-3 py-2 text-[12.5px] text-ink hover:bg-hover flex items-center gap-2 cursor-pointer bg-transparent border-0"
+              >
+                <Link2 className="w-3.5 h-3.5 text-muted" />
+                <span>{wt("btn.mapCurrentPath")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
         <IconButton subtle onClick={onDelete} title={wt("btn.delete")} aria-label={wt("btn.delete")}>
           <Trash2 className="w-3.5 h-3.5 text-err" />
         </IconButton>
@@ -86,10 +233,12 @@ export function WebhookDetailHeader({
 interface WebhookDetailBodyProps {
   detail: WebhookRequestDetail | null;
   loading: boolean;
+  replaying: boolean;
   totalCount: number;
   baseUrl: string;
   detailTab: DetailSubTab;
   onDetailTabChange: (tab: DetailSubTab) => void;
+  onReplayRecordAgain: (rep: ReplayRecord) => void;
   onVerifySignature: (id: string, secret: string, scheme: string) => Promise<SignatureCheck | null>;
   onSeedDemo: () => void;
   onOpenSend: () => void;
@@ -99,10 +248,12 @@ interface WebhookDetailBodyProps {
 export function WebhookDetailBody({
   detail,
   loading,
+  replaying,
   totalCount,
   baseUrl,
   detailTab,
   onDetailTabChange,
+  onReplayRecordAgain,
   onVerifySignature,
   onSeedDemo,
   onOpenSend,
@@ -367,11 +518,27 @@ export function WebhookDetailBody({
                       >
                         {rep.error ? "ERR" : rep.status_code}
                       </span>
+                      {rep.target_name && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface border border-line text-ink font-sans text-[11.5px] font-medium shrink-0">
+                          {rep.target_name}
+                        </span>
+                      )}
                       <span className="text-ink truncate">{rep.target_url}</span>
                     </div>
-                    <span className="text-faint text-[11px] tnum">
-                      {rep.duration_ms} ms · {formatShortTime(rep.replayed_at)}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-faint text-[11px] tnum">
+                        {rep.duration_ms} ms · {formatShortTime(rep.replayed_at)}
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        disabled={replaying}
+                        onClick={() => onReplayRecordAgain(rep)}
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{wt("btn.replayAgain")}</span>
+                      </Button>
+                    </div>
                   </div>
                   {rep.error ? (
                     <div className="text-[12px] text-err font-mono">{rep.error}</div>

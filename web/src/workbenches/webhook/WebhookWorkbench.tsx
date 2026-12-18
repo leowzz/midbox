@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
-import { api, formatBytes } from "@/api/client";
+import { formatBytes } from "@/api/client";
 import { Button, IconButton } from "@/components/ui";
 import { SplitBrowser, WorkbenchShell, type BrowserItem } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
@@ -11,22 +11,12 @@ import {
   ClearRequestsModal,
   ReplayWebhookDrawer,
   SendTestWebhookDrawer,
-  type ReplayPayload,
-  type SendTestWebhookPayload,
 } from "./WebhookDialogs";
 import { WebhookQuickStartTab } from "./WebhookQuickStartTab";
 import { WebhookRulesTab } from "./WebhookRulesTab";
-import type {
-  DetailSubTab,
-  SignatureCheck,
-  WebhookRequestDetail,
-  WebhookRequestsResult,
-  WebhookRequestSummary,
-  WebhookRule,
-  WebhookRulesResult,
-  WebhookStats,
-  WebhookTab,
-} from "./types";
+import { TargetEditorDrawer, WebhookTargetsTab } from "./WebhookTargetsTab";
+import { useWebhookState } from "./useWebhookState";
+import type { WebhookTab, WebhookTarget } from "./types";
 import { formatShortTime, statusBadgeClass } from "./utils";
 
 export default function WebhookWorkbench({
@@ -43,6 +33,7 @@ export default function WebhookWorkbench({
   const { t } = useI18n();
   const wt = useScopedT(webhookMessages);
   const resolveTab = (tab?: string): WebhookTab => {
+    if (tab === "targets") return "targets";
     if (tab === "rules") return "rules";
     if (tab === "quickstart" || tab === "runtime") return "quickstart";
     return "requests";
@@ -54,193 +45,26 @@ export default function WebhookWorkbench({
   }, [initialTab]);
 
   const running = service.state === "running";
-
-  const [filterText, setFilterText] = useState("");
-  const [appliedQuery, setAppliedQuery] = useState("");
-  const [methodFilter, setMethodFilter] = useState("");
-  const [autoRefresh, setAutoRefresh] = useState(true);
-
-  const [requests, setRequests] = useState<WebhookRequestSummary[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<WebhookRequestDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailTab, setDetailTab] = useState<DetailSubTab>("body");
-
-  const [rules, setRules] = useState<WebhookRule[]>([]);
-  const [stats, setStats] = useState<WebhookStats | null>(null);
+  const st = useWebhookState({ project, running, activeTab, onToast, onRefresh });
 
   const [sendOpen, setSendOpen] = useState(false);
   const [replayOpen, setReplayOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-  const [clearingAll, setClearingAll] = useState(false);
+  const [mapTargetOpen, setMapTargetOpen] = useState(false);
+  const [mapTargetDraft, setMapTargetDraft] = useState<Partial<WebhookTarget> | null>(null);
+  const [mapTargetSamplePath, setMapTargetSamplePath] = useState<string | undefined>(undefined);
 
-  // Quick Send Dock state
   const [dockOpen, setDockOpen] = useState(false);
   const [dockMethod, setDockMethod] = useState("POST");
   const [dockPath, setDockPath] = useState("/hooks/quick");
   const [dockBody, setDockBody] = useState(`{"event":"ping","ok":true}`);
   const [dockSending, setDockSending] = useState(false);
 
-  const selectSeqRef = useRef(0);
-  const listSeqRef = useRef(0);
-  const selectedIdRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedId;
-
-  const inspect = useCallback(
-    <T,>(action: string, params: Record<string, unknown> = {}) =>
-      api.inspectService<T>(project, "webhook", action, params),
-    [project],
-  );
-
-  const loadStats = useCallback(async () => {
-    if (!running) return;
-    try {
-      const res = await inspect<WebhookStats>("stats");
-      setStats(res);
-    } catch {
-      // fallback to service snapshot
-    }
-  }, [inspect, running]);
-
-  const loadRules = useCallback(async () => {
-    if (!running) return;
-    try {
-      const res = await inspect<WebhookRulesResult>("rules");
-      setRules(res.rules || []);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  }, [inspect, onToast, running]);
-
-  const selectRequest = useCallback(
-    async (id: string) => {
-      const seq = ++selectSeqRef.current;
-      setSelectedId(id);
-      setLoadingDetail(true);
-      try {
-        const res = await inspect<WebhookRequestDetail>("get", { id });
-        if (seq !== selectSeqRef.current) return;
-        setDetail(res);
-      } catch (err) {
-        if (seq !== selectSeqRef.current) return;
-        onToast(err instanceof Error ? err.message : String(err), true);
-      } finally {
-        if (seq === selectSeqRef.current) setLoadingDetail(false);
-      }
-    },
-    [inspect, onToast],
-  );
-
-  const loadRequests = useCallback(
-    async (queryOverride?: string, methodOverride?: string) => {
-      if (!running) return;
-      const seq = ++listSeqRef.current;
-      const q = queryOverride !== undefined ? queryOverride : appliedQuery;
-      const m = methodOverride !== undefined ? methodOverride : methodFilter;
-      try {
-        const res = await inspect<WebhookRequestsResult>("requests", {
-          q,
-          method: m,
-          limit: 200,
-          offset: 0,
-        });
-        if (seq !== listSeqRef.current) return;
-        const list = res.requests || [];
-        setRequests(list);
-        setTotalCount(res.total ?? 0);
-        if (list.length === 0) {
-          if (selectedIdRef.current !== null) {
-            setSelectedId(null);
-            setDetail(null);
-          }
-        } else if (
-          selectedIdRef.current === null ||
-          !list.some((r) => r.id === selectedIdRef.current)
-        ) {
-          void selectRequest(list[0].id);
-        }
-      } catch (err) {
-        if (seq !== listSeqRef.current) return;
-        onToast(err instanceof Error ? err.message : String(err), true);
-      }
-    },
-    [appliedQuery, inspect, methodFilter, onToast, running, selectRequest],
-  );
-
-  // Reset state on workspace change or stop
-  useEffect(() => {
-    selectSeqRef.current++;
-    listSeqRef.current++;
-    setSelectedId(null);
-    setDetail(null);
-    if (running) {
-      void loadRequests(appliedQuery, methodFilter);
-      void loadRules();
-      void loadStats();
-    } else {
-      setRequests([]);
-      setTotalCount(0);
-      setRules([]);
-      setStats(null);
-    }
-  }, [project, running]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Debounced live text filter
-  useEffect(() => {
-    if (!running || filterText === appliedQuery) return;
-    const timer = window.setTimeout(() => {
-      setAppliedQuery(filterText);
-      void loadRequests(filterText, methodFilter);
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [appliedQuery, filterText, loadRequests, methodFilter, running]);
-
-  // Method filter change
-  useEffect(() => {
-    if (!running) return;
-    void loadRequests(appliedQuery, methodFilter);
-  }, [methodFilter]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Periodic background polling when auto-refresh is enabled
-  useEffect(() => {
-    if (!running || !autoRefresh || activeTab !== "requests") return;
-    const timer = window.setInterval(() => {
-      void loadRequests();
-      void loadStats();
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [activeTab, autoRefresh, loadRequests, loadStats, running]);
-
-  const handleSeedDemo = async () => {
-    try {
-      const res = await inspect<{ count: number }>("seed_demo");
-      onToast(wt("toast.seeded", { count: res.count }));
-      await onRefresh();
-      await Promise.all([loadRequests(), loadRules(), loadStats()]);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleSendTest = async (payload: SendTestWebhookPayload) => {
-    const res = await inspect<{ id: string; status_code: number }>("send_test", {
-      method: payload.method,
-      path: payload.path,
-      content_type: payload.content_type,
-      headers: payload.headers,
-      body: payload.body,
-    });
-    onToast(wt("toast.sent", { method: payload.method, path: payload.path, status: res.status_code }));
-    await Promise.all([loadRequests(), loadRules(), loadStats()]);
-    if (res.id) void selectRequest(res.id);
-  };
-
   const handleDockSend = async () => {
     if (!running || dockSending) return;
     setDockSending(true);
     try {
-      await handleSendTest({
+      await st.handleSendTest({
         method: dockMethod,
         path: dockPath.trim() || "/hooks/quick",
         content_type: "application/json",
@@ -254,114 +78,36 @@ export default function WebhookWorkbench({
     }
   };
 
-  const handleReplay = async (payload: ReplayPayload) => {
-    const res = await inspect<{
-      replay: { status_code: number; duration_ms: number; error?: string };
-      request: WebhookRequestDetail;
-    }>("replay", {
-      id: payload.id,
-      target_url: payload.target_url,
-      method: payload.method,
-      headers: payload.headers,
-      body: payload.body,
+  const handleOpenMapCurrentPath = (reqPath: string) => {
+    const segs = reqPath.split("/").filter(Boolean);
+    const suggestedPrefix = segs.length >= 2 ? `/${segs[0]}/${segs[1]}` : reqPath || "/";
+    setMapTargetSamplePath(reqPath);
+    setMapTargetDraft({
+      name: segs[segs.length - 1] || "Local Service",
+      base_url: "http://127.0.0.1:8080",
+      path_prefix: suggestedPrefix,
+      strip_prefix: suggestedPrefix,
+      rewrite_prefix: "",
+      is_default: st.targets.length === 0,
+      auto_forward: false,
     });
-    if (res.replay.error) {
-      onToast(wt("toast.replayErr", { err: res.replay.error }), true);
-    } else {
-      onToast(wt("toast.replayed", { status: res.replay.status_code, ms: res.replay.duration_ms }));
-    }
-    setDetail(res.request);
-    setDetailTab("replays");
-    await loadRequests();
-  };
-
-  const handleDeleteRequest = async () => {
-    if (!detail) return;
-    try {
-      await inspect("delete", { id: detail.id });
-      onToast(wt("toast.deleted"));
-      setSelectedId(null);
-      setDetail(null);
-      await Promise.all([onRefresh(), loadRequests(), loadStats()]);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleClearAll = async () => {
-    setClearingAll(true);
-    try {
-      const res = await inspect<{ deleted: number }>("clear");
-      onToast(wt("toast.cleared", { count: res.deleted }));
-      setConfirmClearOpen(false);
-      setSelectedId(null);
-      setDetail(null);
-      await Promise.all([onRefresh(), loadRequests(), loadStats()]);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      setClearingAll(false);
-    }
-  };
-
-  const handleSaveRule = async (rule: Partial<WebhookRule>) => {
-    await inspect("save_rule", rule as Record<string, unknown>);
-    onToast(wt("toast.ruleSaved"));
-    await Promise.all([loadRules(), loadStats()]);
-  };
-
-  const handleDeleteRule = async (id: string) => {
-    try {
-      await inspect("delete_rule", { id });
-      onToast(wt("toast.ruleDeleted"));
-      await Promise.all([loadRules(), loadStats()]);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleResetHits = async (id: string) => {
-    try {
-      await inspect("reset_rule", { id });
-      onToast(wt("toast.ruleReset"));
-      await loadRules();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleVerifySignature = async (
-    id: string,
-    secret: string,
-    scheme: string,
-  ): Promise<SignatureCheck | null> => {
-    try {
-      const res = await inspect<{ signature: SignatureCheck }>("verify_signature", {
-        id,
-        secret,
-        scheme,
-      });
-      return res.signature;
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-      return null;
-    }
+    setMapTargetOpen(true);
   };
 
   const browserItems: BrowserItem[] = useMemo(
     () =>
-      requests.map((r) => ({
+      st.requests.map((r) => ({
         id: r.id,
         label: `${r.method} ${r.path}${r.raw_query ? `?${r.raw_query}` : ""}`,
-        sublabel: `${formatShortTime(r.received_at)} · ${formatBytes(r.body_size)} · ${r.duration_ms}ms${r.rule_name ? ` · ${r.rule_name}` : ""}`,
+        sublabel: `${formatShortTime(r.received_at)} · ${formatBytes(r.body_size)} · ${r.duration_ms}ms${r.matched_target_name ? ` → ${r.matched_target_name}` : ""}${r.rule_name ? ` · ${r.rule_name}` : ""}`,
         badge: String(r.status_code),
         badgeClass: statusBadgeClass(r.status_code),
       })),
-    [requests],
+    [st.requests],
   );
 
-  const host = stats?.host || service.host || "127.0.0.1";
-  const port = stats?.port || service.port || 9789;
+  const host = st.stats?.host || service.host || "127.0.0.1";
+  const port = st.stats?.port || service.port || 9789;
   const baseUrl = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
 
   return (
@@ -369,8 +115,9 @@ export default function WebhookWorkbench({
       <WorkbenchShell
         service={service}
         tabs={[
-          { id: "requests", label: wt("tab.requests"), badge: running ? totalCount : undefined },
-          { id: "rules", label: wt("tab.rules"), badge: running ? rules.length : undefined },
+          { id: "requests", label: wt("tab.requests"), badge: running ? st.totalCount : undefined },
+          { id: "targets", label: wt("tab.targets"), badge: running ? st.targets.length : undefined },
+          { id: "rules", label: wt("tab.rules"), badge: running ? st.rules.length : undefined },
           { id: "quickstart", label: t("common.quickStart") },
         ]}
         activeTab={activeTab}
@@ -384,8 +131,8 @@ export default function WebhookWorkbench({
           activeTab === "requests" ? (
             <div className="flex items-center gap-2">
               <select
-                value={methodFilter}
-                onChange={(e) => setMethodFilter(e.target.value)}
+                value={st.methodFilter}
+                onChange={(e) => st.setMethodFilter(e.target.value)}
                 className="field-input h-7 !py-0 text-[12px] font-mono w-[124px]"
               >
                 <option value="">{wt("filter.allMethods")}</option>
@@ -398,8 +145,8 @@ export default function WebhookWorkbench({
               <label className="flex items-center gap-1.5 text-[12px] text-muted cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={autoRefresh}
-                  onChange={(e) => setAutoRefresh(e.target.checked)}
+                  checked={st.autoRefresh}
+                  onChange={(e) => st.setAutoRefresh(e.target.checked)}
                 />
                 <span>{wt("btn.autoRefresh")}</span>
               </label>
@@ -409,7 +156,7 @@ export default function WebhookWorkbench({
         actions={
           activeTab !== "quickstart" ? (
             <>
-              <Button size="sm" disabled={!running} onClick={() => void handleSeedDemo()} title={wt("btn.seedDemoTitle")}>
+              <Button size="sm" disabled={!running} onClick={() => void st.handleSeedDemo()} title={wt("btn.seedDemoTitle")}>
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{t("common.seedDemo")}</span>
               </Button>
@@ -470,35 +217,35 @@ export default function WebhookWorkbench({
       >
         {activeTab === "requests" ? (
           <SplitBrowser
-            filter={filterText}
+            filter={st.filterText}
             filterPlaceholder={wt("filter.placeholder")}
             filterResetValue=""
             liveFilter
-            onFilterChange={setFilterText}
+            onFilterChange={st.setFilterText}
             onFilterSubmit={(override) => {
-              const next = override !== undefined ? override : filterText;
-              setAppliedQuery(next);
-              void loadRequests(next, methodFilter);
+              const next = override !== undefined ? override : st.filterText;
+              st.setAppliedQuery(next);
+              void st.loadRequests(next, st.methodFilter);
             }}
             countLabel={
-              appliedQuery || methodFilter
-                ? wt("filter.matchedCount", { matched: requests.length, total: totalCount })
-                : wt("filter.totalCount", { total: totalCount })
+              st.appliedQuery || st.methodFilter
+                ? wt("filter.matchedCount", { matched: st.requests.length, total: st.totalCount })
+                : wt("filter.totalCount", { total: st.totalCount })
             }
             toolbarExtra={
               <>
                 <IconButton
                   subtle
                   onClick={() => {
-                    void loadRequests();
-                    void loadStats();
+                    void st.loadRequests();
+                    void st.loadStats();
                   }}
                   title={wt("btn.refresh")}
                   aria-label={wt("btn.refresh")}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </IconButton>
-                {totalCount > 0 && (
+                {st.totalCount > 0 && (
                   <IconButton
                     subtle
                     onClick={() => setConfirmClearOpen(true)}
@@ -511,52 +258,66 @@ export default function WebhookWorkbench({
               </>
             }
             items={browserItems}
-            selectedId={selectedId}
-            emptyText={appliedQuery || methodFilter ? wt("filter.searchEmpty") : wt("filter.empty")}
-            onSelect={(id) => void selectRequest(id)}
+            selectedId={st.selectedId}
+            emptyText={st.appliedQuery || st.methodFilter ? wt("filter.searchEmpty") : wt("filter.empty")}
+            onSelect={(id) => void st.selectRequest(id)}
             defaultLeftWidth={360}
             detailHeader={
               <WebhookDetailHeader
-                detail={detail}
+                detail={st.detail}
+                targets={st.targets}
                 baseUrl={baseUrl}
-                onReplay={() => setReplayOpen(true)}
+                replaying={st.replaying}
+                onQuickReplay={(opts) => void st.handleQuickReplay(opts)}
+                onOpenReplayDrawer={() => setReplayOpen(true)}
+                onMapCurrentPath={handleOpenMapCurrentPath}
                 onCopyCurl={(cmd) => {
                   onCopy(cmd);
                   onToast(wt("toast.curlCopied"));
                 }}
-                onDelete={() => void handleDeleteRequest()}
+                onDelete={() => void st.handleDeleteRequest()}
               />
             }
             detailBody={
               <WebhookDetailBody
-                detail={detail}
-                loading={loadingDetail}
-                totalCount={totalCount}
+                detail={st.detail}
+                loading={st.loadingDetail}
+                replaying={st.replaying}
+                totalCount={st.totalCount}
                 baseUrl={baseUrl}
-                detailTab={detailTab}
-                onDetailTabChange={setDetailTab}
-                onVerifySignature={handleVerifySignature}
-                onSeedDemo={() => void handleSeedDemo()}
+                detailTab={st.detailTab}
+                onDetailTabChange={st.setDetailTab}
+                onReplayRecordAgain={(rep) => void st.handleReplayRecordAgain(rep)}
+                onVerifySignature={st.handleVerifySignature}
+                onSeedDemo={() => void st.handleSeedDemo()}
                 onOpenSend={() => setSendOpen(true)}
                 onCopy={onCopy}
               />
             }
           />
+        ) : activeTab === "targets" ? (
+          <WebhookTargetsTab
+            targets={st.targets}
+            onSaveTarget={st.handleSaveTarget}
+            onDeleteTarget={st.handleDeleteTarget}
+            onSetDefault={st.handleSetDefaultTarget}
+          />
         ) : activeTab === "rules" ? (
           <WebhookRulesTab
-            rules={rules}
-            onSaveRule={handleSaveRule}
-            onDeleteRule={handleDeleteRule}
-            onResetHits={handleResetHits}
+            rules={st.rules}
+            targets={st.targets}
+            onSaveRule={st.handleSaveRule}
+            onDeleteRule={st.handleDeleteRule}
+            onResetHits={st.handleResetHits}
           />
         ) : (
           <WebhookQuickStartTab
             service={service}
-            stats={stats}
+            stats={st.stats}
             running={running}
             baseUrl={baseUrl}
             onOpenSend={() => setSendOpen(true)}
-            onSeedDemo={() => void handleSeedDemo()}
+            onSeedDemo={() => void st.handleSeedDemo()}
             onCopy={onCopy}
           />
         )}
@@ -565,22 +326,31 @@ export default function WebhookWorkbench({
       <SendTestWebhookDrawer
         open={sendOpen}
         baseUrl={baseUrl}
-        onSend={handleSendTest}
+        onSend={st.handleSendTest}
         onClose={() => setSendOpen(false)}
       />
 
       <ReplayWebhookDrawer
         open={replayOpen}
-        detail={detail}
-        onReplay={handleReplay}
+        detail={st.detail}
+        targets={st.targets}
+        onReplay={st.handleReplay}
         onClose={() => setReplayOpen(false)}
+      />
+
+      <TargetEditorDrawer
+        open={mapTargetOpen}
+        initial={mapTargetDraft}
+        samplePath={mapTargetSamplePath}
+        onSave={st.handleSaveTarget}
+        onClose={() => setMapTargetOpen(false)}
       />
 
       <ClearRequestsModal
         open={confirmClearOpen}
-        totalCount={totalCount}
-        clearing={clearingAll}
-        onConfirm={() => void handleClearAll()}
+        totalCount={st.totalCount}
+        clearing={st.clearingAll}
+        onConfirm={() => void st.handleClearAll(() => setConfirmClearOpen(false))}
         onClose={() => setConfirmClearOpen(false)}
       />
     </>

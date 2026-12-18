@@ -40,18 +40,20 @@ func cmdWebhook(args []string, streams ioStreams) error {
 		return cmdWebhookSend(rest, streams)
 	case "rules", "rule":
 		return cmdWebhookRules(rest, streams)
+	case "targets", "target":
+		return cmdWebhookTargets(rest, streams)
 	case "clear":
 		return cmdWebhookClear(rest, streams)
 	default:
-		return usageError("unknown webhook subcommand %q (expected: list, get, wait, replay, send, rule, clear)", sub)
+		return usageError("unknown webhook subcommand %q (expected: list, get, wait, replay, send, target, rule, clear)", sub)
 	}
 }
 
 func printWebhookHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox webhook [list|get <id>|wait|replay <id>|send|rule|clear] [flags]
+	_, _ = fmt.Fprint(w, `Usage: midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [flags]
 
 Ergonomic HTTP/HTTPS Webhook Catcher shortcut for inspecting callbacks, blocking wait assertions,
-replaying captured requests, and managing response/fault-injection rules.
+replaying captured requests to saved targets, and managing response/fault-injection rules.
 
 Subcommands:
   list [--path ...] [--method ...] [--status N] [--q ...] [--limit N]
@@ -59,12 +61,14 @@ Subcommands:
   get <id>                                  Inspect full headers, query, body, and replay history
   wait [--path ...] [--method ...] [--q ...] [--since <id>] [--wait 10s]
                                             Block until a matching webhook request arrives
-  replay <id> --to <url> [--method ...] [-H K:V] [--body ...]
-                                            Replay a captured request to a target URL
+  replay <id|last> [--target <name|id>] [--to <url>] [--method ...] [-H K:V] [--body ...]
+                                            Replay to auto-mapped/default target, named target, or explicit URL
   send [--method POST] [--path /hooks/test] [-H K:V] [--body ...]
                                             Send a test HTTP request to the local Webhook Catcher
+  target [list|add|delete <name|id>|default <name|id>]
+                                            Manage persisted destination services & path mappings
   rule [list|add|delete <id>|reset [id]]    List, add, delete, or reset response/fault rules
-  clear                                     Delete all captured webhook requests (rules preserved)
+  clear                                     Delete all captured webhook requests (rules & targets preserved)
 
 Common flags: --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json
 `)
@@ -228,7 +232,8 @@ func cmdWebhookReplay(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("webhook replay", flag.ContinueOnError)
 	var cf commonClientFlags
 	cf.register(fs)
-	toFlag := fs.String("to", "", "Target URL to replay the captured request to (required)")
+	targetFlag := fs.String("target", "", "Saved target name or ID (optional; auto-resolves by path/default if omitted)")
+	toFlag := fs.String("to", "", "Explicit target URL override (optional)")
 	methodFlag := fs.String("method", "", "Optional HTTP method override")
 	bodyFlag := fs.String("body", "", "Optional body override")
 	var hdrs stringSliceFlag
@@ -242,13 +247,18 @@ func cmdWebhookReplay(args []string, streams ioStreams) error {
 	if err != nil {
 		return usageError("%v", err)
 	}
-	if len(pos) != 1 || strings.TrimSpace(*toFlag) == "" {
-		return usageError("usage: midbox webhook replay <id> --to <url>")
+	if len(pos) != 1 {
+		return usageError("usage: midbox webhook replay <id|last> [--target <name|id>] [--to <url>]")
 	}
 
 	params := map[string]any{
-		"id":         pos[0],
-		"target_url": *toFlag,
+		"id": pos[0],
+	}
+	if strings.TrimSpace(*toFlag) != "" {
+		params["target_url"] = *toFlag
+	}
+	if strings.TrimSpace(*targetFlag) != "" {
+		params["target"] = *targetFlag
 	}
 	if *methodFlag != "" {
 		params["method"] = *methodFlag
@@ -274,6 +284,7 @@ func cmdWebhookReplay(args []string, streams ioStreams) error {
 
 	var resp struct {
 		Replay struct {
+			TargetName string `json:"target_name"`
 			TargetURL  string `json:"target_url"`
 			Method     string `json:"method"`
 			StatusCode int    `json:"status_code"`
@@ -282,11 +293,15 @@ func cmdWebhookReplay(args []string, streams ioStreams) error {
 		} `json:"replay"`
 	}
 	if err := json.Unmarshal(raw, &resp); err == nil {
+		label := resp.Replay.TargetURL
+		if resp.Replay.TargetName != "" {
+			label = fmt.Sprintf("%s (%s)", resp.Replay.TargetName, resp.Replay.TargetURL)
+		}
 		if resp.Replay.Error != "" {
-			_, _ = fmt.Fprintf(streams.out, "replayed %s %s -> ERROR: %s (%dms)\n", resp.Replay.Method, resp.Replay.TargetURL, resp.Replay.Error, resp.Replay.DurationMs)
+			_, _ = fmt.Fprintf(streams.out, "replayed %s %s -> ERROR: %s (%dms)\n", resp.Replay.Method, label, resp.Replay.Error, resp.Replay.DurationMs)
 			return nil
 		}
-		_, _ = fmt.Fprintf(streams.out, "replayed %s %s -> %d (%dms)\n", resp.Replay.Method, resp.Replay.TargetURL, resp.Replay.StatusCode, resp.Replay.DurationMs)
+		_, _ = fmt.Fprintf(streams.out, "replayed %s %s -> %d (%dms)\n", resp.Replay.Method, label, resp.Replay.StatusCode, resp.Replay.DurationMs)
 		return nil
 	}
 	return writeRawPrettyJSON(streams.out, raw)

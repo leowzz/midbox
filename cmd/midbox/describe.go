@@ -138,7 +138,7 @@ func buildFullDescription() fullDescription {
 			{Name: "snapshot", Usage: "midbox snapshot <list|create|apply|delete> [service] [name] [--desc \"...\"] [--overwrite] [--ns ...] [--json]", Summary: "Manage instant CoW snapshots and fast rollback for snapshot-capable services"},
 			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove> [postgres] [--version 18] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes offline (no running daemon required)"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
-			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id>|send|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay, and manage rules"},
+			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
 			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
 			{Name: "describe", Usage: "midbox describe [service] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
@@ -186,7 +186,7 @@ func serviceShortcuts(svc string) []string {
 	case "smtp":
 		return []string{"midbox mail [list|get <id>|otp|send|clear]"}
 	case "webhook":
-		return []string{"midbox webhook [list|get <id>|wait|replay <id>|send|rule|clear]"}
+		return []string{"midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear]"}
 	case "otlp":
 		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
 	case "postgres":
@@ -291,7 +291,11 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "requests", Params: []string{"q", "method", "path", "status", "rule_id", "limit", "offset"}, Summary: "List captured webhook requests (newest first)"},
 			{Action: "get", Params: []string{"id"}, Summary: "Get full request headers, query, body, response, and replays"},
 			{Action: "wait", Params: []string{"path", "method", "q", "since_id", "timeout_ms"}, Summary: "Block until a matching webhook request arrives"},
-			{Action: "replay", Params: []string{"id", "target_url", "method", "headers", "body"}, Summary: "Replay a captured request to a target URL"},
+			{Action: "replay", Params: []string{"id", "target", "target_id", "target_url", "method", "headers", "body"}, Summary: "Replay a captured request (or 'last') to auto-mapped/named target or URL"},
+			{Action: "targets", Summary: "List saved destination targets and path mappings"},
+			{Action: "save_target", Params: []string{"id", "name", "base_url", "path_prefix", "strip_prefix", "rewrite_prefix", "headers", "is_default", "auto_forward"}, Summary: "Create or update a persisted destination target"},
+			{Action: "delete_target", Params: []string{"id"}, Summary: "Delete a saved target by ID or name"},
+			{Action: "set_default_target", Params: []string{"id"}, Summary: "Set the global default replay target"},
 			{Action: "send_test", Params: []string{"method", "path", "content_type", "headers", "body"}, Summary: "Send a real test HTTP request to the local Webhook Catcher"},
 			{Action: "rules", Summary: "List configured response/fault-injection rules"},
 			{Action: "save_rule", Params: []string{"id", "name", "enabled", "method", "path_pattern", "match_type", "status_code", "body", "delay_ms", "fail_first_n", "fail_status", "echo_field", "forward_url", "secret", "sig_scheme"}, Summary: "Create or update a webhook response rule"},

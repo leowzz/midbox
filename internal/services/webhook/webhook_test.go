@@ -359,3 +359,76 @@ func TestWebhookPersistenceAndEviction(t *testing.T) {
 		t.Fatalf("expected persisted rule after restart, got %+v", rules)
 	}
 }
+
+func TestWebhookTargetsMappingAutoForwardAndReplayLast(t *testing.T) {
+	dir := t.TempDir()
+	var receivedPaths []string
+	var receivedTargetHeader string
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPaths = append(receivedPaths, r.URL.RequestURI())
+		receivedTargetHeader = r.Header.Get("X-Midbox-Target")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(202)
+		_, _ = w.Write([]byte(`{"downstream":"ok"}`))
+	}))
+	defer downstream.Close()
+
+	svc := startTestService(t, dir, map[string]any{"persist": true})
+
+	// 1. Save a mapped target with strip + rewrite + auto_forward + fixed header
+	saveRes, err := svc.Inspect(context.Background(), "save_target", map[string]any{
+		"name":           "Billing API",
+		"base_url":       downstream.URL,
+		"path_prefix":    "/hooks/stripe",
+		"strip_prefix":   "/hooks/stripe",
+		"rewrite_prefix": "/api/v1/webhooks",
+		"headers":        map[string]any{"X-Midbox-Target": "billing"},
+		"is_default":     true,
+		"auto_forward":   true,
+	})
+	if err != nil {
+		t.Fatalf("save_target: %v", err)
+	}
+	savedTarget := saveRes.(map[string]any)["target"].(Target)
+
+	// 2. Incoming request auto-forwards to rewritten path and records matched target
+	resp, err := http.Post("http://"+svc.Addr()+"/hooks/stripe/events?env=dev", "application/json", strings.NewReader(`{"evt":"paid"}`))
+	if err != nil {
+		t.Fatalf("post stripe event: %v", err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 202 || string(b) != `{"downstream":"ok"}` {
+		t.Fatalf("expected auto-forward 202 response, got status=%d body=%q", resp.StatusCode, string(b))
+	}
+	if len(receivedPaths) != 1 || receivedPaths[0] != "/api/v1/webhooks/events?env=dev" || receivedTargetHeader != "billing" {
+		t.Fatalf("unexpected auto-forward delivery: paths=%v hdr=%q", receivedPaths, receivedTargetHeader)
+	}
+
+	// 3. Replay "last" with no target_url resolves mapped target automatically
+	repRes, err := svc.Inspect(context.Background(), "replay", map[string]any{"id": "last"})
+	if err != nil {
+		t.Fatalf("replay last: %v", err)
+	}
+	rep := repRes.(map[string]any)["replay"].(ReplayRecord)
+	if rep.StatusCode != 202 || rep.TargetID != savedTarget.ID || rep.TargetName != "Billing API" {
+		t.Fatalf("unexpected auto-resolved replay: %+v", rep)
+	}
+	if len(receivedPaths) != 2 || receivedPaths[1] != "/api/v1/webhooks/events?env=dev" {
+		t.Fatalf("expected second delivery to rewritten path, got %v", receivedPaths)
+	}
+
+	// 4. Restart and confirm targets.json persisted including last_status
+	if err := svc.Stop(context.Background()); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	svc2 := startTestService(t, dir, map[string]any{"persist": true})
+	tRes, err := svc2.Inspect(context.Background(), "targets", nil)
+	if err != nil {
+		t.Fatalf("targets after restart: %v", err)
+	}
+	targets := tRes.(map[string]any)["targets"].([]Target)
+	if len(targets) != 1 || targets[0].Name != "Billing API" || targets[0].LastStatus != 202 || !targets[0].IsDefault {
+		t.Fatalf("expected persisted target with last_status=202, got %+v", targets)
+	}
+}

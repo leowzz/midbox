@@ -3,8 +3,8 @@ import { RotateCcw, Send, Trash2 } from "lucide-react";
 import { Button, Modal, SlideDrawer } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { webhookMessages } from "@/i18n/workbenches/webhook";
-import type { WebhookRequestDetail } from "./types";
-import { parseHeaderLines } from "./utils";
+import type { WebhookRequestDetail, WebhookTarget } from "./types";
+import { buildTargetUrlPreview, parseHeaderLines } from "./utils";
 
 export interface SendTestWebhookPayload {
   method: string;
@@ -140,26 +140,33 @@ export function SendTestWebhookDrawer({ open, baseUrl, onSend, onClose }: SendTe
 
 export interface ReplayPayload {
   id: string;
+  target_id?: string;
   target_url: string;
   method: string;
   headers: Record<string, string>;
   body: string;
+  save_as_target?: boolean;
+  save_target_name?: string;
 }
 
 interface ReplayDrawerProps {
   open: boolean;
   detail: WebhookRequestDetail | null;
+  targets: WebhookTarget[];
   onReplay: (payload: ReplayPayload) => Promise<void>;
   onClose: () => void;
 }
 
-export function ReplayWebhookDrawer({ open, detail, onReplay, onClose }: ReplayDrawerProps) {
+export function ReplayWebhookDrawer({ open, detail, targets, onReplay, onClose }: ReplayDrawerProps) {
   const { t } = useI18n();
   const wt = useScopedT(webhookMessages);
+  const [selectedTargetId, setSelectedTargetId] = useState("");
   const [targetUrl, setTargetUrl] = useState("http://127.0.0.1:8080");
   const [method, setMethod] = useState("POST");
   const [headersRaw, setHeadersRaw] = useState("");
   const [body, setBody] = useState("");
+  const [saveAsTarget, setSaveAsTarget] = useState(false);
+  const [saveTargetName, setSaveTargetName] = useState("");
   const [replaying, setReplaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -168,13 +175,28 @@ export function ReplayWebhookDrawer({ open, detail, onReplay, onClose }: ReplayD
       setMethod(detail.method || "POST");
       setBody(detail.body_text ?? "");
       setHeadersRaw("");
+      setSaveAsTarget(false);
+      setSaveTargetName("");
       setError(null);
-      setTargetUrl((prev) => {
-        if (prev && prev !== "http://127.0.0.1:8080") return prev;
-        return `http://127.0.0.1:8080${detail.path}${detail.raw_query ? `?${detail.raw_query}` : ""}`;
-      });
+      if (detail.resolved_target) {
+        setSelectedTargetId(detail.resolved_target.target_id ?? "");
+        setTargetUrl(detail.resolved_target.url);
+      } else {
+        setSelectedTargetId("");
+        setTargetUrl(`http://127.0.0.1:8080${detail.path}${detail.raw_query ? `?${detail.raw_query}` : ""}`);
+      }
     }
   }, [open, detail]);
+
+  const handleSelectTarget = (id: string) => {
+    setSelectedTargetId(id);
+    if (!id || !detail) return;
+    const found = targets.find((t) => t.id === id);
+    if (found) {
+      setTargetUrl(buildTargetUrlPreview(found, detail.path, detail.raw_query));
+      setSaveAsTarget(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -189,10 +211,13 @@ export function ReplayWebhookDrawer({ open, detail, onReplay, onClose }: ReplayD
     try {
       await onReplay({
         id: detail.id,
+        target_id: selectedTargetId || undefined,
         target_url: trimmed,
         method,
         headers: parseHeaderLines(headersRaw),
         body,
+        save_as_target: !selectedTargetId && saveAsTarget,
+        save_target_name: saveTargetName.trim() || undefined,
       });
       onClose();
     } catch (err) {
@@ -223,6 +248,25 @@ export function ReplayWebhookDrawer({ open, detail, onReplay, onClose }: ReplayD
         {error && (
           <div className="text-[12.5px] text-err bg-err-soft px-3 py-2 rounded-[7px]">{error}</div>
         )}
+
+        {targets.length > 0 && (
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium text-muted">{wt("replay.selectTarget")}</span>
+            <select
+              value={selectedTargetId}
+              onChange={(e) => handleSelectTarget(e.target.value)}
+              className="field-input text-[12.5px]"
+            >
+              <option value="">{wt("replay.customTarget")}</option>
+              {targets.map((tgt) => (
+                <option key={tgt.id} value={tgt.id}>
+                  {tgt.name} ({tgt.base_url})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         <div className="grid grid-cols-4 gap-2.5">
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-muted">{wt("replay.method")}</span>
@@ -243,12 +287,37 @@ export function ReplayWebhookDrawer({ open, detail, onReplay, onClose }: ReplayD
             <input
               type="text"
               value={targetUrl}
-              onChange={(e) => setTargetUrl(e.target.value)}
+              onChange={(e) => {
+                setTargetUrl(e.target.value);
+                if (selectedTargetId) setSelectedTargetId("");
+              }}
               placeholder="http://127.0.0.1:8080/api/callback"
               className="field-input font-mono text-[12.5px]"
             />
           </label>
         </div>
+
+        {!selectedTargetId && (
+          <div className="flex flex-col gap-2 rounded-[8px] border border-line bg-subtle px-3 py-2">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={saveAsTarget}
+                onChange={(e) => setSaveAsTarget(e.target.checked)}
+              />
+              <span className="text-[12px] text-ink">{wt("replay.saveAsTarget")}</span>
+            </label>
+            {saveAsTarget && (
+              <input
+                type="text"
+                value={saveTargetName}
+                onChange={(e) => setSaveTargetName(e.target.value)}
+                placeholder={wt("replay.saveTargetName")}
+                className="field-input text-[12.5px]"
+              />
+            )}
+          </div>
+        )}
 
         <label className="flex flex-col gap-1">
           <span className="text-[12px] font-medium text-muted">{wt("replay.headers")}</span>
@@ -264,7 +333,7 @@ export function ReplayWebhookDrawer({ open, detail, onReplay, onClose }: ReplayD
         <label className="flex flex-col gap-1">
           <span className="text-[12px] font-medium text-muted">{wt("replay.body")}</span>
           <textarea
-            rows={8}
+            rows={7}
             value={body}
             onChange={(e) => setBody(e.target.value)}
             className="field-input font-mono text-[12px]"

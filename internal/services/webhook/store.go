@@ -39,6 +39,7 @@ type webhookStore struct {
 	bodiesDir   string
 	indexPath   string
 	rulesPath   string
+	targetsPath string
 	persist     bool
 	maxRequests int
 	logger      *core.ServiceLogger
@@ -46,6 +47,7 @@ type webhookStore struct {
 	order        []string // oldest -> newest
 	records      map[string]*storedRecord
 	rules        []*Rule
+	targets      []*Target
 	storageBytes int64
 	idSeq        atomic.Uint64
 
@@ -185,7 +187,12 @@ func (st *webhookStore) ListRequests(f ListFilter) ([]RequestSummary, int, int) 
 			continue
 		}
 		if matchesListFilter(rec.detail, f) {
-			matchedList = append(matchedList, rec.detail.RequestSummary)
+			sum := rec.detail.RequestSummary
+			if mapped, ok := st.matchTargetByPathLocked(sum.Path); ok {
+				sum.MatchedTargetID = mapped.ID
+				sum.MatchedTargetName = mapped.Name
+			}
+			matchedList = append(matchedList, sum)
 		}
 	}
 	matched := len(matchedList)
@@ -211,7 +218,13 @@ func (st *webhookStore) GetRequest(id string) (RequestDetail, []byte, error) {
 	}
 	body := make([]byte, len(rec.rawBody))
 	copy(body, rec.rawBody)
-	return cloneDetail(rec.detail), body, nil
+	d := cloneDetail(rec.detail)
+	if mapped, ok := st.matchTargetByPathLocked(d.Path); ok {
+		d.MatchedTargetID = mapped.ID
+		d.MatchedTargetName = mapped.Name
+	}
+	d.ResolvedTarget = st.resolveTargetLocked(d)
+	return d, body, nil
 }
 
 // AppendReplay records a replay execution onto an existing captured request.
@@ -236,7 +249,13 @@ func (st *webhookStore) AppendReplay(id string, replay ReplayRecord) (RequestDet
 	if st.persist {
 		_ = st.rewriteIndexLocked()
 	}
-	return cloneDetail(rec.detail), nil
+	d := cloneDetail(rec.detail)
+	if mapped, ok := st.matchTargetByPathLocked(d.Path); ok {
+		d.MatchedTargetID = mapped.ID
+		d.MatchedTargetName = mapped.Name
+	}
+	d.ResolvedTarget = st.resolveTargetLocked(d)
+	return d, nil
 }
 
 // DeleteRequest removes a single captured request.
@@ -369,11 +388,11 @@ func (st *webhookStore) ResetRuleHits(id string) (int, error) {
 	return reset, nil
 }
 
-// Stats returns request count, rule count, and estimated storage bytes.
-func (st *webhookStore) Stats() (totalRequests, totalRules int, storageBytes int64) {
+// Stats returns request count, rule count, target count, and estimated storage bytes.
+func (st *webhookStore) Stats() (totalRequests, totalRules, totalTargets int, storageBytes int64) {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
-	return len(st.order), len(st.rules), st.storageBytes
+	return len(st.order), len(st.rules), len(st.targets), st.storageBytes
 }
 
 // Wait blocks until a matching webhook request arrives or ctx expires.
@@ -572,6 +591,10 @@ func cloneDetail(d RequestDetail) RequestDetail {
 	if d.Signature != nil {
 		cp := *d.Signature
 		d.Signature = &cp
+	}
+	if d.ResolvedTarget != nil {
+		cp := *d.ResolvedTarget
+		d.ResolvedTarget = &cp
 	}
 	if len(d.Replays) > 0 {
 		cp := make([]ReplayRecord, len(d.Replays))

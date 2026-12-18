@@ -246,7 +246,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 		return core.ServiceMetrics{}
 	}
 
-	totalReqs, totalRules, storageBytes := store.Stats()
+	totalReqs, totalRules, totalTargets, storageBytes := store.Stats()
 	uptime := int64(0)
 	if s.running.Load() && !startedAt.IsZero() {
 		uptime = int64(time.Since(startedAt).Seconds())
@@ -263,6 +263,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 		Extra: map[string]any{
 			"total_requests":    totalReqs,
 			"total_rules":       totalRules,
+			"total_targets":     totalTargets,
 			"requests_received": handler.requestsReceived.Load(),
 			"max_requests":      maxRequests,
 			"max_body_mb":       maxBodyMB,

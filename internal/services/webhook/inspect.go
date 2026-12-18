@@ -116,6 +116,10 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			return nil, fmt.Errorf("missing id")
 		}
 		targetURL := optString(params, "target_url", "")
+		targetRef := optString(params, "target_id", "")
+		if targetRef == "" {
+			targetRef = optString(params, "target", "")
+		}
 		methodOverride := optString(params, "method", "")
 		headersOverride := optStringMap(params, "headers")
 		var bodyOverride *string
@@ -124,7 +128,14 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 				bodyOverride = &str
 			}
 		}
-		rec, updated, err := handler.ReplayRequest(ctx, id, targetURL, methodOverride, headersOverride, bodyOverride)
+		rec, updated, err := handler.ReplayRequest(ctx, ReplayOptions{
+			ID:              id,
+			TargetIDOrName:  targetRef,
+			TargetURL:       targetURL,
+			MethodOverride:  methodOverride,
+			HeaderOverrides: headersOverride,
+			BodyOverride:    bodyOverride,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +144,49 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			"replay":  rec,
 			"request": updated,
 		}, nil
+
+	case "targets":
+		list := store.ListTargets()
+		return map[string]any{"targets": list, "total": len(list)}, nil
+
+	case "save_target":
+		tgt := parseTargetFromParams(params)
+		saved, err := store.SaveTarget(tgt)
+		if err != nil {
+			return nil, err
+		}
+		handler.totalOps.Add(1)
+		return map[string]any{"status": "saved", "target": saved}, nil
+
+	case "delete_target":
+		idOrName := strings.TrimSpace(optString(params, "id", ""))
+		if idOrName == "" {
+			idOrName = strings.TrimSpace(optString(params, "name", ""))
+		}
+		if idOrName == "" {
+			return nil, fmt.Errorf("missing id")
+		}
+		deleted, err := store.DeleteTarget(idOrName)
+		if err != nil {
+			return nil, err
+		}
+		handler.totalOps.Add(1)
+		return map[string]any{"status": "deleted", "id": idOrName, "deleted": deleted}, nil
+
+	case "set_default_target":
+		idOrName := strings.TrimSpace(optString(params, "id", ""))
+		if idOrName == "" {
+			idOrName = strings.TrimSpace(optString(params, "name", ""))
+		}
+		if idOrName == "" {
+			return nil, fmt.Errorf("missing id")
+		}
+		saved, err := store.SetDefaultTarget(idOrName)
+		if err != nil {
+			return nil, err
+		}
+		handler.totalOps.Add(1)
+		return map[string]any{"status": "updated", "target": saved}, nil
 
 	case "send_test":
 		return s.sendTestRequest(ctx, handler, boundAddr, opts, params)
@@ -195,7 +249,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		return map[string]any{"status": "seeded", "count": len(ids), "ids": ids}, nil
 
 	case "stats":
-		totalReqs, totalRules, storageBytes := store.Stats()
+		totalReqs, totalRules, totalTargets, storageBytes := store.Stats()
 		uptime := int64(0)
 		if !startedAt.IsZero() {
 			uptime = int64(time.Since(startedAt).Seconds())
@@ -203,6 +257,7 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		return map[string]any{
 			"total_requests":       totalReqs,
 			"total_rules":          totalRules,
+			"total_targets":        totalTargets,
 			"storage_bytes":        storageBytes,
 			"connections":          s.conns.Load(),
 			"total_ops":            handler.totalOps.Load(),
@@ -298,14 +353,48 @@ func parseRuleFromParams(params map[string]any) Rule {
 		FailStatus:  optInt(params, "fail_status", 500),
 		FailBody:    optString(params, "fail_body", ""),
 		EchoField:   optString(params, "echo_field", ""),
+		TargetID:    optString(params, "target_id", ""),
 		ForwardURL:  optString(params, "forward_url", ""),
 		Secret:      optString(params, "secret", ""),
 		SigScheme:   optString(params, "sig_scheme", ""),
 	}
 }
 
+func parseTargetFromParams(params map[string]any) Target {
+	return Target{
+		ID:            strings.TrimSpace(optString(params, "id", "")),
+		Name:          optString(params, "name", ""),
+		BaseURL:       optString(params, "base_url", ""),
+		PathPrefix:    optString(params, "path_prefix", ""),
+		StripPrefix:   optString(params, "strip_prefix", ""),
+		RewritePrefix: optString(params, "rewrite_prefix", ""),
+		Headers:       optStringMap(params, "headers"),
+		IsDefault:     optBool(params, "is_default", false),
+		AutoForward:   optBool(params, "auto_forward", false),
+	}
+}
+
 func (s *Service) seedDemo(store *webhookStore, handler *webhookHandler) ([]string, error) {
 	now := time.Now().UTC()
+
+	if len(store.ListTargets()) == 0 {
+		_, _ = store.SaveTarget(Target{
+			Name:          "Billing API",
+			BaseURL:       "http://127.0.0.1:8081",
+			PathPrefix:    "/hooks/stripe",
+			StripPrefix:   "/hooks/stripe",
+			RewritePrefix: "/api/v1/webhooks/stripe",
+			Headers:       map[string]string{"X-Midbox-Target": "billing-api"},
+			IsDefault:     true,
+		})
+		_, _ = store.SaveTarget(Target{
+			Name:          "GitHub Bot",
+			BaseURL:       "http://127.0.0.1:8082",
+			PathPrefix:    "/hooks/github",
+			StripPrefix:   "/hooks/github",
+			RewritePrefix: "/callbacks/github",
+		})
+	}
 
 	if len(store.ListRules()) == 0 {
 		_, _ = store.SaveRule(Rule{
