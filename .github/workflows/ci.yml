@@ -22,6 +22,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check synchronized repository versions
+        run: make version-check
       - name: Check business source file sizes
         run: make check-size
       - name: Check architectural boundaries

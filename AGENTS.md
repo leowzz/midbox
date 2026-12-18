@@ -15,7 +15,7 @@
 | `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`postgres`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`rabbitmq`、`nats`、`otlp`） |
 | `web/src/` | React 19 + TypeScript + Vite + Tailwind 控制台前端（`app/`、`api/`、`components/`、`i18n/`、`workbenches/`） |
 | `test/smoke/` | 真实 wire protocol 端到端冒烟测试（区分内置引擎与托管原生引擎两层） |
-| `scripts/` | 零外部依赖的 Go 工程脚本（`dev-reload.go`、`check-filesize.go`、`check-arch.go`） |
+| `scripts/` | 零外部依赖的 Go 工程脚本（`dev-reload.go`、`check-filesize.go`、`check-arch.go`、`release.go`） |
 | `docs/` | 兼容矩阵（`docs/compatibility.md`）、冒烟规范（`docs/smoke-testing.md`）与专题设计文档 |
 
 ## 2. 硬性约束：单业务源码文件 <= 800 行
@@ -114,8 +114,15 @@ make check-cross
 # 前端 TypeScript 类型检查
 make typecheck-ui
 
-# 完整工程门禁：check-size + check-arch + go vet ./... + check-cross + typecheck-ui
+# 完整工程门禁：version-check + check-size + check-arch + go vet ./... + check-cross + typecheck-ui
 make harness
+
+# 版本一致性检查与语义化发布（自动同步 VERSION / web/package.json / cmd/midbox/main.go，提交并打 annotated tag）
+make version-check
+make release                  # 自动递增 patch（或将 prerelease 转正）
+make release V=0.2.0          # 指定版本号 v0.2.0
+make release V=0.2.0 RC=1     # 预发布 v0.2.0-rc.1
+make release-binaries         # 本地打包 5 平台归档与 SHA256SUMS.txt 至 dist/
 
 # 纯离线 Go 单元测试（不含 test/smoke，含 -race）
 make test-unit
