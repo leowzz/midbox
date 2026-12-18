@@ -21,7 +21,7 @@ const (
 	tracesFileName        = "traces.jsonl"
 	metricsFileName       = "metrics.jsonl"
 	logsFileName          = "logs.jsonl"
-	DefaultRetentionHours = 168 // 7 days
+	DefaultRetentionHours = 6 // 6 hours
 	DefaultRetention      = DefaultRetentionHours * time.Hour
 
 	expireCheckInterval = 30 * time.Second
@@ -55,13 +55,15 @@ type Store struct {
 	lastExpireCheckNano int64
 	closed              bool
 
-	spans           ringBuf[*SpanRecord]
-	spansByTrace    map[string]*ptrQueue[*SpanRecord]
+	spans           ringBuf[compactSpan]
+	spansBaseSeq    uint64
+	spansByTrace    map[traceKey]traceLink
+	customTraces    map[string]traceLink
 	errorSpans      int
 	spansLastTs     int64
 	spansOutOfOrder bool
 
-	metrics              ringBuf[metricPoint]
+	metrics              ringBuf[uint32] // 4-byte seriesID FIFO ring (pointer-free)
 	seriesByName         map[string][]*metricSeriesMeta
 	seriesByKey          map[string]*metricSeriesMeta
 	seriesByID           map[uint32]*metricSeriesMeta
@@ -70,17 +72,21 @@ type Store struct {
 	metricsLastTs        int64
 	metricsOutOfOrder    bool
 
-	resources resourceInterner
-	keyBuf    []byte
-	walBuf    []byte
+	resources     resourceInterner
+	scopes        scopePool
+	spanNames     strPool
+	logComponents strPool
+	keyBuf        []byte
+	walBuf        []byte
+	coldBuf       []byte
 
-	logs           ringBuf[*LogRecord]
+	logs           ringBuf[compactLog]
 	logsLastTs     int64
 	logsOutOfOrder bool
 
-	tracesWAL  walStream[*SpanRecord]
+	tracesWAL  walStream[SpanRecord]
 	metricsWAL walStream[metricPoint]
-	logsWAL    walStream[*LogRecord]
+	logsWAL    walStream[LogRecord]
 }
 
 // OpenStore initializes the telemetry store with the default 7-day rolling retention
@@ -112,17 +118,17 @@ func OpenStoreWithRetention(dataDir string, persist bool, maxSpans, maxMetrics, 
 		maxLogs:              maxLogs,
 		retention:            retention,
 		lastExpireCheckNano:  time.Now().UnixNano(),
-		spans:                newRingBuf[*SpanRecord](maxSpans),
-		spansByTrace:         make(map[string]*ptrQueue[*SpanRecord]),
-		metrics:              newRingBuf[metricPoint](maxMetrics),
+		spans:                newRingBuf[compactSpan](maxSpans),
+		spansByTrace:         make(map[traceKey]traceLink),
+		metrics:              newRingBuf[uint32](maxMetrics),
 		seriesByName:         make(map[string][]*metricSeriesMeta),
 		seriesByKey:          make(map[string]*metricSeriesMeta),
 		seriesByID:           make(map[uint32]*metricSeriesMeta),
 		metricsWrittenSeries: make(map[uint32]struct{}),
-		logs:                 newRingBuf[*LogRecord](maxLogs),
-		tracesWAL:            walStream[*SpanRecord]{signal: "traces", fileName: tracesFileName},
+		logs:                 newRingBuf[compactLog](maxLogs),
+		tracesWAL:            walStream[SpanRecord]{signal: "traces", fileName: tracesFileName},
 		metricsWAL:           walStream[metricPoint]{signal: "metrics", fileName: metricsFileName},
-		logsWAL:              walStream[*LogRecord]{signal: "logs", fileName: logsFileName},
+		logsWAL:              walStream[LogRecord]{signal: "logs", fileName: logsFileName},
 	}
 	if persist && dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -261,7 +267,7 @@ func (s *Store) CompactSync() error {
 		s.mu.Unlock()
 		return nil
 	}
-	if err := compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot(), jsonWALCompactor[*SpanRecord]()); err != nil {
+	if err := compactStreamSyncLocked(s, &s.tracesWAL, s.snapshotSpansLocked(), jsonWALCompactor[SpanRecord]()); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -271,7 +277,7 @@ func (s *Store) CompactSync() error {
 		s.mu.Unlock()
 		return nil
 	}
-	if err := compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot(), s.newMetricsWALCompactor()); err != nil {
+	if err := compactStreamSyncLocked(s, &s.metricsWAL, s.snapshotMetricsLocked(), s.newMetricsWALCompactor()); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -281,7 +287,7 @@ func (s *Store) CompactSync() error {
 		s.mu.Unlock()
 		return nil
 	}
-	err := compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot(), jsonWALCompactor[*LogRecord]())
+	err := compactStreamSyncLocked(s, &s.logsWAL, s.snapshotLogsLocked(), jsonWALCompactor[LogRecord]())
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -371,13 +377,13 @@ func (s *Store) loadAll() error {
 	}
 
 	if expiredTraces > 0 || s.tracesWAL.lines > s.maxSpans*2 {
-		_ = compactStreamSyncLocked(s, &s.tracesWAL, s.spans.Snapshot(), jsonWALCompactor[*SpanRecord]())
+		_ = compactStreamSyncLocked(s, &s.tracesWAL, s.snapshotSpansLocked(), jsonWALCompactor[SpanRecord]())
 	}
 	if legacyMetrics || expiredMetrics > 0 || s.metricsWAL.lines > s.maxMetrics*2 {
-		_ = compactStreamSyncLocked(s, &s.metricsWAL, s.metrics.Snapshot(), s.newMetricsWALCompactor())
+		_ = compactStreamSyncLocked(s, &s.metricsWAL, s.snapshotMetricsLocked(), s.newMetricsWALCompactor())
 	}
 	if expiredLogs > 0 || s.logsWAL.lines > s.maxLogs*2 {
-		_ = compactStreamSyncLocked(s, &s.logsWAL, s.logs.Snapshot(), jsonWALCompactor[*LogRecord]())
+		_ = compactStreamSyncLocked(s, &s.logsWAL, s.snapshotLogsLocked(), jsonWALCompactor[LogRecord]())
 	}
 	return nil
 }
@@ -473,14 +479,16 @@ func (s *Store) Clear(signal string) error {
 			return nil
 		}
 		for i := 0; i < s.spans.Len(); i++ {
-			s.releaseSpanResourcesLocked(s.spans.At(i))
+			s.releaseSpanRefsLocked(s.spans.At(i))
 		}
 		s.spans.Clear()
-		s.spansByTrace = make(map[string]*ptrQueue[*SpanRecord])
+		s.spansBaseSeq = 0
+		s.spansByTrace = make(map[traceKey]traceLink)
+		s.customTraces = nil
 		s.errorSpans = 0
 		s.spansLastTs = 0
 		s.spansOutOfOrder = false
-		if err := compactStreamSyncLocked(s, &s.tracesWAL, nil, jsonWALCompactor[*SpanRecord]()); err != nil {
+		if err := compactStreamSyncLocked(s, &s.tracesWAL, nil, jsonWALCompactor[SpanRecord]()); err != nil {
 			return err
 		}
 	}
@@ -491,6 +499,8 @@ func (s *Store) Clear(signal string) error {
 		}
 		for _, meta := range s.seriesByID {
 			meta.points = ringQueue[seriesPoint]{}
+			meta.hists = ringQueue[*metricHistogram]{}
+			meta.hasHist = false
 			s.resources.release(meta.resEntry)
 		}
 		s.metrics.Clear()
@@ -510,12 +520,12 @@ func (s *Store) Clear(signal string) error {
 			return nil
 		}
 		for i := 0; i < s.logs.Len(); i++ {
-			s.releaseLogResourcesLocked(s.logs.At(i))
+			s.releaseLogRefsLocked(s.logs.At(i))
 		}
 		s.logs.Clear()
 		s.logsLastTs = 0
 		s.logsOutOfOrder = false
-		if err := compactStreamSyncLocked(s, &s.logsWAL, nil, jsonWALCompactor[*LogRecord]()); err != nil {
+		if err := compactStreamSyncLocked(s, &s.logsWAL, nil, jsonWALCompactor[LogRecord]()); err != nil {
 			return err
 		}
 	}
@@ -526,7 +536,7 @@ func (s *Store) Clear(signal string) error {
 func (s *Store) Counts() (spans, traces, metrics, logs int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.spans.Len(), len(s.spansByTrace), s.metrics.Len(), s.logs.Len()
+	return s.spans.Len(), len(s.spansByTrace) + len(s.customTraces), s.metrics.Len(), s.logs.Len()
 }
 
 // StorageBytes returns total bytes persisted in JSONL files.
@@ -552,7 +562,7 @@ func (s *Store) Summary(selfMonitor bool, scrapeIntervalSec int) SummaryResult {
 	}
 	return SummaryResult{
 		Spans:             s.spans.Len(),
-		Traces:            len(s.spansByTrace),
+		Traces:            len(s.spansByTrace) + len(s.customTraces),
 		Metrics:           s.metrics.Len(),
 		MetricSeries:      len(seriesSet),
 		Logs:              s.logs.Len(),
@@ -568,19 +578,15 @@ func (s *Store) Summary(selfMonitor bool, scrapeIntervalSec int) SummaryResult {
 
 func (s *Store) discoveredServicesLocked() []string {
 	set := make(map[string]struct{})
-	for i := 0; i < s.spans.Len(); i++ {
-		if svc := s.spans.At(i).Service; svc != "" {
-			set[svc] = struct{}{}
+	for i := 1; i < len(s.scopes.entries); i++ {
+		e := &s.scopes.entries[i]
+		if e.refCount > 0 && e.service != "" {
+			set[e.service] = struct{}{}
 		}
 	}
 	for _, meta := range s.seriesByID {
 		if meta.Service != "" {
 			set[meta.Service] = struct{}{}
-		}
-	}
-	for i := 0; i < s.logs.Len(); i++ {
-		if svc := s.logs.At(i).Service; svc != "" {
-			set[svc] = struct{}{}
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -596,6 +602,59 @@ func (s *Store) discoveredServicesLocked() []string {
 		}
 		return out[i] < out[j]
 	})
+	return out
+}
+
+func (s *Store) snapshotSpansLocked() []SpanRecord {
+	n := s.spans.Len()
+	if n == 0 {
+		return nil
+	}
+	out := make([]SpanRecord, n)
+	for i := 0; i < n; i++ {
+		out[i] = s.materializeSpanLocked(s.spans.PtrAt(i))
+	}
+	return out
+}
+
+func (s *Store) snapshotMetricsLocked() []metricPoint {
+	n := s.metrics.Len()
+	if n == 0 {
+		return nil
+	}
+	out := make([]metricPoint, 0, n)
+	cursors := make(map[uint32]int, len(s.seriesByID))
+	for i := 0; i < n; i++ {
+		sid := s.metrics.At(i)
+		meta := s.seriesByID[sid]
+		if meta == nil {
+			continue
+		}
+		idx := cursors[sid]
+		cursors[sid] = idx + 1
+		if idx >= meta.points.Len() {
+			continue
+		}
+		sp := meta.points.At(idx)
+		out = append(out, metricPoint{
+			meta:         meta,
+			hist:         meta.histAt(idx),
+			timeUnixNano: sp.timeUnixNano,
+			value:        sp.value,
+		})
+	}
+	return out
+}
+
+func (s *Store) snapshotLogsLocked() []LogRecord {
+	n := s.logs.Len()
+	if n == 0 {
+		return nil
+	}
+	out := make([]LogRecord, n)
+	for i := 0; i < n; i++ {
+		out[i] = s.materializeLogLocked(s.logs.PtrAt(i))
+	}
 	return out
 }
 

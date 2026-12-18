@@ -288,17 +288,23 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 	}
 
 	// Recent midbox traces (newest first).
-	allTraces := make([]TraceSummary, 0, min(len(s.spansByTrace), 64))
-	for traceID, qSpans := range s.spansByTrace {
-		spans := qSpans.Items()
-		if len(spans) == 0 {
+	allTraces := make([]TraceSummary, 0, min(len(s.spansByTrace)+len(s.customTraces), 64))
+	for key, link := range s.spansByTrace {
+		if link.count == 0 {
 			continue
 		}
-		summary, matches := buildTraceSummary(traceID, spans, "midbox", "", "")
+		summary, matches := s.buildTraceSummaryLocked(key, "", link, "midbox", "", "", sinceNs)
 		if !matches {
 			continue
 		}
-		if sinceNs > 0 && summary.EndTimeUnixNano < sinceNs && summary.StartTimeUnixNano < sinceNs {
+		allTraces = append(allTraces, summary)
+	}
+	for tid, link := range s.customTraces {
+		if link.count == 0 {
+			continue
+		}
+		summary, matches := s.buildTraceSummaryLocked(traceKey{}, tid, link, "midbox", "", "", sinceNs)
+		if !matches {
 			continue
 		}
 		allTraces = append(allTraces, summary)
@@ -318,21 +324,19 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 	// Recent midbox logs (newest first).
 	recentLogs := make([]LogRecord, 0, min(s.logs.Len(), recentLimit))
 	for i := s.logs.Len() - 1; i >= 0; i-- {
-		l := s.logs.At(i)
-		if sinceNs > 0 && logTimeNs(l) < sinceNs {
+		cl := s.logs.PtrAt(i)
+		if sinceNs > 0 && compactLogTimeNs(cl) < sinceNs {
 			if !s.logsOutOfOrder {
 				break
 			}
 			continue
 		}
-		if l.Service != "midbox" {
+		if s.scopes.service(cl.scopeID) != "midbox" {
 			continue
 		}
 		totals.MidboxLogs++
 		if len(recentLogs) < recentLimit {
-			cp := *l
-			cp.resEntry = nil
-			recentLogs = append(recentLogs, cp)
+			recentLogs = append(recentLogs, s.materializeLogLocked(cl))
 		}
 	}
 

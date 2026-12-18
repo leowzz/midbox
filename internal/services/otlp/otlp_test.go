@@ -1483,39 +1483,55 @@ func TestOptionDefaultsAndBounds(t *testing.T) {
 	checked := map[string]bool{}
 	for _, opt := range meta.Options {
 		switch opt.Key {
-		case "max_spans", "max_metrics", "max_logs":
+		case "scrape_interval_sec":
 			checked[opt.Key] = true
-			if opt.Default != 50000 {
-				t.Fatalf("option %s default = %v, want 50000", opt.Key, opt.Default)
+			if opt.Default != 20 {
+				t.Fatalf("option scrape_interval_sec default = %v, want 20", opt.Default)
+			}
+		case "retention_hours":
+			checked[opt.Key] = true
+			if opt.Default != 6 {
+				t.Fatalf("option retention_hours default = %v, want 6", opt.Default)
+			}
+		case "max_records":
+			checked[opt.Key] = true
+			if opt.Default != 10000 {
+				t.Fatalf("option max_records default = %v, want 10000", opt.Default)
 			}
 			if !strings.Contains(opt.Description, "100-500000") {
-				t.Fatalf("option %s description %q missing (100-500000)", opt.Key, opt.Description)
+				t.Fatalf("option max_records description %q missing (100-500000)", opt.Description)
+			}
+		case "max_spans", "max_metrics", "max_logs":
+			checked[opt.Key] = true
+			if opt.Default != 0 || opt.OverrideOf != "max_records" {
+				t.Fatalf("option %s default=%v override_of=%q, want default=0 override_of=max_records", opt.Key, opt.Default, opt.OverrideOf)
 			}
 		}
 	}
-	if len(checked) != 3 {
-		t.Fatalf("expected all 3 max_* options in Meta(), found %v", checked)
+	if len(checked) != 6 {
+		t.Fatalf("expected all 6 core options in Meta(), found %v", checked)
 	}
 
-	// Default options on Start() must resolve to 50000.
+	// Default options on Start() must resolve to scrape=20s, retention=6h, caps=(10000,10000,10000).
 	port1 := freePort(t)
 	if err := svc.Start(context.Background(), core.StartOptions{
 		Project: "default",
 		Host:    "127.0.0.1",
 		Port:    port1,
 		DataDir: t.TempDir(),
-		Options: map[string]any{"persist": false},
+		Options: map[string]any{"persist": false, "grpc_port": 0},
 	}); err != nil {
 		t.Fatalf("start with defaults: %v", err)
 	}
-	if svc.maxSpans != 50000 || svc.maxMetrics != 50000 || svc.maxLogs != 50000 {
-		t.Fatalf("default caps = (%d, %d, %d), want (50000, 50000, 50000)", svc.maxSpans, svc.maxMetrics, svc.maxLogs)
+	if svc.scrapeIntervalSec != 20 || svc.retentionHours != 6 || svc.maxSpans != 10000 || svc.maxMetrics != 10000 || svc.maxLogs != 10000 {
+		t.Fatalf("defaults = (scrape=%d, retention=%d, caps=%d/%d/%d), want (20, 6, 10000/10000/10000)",
+			svc.scrapeIntervalSec, svc.retentionHours, svc.maxSpans, svc.maxMetrics, svc.maxLogs)
 	}
 	if err := svc.Stop(context.Background()); err != nil {
 		t.Fatalf("stop default svc: %v", err)
 	}
 
-	// Upper and lower bounds must clamp to [100, 500000].
+	// Shared max_records with selective per-signal override and clamping to [100, 500000].
 	svc2 := New().(*Service)
 	port2 := freePort(t)
 	if err := svc2.Start(context.Background(), core.StartOptions{
@@ -1525,16 +1541,18 @@ func TestOptionDefaultsAndBounds(t *testing.T) {
 		DataDir: t.TempDir(),
 		Options: map[string]any{
 			"persist":     false,
+			"grpc_port":   0,
+			"max_records": 30000,
 			"max_spans":   999999,
-			"max_metrics": 500000,
+			"max_metrics": 0, // inherits max_records (30000)
 			"max_logs":    10,
 		},
 	}); err != nil {
 		t.Fatalf("start with bounded caps: %v", err)
 	}
 	defer func() { _ = svc2.Stop(context.Background()) }()
-	if svc2.maxSpans != 500000 || svc2.maxMetrics != 500000 || svc2.maxLogs != 100 {
-		t.Fatalf("clamped caps = (%d, %d, %d), want (500000, 500000, 100)", svc2.maxSpans, svc2.maxMetrics, svc2.maxLogs)
+	if svc2.maxSpans != 500000 || svc2.maxMetrics != 30000 || svc2.maxLogs != 100 {
+		t.Fatalf("resolved caps = (%d, %d, %d), want (500000, 30000, 100)", svc2.maxSpans, svc2.maxMetrics, svc2.maxLogs)
 	}
 }
 

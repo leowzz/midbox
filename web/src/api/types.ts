@@ -9,6 +9,8 @@ export interface OptionSpec {
   description?: string;
   affects_data_dir?: boolean;
   auto_snapshot_on_change?: boolean;
+  override_of?: string;
+  advanced?: boolean;
 }
 
 export interface ServiceMeta {

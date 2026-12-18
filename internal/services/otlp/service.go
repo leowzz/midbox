@@ -55,6 +55,11 @@ var (
 	_ core.TelemetrySink = (*Service)(nil)
 )
 
+const (
+	DefaultScrapeIntervalSec = 20
+	DefaultMaxRecords        = 10000
+)
+
 // New constructs a new unstarted OTLP Telemetry middleware instance.
 func New() core.Service {
 	return &Service{}
@@ -73,13 +78,6 @@ func (s *Service) Meta() core.ServiceMeta {
 		Description: "Embedded OpenTelemetry OTLP/HTTP & OTLP/gRPC receiver (JSON & Protobuf) with Prometheus Remote Write, Loki Push, and MidBox self-monitoring.",
 		Options: []core.OptionSpec{
 			{
-				Key:         "grpc_port",
-				Label:       "OTLP/gRPC Port",
-				Type:        "int",
-				Default:     DefaultGRPCPort,
-				Description: "TCP port for OTLP/gRPC (HTTP/2 h2c & TLS) receiver (default 4317; 0 disables gRPC).",
-			},
-			{
 				Key:         "self_monitor",
 				Label:       "MidBox Self-Monitoring",
 				Type:        "bool",
@@ -90,36 +88,46 @@ func (s *Service) Meta() core.ServiceMeta {
 				Key:         "scrape_interval_sec",
 				Label:       "Scrape Interval (sec)",
 				Type:        "int",
-				Default:     5,
-				Description: "Interval in seconds (1-300) for scraping MidBox host and middleware metrics.",
+				Default:     DefaultScrapeIntervalSec,
+				Description: "Interval in seconds (1-300; default 20) for scraping MidBox host and middleware metrics.",
+			},
+			{
+				Key:         "max_records",
+				Label:       "Max Records per Signal",
+				Type:        "int",
+				Default:     DefaultMaxRecords,
+				Description: "Default maximum records retained per signal (spans, metric points, logs; 100-500000).",
 			},
 			{
 				Key:         "max_spans",
 				Label:       "Max Spans",
 				Type:        "int",
-				Default:     50000,
-				Description: "Maximum spans retained in memory and compacted WAL (100-500000).",
+				Default:     0,
+				OverrideOf:  "max_records",
+				Description: "Override max spans retained (100-500000; 0 follows Max Records per Signal).",
 			},
 			{
 				Key:         "max_metrics",
 				Label:       "Max Metric Points",
 				Type:        "int",
-				Default:     50000,
-				Description: "Maximum metric data points retained in memory and compacted WAL (100-500000).",
+				Default:     0,
+				OverrideOf:  "max_records",
+				Description: "Override max metric data points retained (100-500000; 0 follows Max Records per Signal).",
 			},
 			{
 				Key:         "max_logs",
 				Label:       "Max Logs",
 				Type:        "int",
-				Default:     50000,
-				Description: "Maximum log records retained in memory and compacted WAL (100-500000).",
+				Default:     0,
+				OverrideOf:  "max_records",
+				Description: "Override max log records retained (100-500000; 0 follows Max Records per Signal).",
 			},
 			{
 				Key:         "retention_hours",
 				Label:       "Retention (hours)",
 				Type:        "int",
 				Default:     DefaultRetentionHours,
-				Description: "Rolling retention period in hours (0-8760; default 168 = 7d, 0 disables time-based expiry).",
+				Description: "Rolling retention period in hours (0-8760; default 6h, 0 disables time-based expiry).",
 			},
 			{
 				Key:         "persist",
@@ -128,8 +136,24 @@ func (s *Service) Meta() core.ServiceMeta {
 				Default:     true,
 				Description: "Persist ingested traces, metrics, and logs to JSONL files in DataDir across restarts.",
 			},
+			{
+				Key:         "grpc_port",
+				Label:       "OTLP/gRPC Port",
+				Type:        "int",
+				Default:     DefaultGRPCPort,
+				Advanced:    true,
+				Description: "TCP port for OTLP/gRPC (HTTP/2 h2c & TLS) receiver (default 4317; 0 disables gRPC).",
+			},
 		},
 	}
+}
+
+func resolveSignalMax(opts map[string]any, key string, fallback int) int {
+	v := optInt(opts, key, 0)
+	if v <= 0 {
+		return fallback
+	}
+	return clampInt(v, 100, 500000)
 }
 
 func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
@@ -142,10 +166,11 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.opts = opts
 	s.grpcPortOpt = clampInt(optInt(opts.Options, "grpc_port", DefaultGRPCPort), 0, 65535)
 	s.selfMonitor = optBool(opts.Options, "self_monitor", true)
-	s.scrapeIntervalSec = clampInt(optInt(opts.Options, "scrape_interval_sec", 5), 1, 300)
-	s.maxSpans = clampInt(optInt(opts.Options, "max_spans", 50000), 100, 500000)
-	s.maxMetrics = clampInt(optInt(opts.Options, "max_metrics", 50000), 100, 500000)
-	s.maxLogs = clampInt(optInt(opts.Options, "max_logs", 50000), 100, 500000)
+	s.scrapeIntervalSec = clampInt(optInt(opts.Options, "scrape_interval_sec", DefaultScrapeIntervalSec), 1, 300)
+	defaultMax := clampInt(optInt(opts.Options, "max_records", DefaultMaxRecords), 100, 500000)
+	s.maxSpans = resolveSignalMax(opts.Options, "max_spans", defaultMax)
+	s.maxMetrics = resolveSignalMax(opts.Options, "max_metrics", defaultMax)
+	s.maxLogs = resolveSignalMax(opts.Options, "max_logs", defaultMax)
 	s.retentionHours = clampInt(optInt(opts.Options, "retention_hours", DefaultRetentionHours), 0, 8760)
 	s.persist = optBool(opts.Options, "persist", true)
 

@@ -213,27 +213,35 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     },
     "otlp.scrape_interval_sec": {
       label: "采集间隔（秒）",
-      description: "采集 MidBox 宿主与各中间件指标的时间间隔（1 - 300 秒）。",
+      description: "采集 MidBox 宿主与各中间件指标的时间间隔（1 - 300 秒，默认 20 秒）。",
+    },
+    "otlp.max_records": {
+      label: "单类最大条数",
+      description: "Span、指标点与日志默认共用的保留上限（100 - 500000，默认 10000）。",
     },
     "otlp.max_spans": {
-      label: "最大 Span 数",
-      description: "内存与压缩 WAL 中保留的最大 Span 数量（100 - 500000）。",
+      label: "Span 上限",
+      description: "留空或填 0 表示跟随单类最大条数（100 - 500000）。",
     },
     "otlp.max_metrics": {
-      label: "最大指标点数",
-      description: "内存与压缩 WAL 中保留的最大指标数据点数（100 - 500000）。",
+      label: "指标点上限",
+      description: "留空或填 0 表示跟随单类最大条数（100 - 500000）。",
     },
     "otlp.max_logs": {
-      label: "最大日志条数",
-      description: "内存与压缩 WAL 中保留的最大日志记录条数（100 - 500000）。",
+      label: "日志上限",
+      description: "留空或填 0 表示跟随单类最大条数（100 - 500000）。",
     },
     "otlp.retention_hours": {
       label: "保留时长（小时）",
-      description: "滚动数据保留时长（0 - 8760 小时；默认 168 即 7 天，0 表示禁用按时间过期）。",
+      description: "滚动数据保留时长（0 - 8760 小时；默认 6 小时，0 表示禁用按时间过期）。",
     },
     "otlp.persist": {
       label: "持久化 JSONL WAL",
       description: "将接收到的链路、指标与日志持久化到 DataDir 下的 JSONL 文件，重启后恢复。",
+    },
+    "otlp.grpc_port": {
+      label: "OTLP/gRPC 端口",
+      description: "OTLP/gRPC（HTTP/2 h2c 与 TLS）监听端口（默认 4317；0 表示禁用 gRPC）。",
     },
 
     // PostgreSQL
@@ -267,17 +275,25 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     },
   },
   en: {
+    "otlp.max_records": {
+      label: "Max Records per Signal",
+      description: "Shared retention cap for spans, metric points, and logs (100 - 500000; default 10000).",
+    },
     "otlp.max_spans": {
-      label: "Max Spans",
-      description: "Maximum spans retained in memory and compacted WAL (100 - 500000).",
+      label: "Spans",
+      description: "Leave blank or 0 to follow Max Records per Signal (100 - 500000).",
     },
     "otlp.max_metrics": {
-      label: "Max Metric Points",
-      description: "Maximum metric data points retained in memory and compacted WAL (100 - 500000).",
+      label: "Metric Points",
+      description: "Leave blank or 0 to follow Max Records per Signal (100 - 500000).",
     },
     "otlp.max_logs": {
-      label: "Max Logs",
-      description: "Maximum log records retained in memory and compacted WAL (100 - 500000).",
+      label: "Logs",
+      description: "Leave blank or 0 to follow Max Records per Signal (100 - 500000).",
+    },
+    "otlp.retention_hours": {
+      label: "Retention (hours)",
+      description: "Rolling retention period in hours (0 - 8760; default 6h, 0 disables time-based expiry).",
     },
     "postgres.version": {
       label: "PostgreSQL Version",

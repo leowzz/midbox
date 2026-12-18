@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeOff, Info, Loader2 } from "lucide-react";
-import type { ServiceSnapshot } from "@/api/types";
+import { ChevronDown, ChevronRight, Eye, EyeOff, Info, Loader2 } from "lucide-react";
+import type { OptionSpec, ServiceSnapshot } from "@/api/types";
 import { Button, SlideDrawer, StatusPill } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { OtlpCapacityCard } from "./OtlpCapacityCard";
@@ -8,6 +8,11 @@ import { OtlpCapacityCard } from "./OtlpCapacityCard";
 function isSecretOption(key: string): boolean {
   const lower = key.toLowerCase();
   return lower.includes("password") || lower.includes("secret") || lower.includes("token");
+}
+
+function isPositiveOverride(val: unknown): boolean {
+  const n = typeof val === "number" ? val : Number(val);
+  return Number.isFinite(n) && n > 0;
 }
 
 export function ServiceConfigDrawer({
@@ -28,6 +33,8 @@ export function ServiceConfigDrawer({
   const [host, setHost] = useState("");
   const [port, setPort] = useState(0);
   const [options, setOptions] = useState<Record<string, unknown>>({});
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -40,25 +47,93 @@ export function ServiceConfigDrawer({
     setPort(service.port);
     setError(null);
     setRevealedSecrets({});
+
+    const specs = service.meta.options ?? [];
     const next: Record<string, unknown> = {};
-    for (const opt of service.meta.options ?? []) {
+    for (const opt of specs) {
       next[opt.key] = service.options?.[opt.key] ?? opt.default ?? "";
     }
+
+    const overridesByParent = new Map<string, OptionSpec[]>();
+    for (const opt of specs) {
+      if (opt.override_of) {
+        const list = overridesByParent.get(opt.override_of) ?? [];
+        list.push(opt);
+        overridesByParent.set(opt.override_of, list);
+      }
+    }
+
+    const nextExpanded: Record<string, boolean> = {};
+    for (const [parentKey, children] of overridesByParent) {
+      const parentSpec = specs.find((s) => s.key === parentKey);
+      const childVals = children.map((c) => Number(next[c.key] ?? 0));
+      const positiveVals = childVals.filter((v) => Number.isFinite(v) && v > 0);
+      const allChildrenSamePositive =
+        positiveVals.length === children.length &&
+        positiveVals.every((v) => v === positiveVals[0]);
+
+      if (
+        allChildrenSamePositive &&
+        parentSpec &&
+        Number(next[parentKey]) === Number(parentSpec.default)
+      ) {
+        // Normalize legacy configs that set all per-signal caps identically into the shared cap.
+        next[parentKey] = positiveVals[0];
+        for (const c of children) {
+          next[c.key] = 0;
+        }
+        nextExpanded[parentKey] = false;
+      } else {
+        const parentVal = Number(next[parentKey] ?? 0);
+        const hasDistinctOverride = children.some((c) => {
+          const v = Number(next[c.key] ?? 0);
+          return Number.isFinite(v) && v > 0 && v !== parentVal;
+        });
+        nextExpanded[parentKey] = hasDistinctOverride;
+      }
+    }
+
+    const hasCustomAdvanced = specs.some(
+      (opt) =>
+        opt.advanced &&
+        !opt.override_of &&
+        String(next[opt.key] ?? "") !== String(opt.default ?? ""),
+    );
+
     setOptions(next);
+    setExpandedOverrides(nextExpanded);
+    setAdvancedOpen(hasCustomAdvanced);
     // Re-initialize only when opening a different service so background polls never wipe edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serviceKey]);
 
   if (!service) return null;
 
+  const specs = service.meta.options ?? [];
+  const overridesByParent = new Map<string, OptionSpec[]>();
+  const primaryOptions: OptionSpec[] = [];
+  const advancedOptions: OptionSpec[] = [];
+
+  for (const opt of specs) {
+    if (opt.override_of) {
+      const list = overridesByParent.get(opt.override_of) ?? [];
+      list.push(opt);
+      overridesByParent.set(opt.override_of, list);
+    } else if (opt.advanced) {
+      advancedOptions.push(opt);
+    } else {
+      primaryOptions.push(opt);
+    }
+  }
+
   const formId = `svc-config-form-${service.meta.type}`;
   const isRunning = service.state === "running";
-  const hasDataDirOptionChanged = (service.meta.options ?? []).some(
+  const hasDataDirOptionChanged = specs.some(
     (opt) =>
       (opt.affects_data_dir || opt.auto_snapshot_on_change) &&
       String(options[opt.key] ?? "") !== String(service.options?.[opt.key] ?? opt.default ?? ""),
   );
-  const hasAutoSnapshotOptionChanged = (service.meta.options ?? []).some(
+  const hasAutoSnapshotOptionChanged = specs.some(
     (opt) =>
       Boolean(opt.auto_snapshot_on_change) &&
       String(options[opt.key] ?? "") !== String(service.options?.[opt.key] ?? opt.default ?? ""),
@@ -78,6 +153,172 @@ export function ServiceConfigDrawer({
     } finally {
       setSaving(false);
     }
+  };
+
+  const renderOption = (opt: OptionSpec) => {
+    const val = options[opt.key];
+    const optLabel = optionLabel(service.meta.type, opt.key, opt.label);
+    const optDesc = optionDescription(service.meta.type, opt.key, opt.description);
+    const overrideChildren = overridesByParent.get(opt.key) ?? [];
+
+    if (opt.type === "bool") {
+      return (
+        <label
+          key={opt.key}
+          className="flex items-start gap-2.5 cursor-pointer p-2.5 rounded-[8px] border border-line bg-subtle"
+        >
+          <input
+            type="checkbox"
+            checked={Boolean(val)}
+            onChange={(e) => setOptions((o) => ({ ...o, [opt.key]: e.target.checked }))}
+            className="w-4 h-4 mt-0.5 accent-accent shrink-0"
+          />
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[12.5px] font-medium text-ink">{optLabel}</span>
+            {optDesc && <span className="text-[11.5px] text-muted">{optDesc}</span>}
+          </span>
+        </label>
+      );
+    }
+    if (opt.type === "select") {
+      return (
+        <label key={opt.key} className="flex flex-col gap-1">
+          <span className="text-[12px] font-medium text-muted">{optLabel}</span>
+          <select
+            value={String(val ?? "")}
+            onChange={(e) => setOptions((o) => ({ ...o, [opt.key]: e.target.value }))}
+            className="field-input"
+          >
+            {(opt.choices ?? []).map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          {optDesc && <span className="text-[11.5px] text-faint">{optDesc}</span>}
+        </label>
+      );
+    }
+
+    const isSecret = opt.type !== "int" && isSecretOption(opt.key);
+    const revealed = Boolean(revealedSecrets[opt.key]);
+    const isExpanded = Boolean(expandedOverrides[opt.key]);
+
+    return (
+      <div key={opt.key} className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={`opt-${opt.key}`} className="text-[12px] font-medium text-muted">
+            {optLabel}
+          </label>
+          {overrideChildren.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isExpanded) {
+                  setOptions((prev) => {
+                    const next = { ...prev };
+                    for (const child of overrideChildren) {
+                      next[child.key] = 0;
+                    }
+                    return next;
+                  });
+                  setExpandedOverrides((prev) => ({ ...prev, [opt.key]: false }));
+                } else {
+                  setExpandedOverrides((prev) => ({ ...prev, [opt.key]: true }));
+                }
+              }}
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted hover:text-ink bg-transparent border-0 p-0 cursor-pointer"
+            >
+              {isExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isExpanded ? t("modal.useSharedDefault") : t("modal.customizeSeparately")}
+              </span>
+            </button>
+          )}
+        </div>
+        <div className="relative flex items-center">
+          <input
+            id={`opt-${opt.key}`}
+            type={opt.type === "int" ? "number" : isSecret && !revealed ? "password" : "text"}
+            value={String(val ?? "")}
+            onChange={(e) => {
+              setError(null);
+              const nextVal = opt.type === "int" ? Number(e.target.value) : e.target.value;
+              setOptions((o) => {
+                const updated: Record<string, unknown> = { ...o, [opt.key]: nextVal };
+                if (overrideChildren.length > 0 && !isExpanded) {
+                  for (const child of overrideChildren) {
+                    updated[child.key] = 0;
+                  }
+                }
+                return updated;
+              });
+            }}
+            className={`field-input font-mono w-full ${isSecret ? "pr-9" : ""}`}
+          />
+          {isSecret && (
+            <button
+              type="button"
+              onClick={() =>
+                setRevealedSecrets((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
+              }
+              aria-label={
+                revealed
+                  ? t("modal.hideField", { label: optLabel })
+                  : t("modal.showField", { label: optLabel })
+              }
+              title={revealed ? t("modal.hideValue") : t("modal.showValue")}
+              className="absolute right-2 p-1 rounded text-faint hover:text-ink bg-transparent border-0 cursor-pointer"
+            >
+              {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+        {optDesc && <span className="text-[11.5px] text-faint">{optDesc}</span>}
+
+        {overrideChildren.length > 0 && isExpanded && (
+          <div
+            className={`grid gap-2 pt-1.5 pl-2.5 border-l-2 border-line ${
+              overrideChildren.length === 3 ? "grid-cols-3" : "grid-cols-2"
+            }`}
+          >
+            {overrideChildren.map((child) => {
+              const childVal = options[child.key];
+              const childLabel = optionLabel(service.meta.type, child.key, child.label);
+              const hasOverride = isPositiveOverride(childVal);
+              return (
+                <label key={child.key} className="flex flex-col gap-1 min-w-0">
+                  <span className="text-[11.5px] font-medium text-muted truncate">
+                    {childLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder={t("modal.followDefaultPlaceholder", {
+                      value: String(val ?? opt.default ?? ""),
+                    })}
+                    value={hasOverride ? String(childVal) : ""}
+                    onChange={(e) => {
+                      setError(null);
+                      const raw = e.target.value.trim();
+                      setOptions((o) => ({
+                        ...o,
+                        [child.key]: raw === "" ? 0 : Number(raw),
+                      }));
+                    }}
+                    className="field-input font-mono w-full"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -170,93 +411,47 @@ export function ServiceConfigDrawer({
           </div>
         </div>
 
-        {(service.meta.options ?? []).length > 0 && (
+        {specs.length > 0 && (
           <div className="flex flex-col gap-3 pt-3 border-t border-line">
             <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-faint">
               {t("modal.engineOptions")}
             </div>
-            {(service.meta.options ?? []).map((opt) => {
-              const val = options[opt.key];
-              const optLabel = optionLabel(service.meta.type, opt.key, opt.label);
-              const optDesc = optionDescription(service.meta.type, opt.key, opt.description);
-              if (opt.type === "bool") {
-                return (
-                  <label
-                    key={opt.key}
-                    className="flex items-start gap-2.5 cursor-pointer p-2.5 rounded-[8px] border border-line bg-subtle"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(val)}
-                      onChange={(e) => setOptions((o) => ({ ...o, [opt.key]: e.target.checked }))}
-                      className="w-4 h-4 mt-0.5 accent-accent shrink-0"
-                    />
-                    <span className="flex flex-col gap-0.5 min-w-0">
-                      <span className="text-[12.5px] font-medium text-ink">{optLabel}</span>
-                      {optDesc && <span className="text-[11.5px] text-muted">{optDesc}</span>}
-                    </span>
-                  </label>
-                );
-              }
-              if (opt.type === "select") {
-                return (
-                  <label key={opt.key} className="flex flex-col gap-1">
-                    <span className="text-[12px] font-medium text-muted">{optLabel}</span>
-                    <select
-                      value={String(val ?? "")}
-                      onChange={(e) => setOptions((o) => ({ ...o, [opt.key]: e.target.value }))}
-                      className="field-input"
-                    >
-                      {(opt.choices ?? []).map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                    {optDesc && <span className="text-[11.5px] text-faint">{optDesc}</span>}
-                  </label>
-                );
-              }
-              const isSecret = opt.type !== "int" && isSecretOption(opt.key);
-              const revealed = Boolean(revealedSecrets[opt.key]);
-              return (
-                <label key={opt.key} className="flex flex-col gap-1">
-                  <span className="text-[12px] font-medium text-muted">{optLabel}</span>
-                  <div className="relative flex items-center">
-                    <input
-                      type={opt.type === "int" ? "number" : isSecret && !revealed ? "password" : "text"}
-                      value={String(val ?? "")}
-                      onChange={(e) => {
-                        setError(null);
-                        setOptions((o) => ({
-                          ...o,
-                          [opt.key]: opt.type === "int" ? Number(e.target.value) : e.target.value,
-                        }));
-                      }}
-                      className={`field-input font-mono w-full ${isSecret ? "pr-9" : ""}`}
-                    />
-                    {isSecret && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setRevealedSecrets((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
-                        }
-                        aria-label={
-                          revealed
-                            ? t("modal.hideField", { label: optLabel })
-                            : t("modal.showField", { label: optLabel })
-                        }
-                        title={revealed ? t("modal.hideValue") : t("modal.showValue")}
-                        className="absolute right-2 p-1 rounded text-faint hover:text-ink bg-transparent border-0 cursor-pointer"
-                      >
-                        {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      </button>
+            {primaryOptions.map(renderOption)}
+
+            {advancedOptions.length > 0 && (
+              <div className="flex flex-col gap-2.5 rounded-[8px] border border-line bg-subtle/60 px-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className="flex items-center justify-between gap-2 w-full bg-transparent border-0 p-0 cursor-pointer text-left"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-muted hover:text-ink">
+                    {advancedOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
                     )}
+                    <span>{t("modal.advancedOptions")}</span>
+                  </span>
+                  {!advancedOpen && (
+                    <span className="text-[11px] font-mono tnum text-faint truncate">
+                      {advancedOptions
+                        .map(
+                          (opt) =>
+                            `${optionLabel(service.meta.type, opt.key, opt.label)}: ${String(options[opt.key] ?? opt.default ?? "")}`,
+                        )
+                        .join(" · ")}
+                    </span>
+                  )}
+                </button>
+                {advancedOpen && (
+                  <div className="flex flex-col gap-3 pt-1">
+                    {advancedOptions.map(renderOption)}
                   </div>
-                  {optDesc && <span className="text-[11.5px] text-faint">{optDesc}</span>}
-                </label>
-              );
-            })}
+                )}
+              </div>
+            )}
+
             {service.meta.type === "otlp" && (
               <OtlpCapacityCard options={options} runningServiceCount={runningServiceCount} />
             )}

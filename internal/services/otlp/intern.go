@@ -74,12 +74,11 @@ type metricHistogram struct {
 }
 
 // metricSeriesMeta holds immutable metadata shared by all points belonging to one
-// metric series. All fields except refCount are immutable after creation so background
-// WAL compaction goroutines can read them safely without holding Store.mu.
-// seriesPoint is a compact 24-byte value struct stored in each metricSeriesMeta's
-// per-series ringQueue, avoiding repeated meta pointers and enabling O(limit) tail reads.
+// metric series. All fields except refCount/points/hists are immutable after creation
+// so background WAL compaction goroutines can read them safely without holding Store.mu.
+// seriesPoint is a pointer-free 16-byte value struct stored in each metricSeriesMeta's
+// per-series ringQueue, keeping gauge/sum series 100% GC-noscan and enabling O(limit) tail reads.
 type seriesPoint struct {
-	hist         *metricHistogram // nil for gauge/sum
 	timeUnixNano int64
 	value        float64
 }
@@ -102,12 +101,55 @@ type metricSeriesMeta struct {
 	refCount           int
 
 	points     ringQueue[seriesPoint]
+	hists      ringQueue[*metricHistogram] // lazily allocated only if a histogram point arrives
+	hasHist    bool
 	lastTs     int64
 	outOfOrder bool
 }
 
-// metricPoint is a compact 32-byte value struct stored directly in ringBuf[metricPoint]
-// for global FIFO eviction, avoiding per-point heap allocations and attribute maps.
+func (m *metricSeriesMeta) pushPoint(ts int64, val float64, hist *metricHistogram) {
+	if m.points.Len() > 0 && ts < m.lastTs {
+		m.outOfOrder = true
+	} else {
+		m.lastTs = ts
+	}
+	if hist != nil && !m.hasHist {
+		m.hasHist = true
+		for i := 0; i < m.points.Len(); i++ {
+			m.hists.Push(nil)
+		}
+	}
+	m.points.Push(seriesPoint{timeUnixNano: ts, value: val})
+	if m.hasHist {
+		m.hists.Push(hist)
+	}
+}
+
+func (m *metricSeriesMeta) popFrontPoint() {
+	m.points.PopFront()
+	if m.hasHist {
+		m.hists.PopFront()
+	}
+	if m.points.Len() == 0 {
+		m.lastTs = 0
+		m.outOfOrder = false
+		if m.hasHist {
+			m.hists = ringQueue[*metricHistogram]{}
+			m.hasHist = false
+		}
+	}
+}
+
+func (m *metricSeriesMeta) histAt(i int) *metricHistogram {
+	if !m.hasHist || i < 0 || i >= m.hists.Len() {
+		return nil
+	}
+	return m.hists.At(i)
+}
+
+// metricPoint is a transient value struct used for WAL append/compaction snapshots
+// and query sorting; steady-state memory stores only 4-byte seriesIDs in Store.metrics
+// and 16-byte pointer-free seriesPoints in metricSeriesMeta.points.
 type metricPoint struct {
 	meta         *metricSeriesMeta
 	hist         *metricHistogram // nil for gauge/sum
@@ -251,52 +293,12 @@ func (s *Store) releaseSeriesLocked(meta *metricSeriesMeta) {
 			}
 		}
 		meta.points = ringQueue[seriesPoint]{}
+		meta.hists = ringQueue[*metricHistogram]{}
+		meta.hasHist = false
 		meta.lastTs = 0
 		meta.outOfOrder = false
 		s.resources.release(meta.resEntry)
 	}
-}
-
-func (s *Store) internSpanMetadataLocked(rec *SpanRecord) {
-	rec.Name = internStr(rec.Name)
-	rec.Kind = internStr(rec.Kind)
-	rec.Service = internStr(rec.Service)
-	rec.ScopeName = internStr(rec.ScopeName)
-	rec.StatusCode = internStr(rec.StatusCode)
-	rec.resEntry = s.resources.intern(rec.ResourceAttributes, &s.keyBuf)
-	if rec.resEntry != nil {
-		rec.ResourceAttributes = rec.resEntry.attrs
-	} else {
-		rec.ResourceAttributes = nil
-	}
-}
-
-func (s *Store) releaseSpanResourcesLocked(old *SpanRecord) {
-	if old == nil || old.resEntry == nil {
-		return
-	}
-	s.resources.release(old.resEntry)
-	old.resEntry = nil
-}
-
-func (s *Store) internLogMetadataLocked(rec *LogRecord) {
-	rec.Service = internStr(rec.Service)
-	rec.ScopeName = internStr(rec.ScopeName)
-	rec.SeverityText = internStr(rec.SeverityText)
-	rec.resEntry = s.resources.intern(rec.ResourceAttributes, &s.keyBuf)
-	if rec.resEntry != nil {
-		rec.ResourceAttributes = rec.resEntry.attrs
-	} else {
-		rec.ResourceAttributes = nil
-	}
-}
-
-func (s *Store) releaseLogResourcesLocked(old *LogRecord) {
-	if old == nil || old.resEntry == nil {
-		return
-	}
-	s.resources.release(old.resEntry)
-	old.resEntry = nil
 }
 
 func appendSeriesKey(dst []byte, rec MetricRecord) []byte {

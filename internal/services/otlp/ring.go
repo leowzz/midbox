@@ -31,6 +31,12 @@ func (r *ringBuf[T]) At(i int) T {
 	return r.buf[(r.head+i)%len(r.buf)]
 }
 
+// PtrAt returns a pointer to the element at logical index i (0 = oldest, Len()-1 = newest).
+// The pointer is valid only until the next mutating call on r.
+func (r *ringBuf[T]) PtrAt(i int) *T {
+	return &r.buf[(r.head+i)%len(r.buf)]
+}
+
 // Push appends v to the back of the ring in O(1) time (amortized during lazy growth,
 // strict O(1) with zero allocations once backing slice reaches maxCap).
 // When the ring is already full, it overwrites and returns the evicted oldest element.
@@ -94,8 +100,31 @@ func (r *ringBuf[T]) PopFront() (T, bool) {
 	r.count--
 	if r.count == 0 {
 		r.head = 0
+		if len(r.buf) >= 4096 {
+			r.buf = nil
+		}
+	} else {
+		r.maybeShrink()
 	}
 	return v, true
+}
+
+func (r *ringBuf[T]) maybeShrink() {
+	if len(r.buf) < 4096 || r.count*4 > len(r.buf) {
+		return
+	}
+	newCap := len(r.buf) / 2
+	if newCap < 1024 {
+		newCap = 1024
+	}
+	nb := make([]T, newCap)
+	first := min(r.count, len(r.buf)-r.head)
+	copy(nb, r.buf[r.head:r.head+first])
+	if first < r.count {
+		copy(nb[first:], r.buf[:r.count-first])
+	}
+	r.buf = nb
+	r.head = 0
 }
 
 // Snapshot returns a contiguous copy of all elements ordered oldest to newest.
@@ -155,6 +184,11 @@ func (r *ringBuf[T]) Compact(keep func(T) bool, onRemove func(T)) int {
 		r.count = kept
 		if r.count == 0 {
 			r.head = 0
+			if len(r.buf) >= 4096 {
+				r.buf = nil
+			}
+		} else {
+			r.maybeShrink()
 		}
 	}
 	return removed
@@ -294,13 +328,20 @@ func (q *ringQueue[T]) Push(v T) {
 }
 
 func (q *ringQueue[T]) grow() {
-	newCap := len(q.buf) * 2
-	if newCap == 0 {
+	n := len(q.buf)
+	var newCap int
+	switch {
+	case n == 0:
 		newCap = 8
+	case n < 1024:
+		newCap = n * 2
+	default:
+		// 1.5x growth for large series limits average slack to ~20% instead of ~33-50%.
+		newCap = n + n/2
 	}
 	nb := make([]T, newCap)
 	if q.count > 0 {
-		first := min(q.count, len(q.buf)-q.head)
+		first := min(q.count, n-q.head)
 		copy(nb, q.buf[q.head:q.head+first])
 		if first < q.count {
 			copy(nb[first:], q.buf[:q.count-first])
@@ -308,6 +349,93 @@ func (q *ringQueue[T]) grow() {
 	}
 	q.buf = nb
 	q.head = 0
+}
+
+// Front returns the oldest element in O(1) time.
+func (q *ringQueue[T]) Front() (T, bool) {
+	var zero T
+	if q == nil || q.count == 0 {
+		return zero, false
+	}
+	return q.buf[q.head], true
+}
+
+// At returns the element at logical index i (0 = oldest, Len()-1 = newest).
+func (q *ringQueue[T]) At(i int) T {
+	return q.buf[(q.head+i)%len(q.buf)]
+}
+
+// PopFront removes and returns the oldest element in O(1) time.
+func (q *ringQueue[T]) PopFront() (T, bool) {
+	var zero T
+	if q == nil || q.count == 0 {
+		return zero, false
+	}
+	v := q.buf[q.head]
+	q.buf[q.head] = zero
+	q.head++
+	if q.head == len(q.buf) {
+		q.head = 0
+	}
+	q.count--
+	if q.count == 0 {
+		q.head = 0
+		if len(q.buf) >= 256 {
+			q.buf = nil
+		}
+	} else {
+		q.maybeShrink()
+	}
+	return v, true
+}
+
+// Compact retains elements satisfying keep in FIFO order and returns the number removed.
+func (q *ringQueue[T]) Compact(keep func(i int, v T) bool) int {
+	if q == nil || q.count == 0 {
+		return 0
+	}
+	n := len(q.buf)
+	kept := 0
+	removed := 0
+	for i := 0; i < q.count; i++ {
+		readIdx := q.head + i
+		if readIdx >= n {
+			readIdx -= n
+		}
+		v := q.buf[readIdx]
+		if keep(i, v) {
+			if kept != i {
+				writeIdx := q.head + kept
+				if writeIdx >= n {
+					writeIdx -= n
+				}
+				q.buf[writeIdx] = v
+			}
+			kept++
+		} else {
+			removed++
+		}
+	}
+	if removed > 0 {
+		var zero T
+		for i := kept; i < q.count; i++ {
+			idx := q.head + i
+			if idx >= n {
+				idx -= n
+			}
+			q.buf[idx] = zero
+		}
+		q.count = kept
+		if q.count == 0 {
+			q.head = 0
+			if len(q.buf) >= 256 {
+				q.buf = nil
+			}
+		} else {
+			q.maybeShrink()
+		}
+	}
+	return removed
 }
 
 // Segments returns up to two contiguous slices covering all active elements in FIFO order.

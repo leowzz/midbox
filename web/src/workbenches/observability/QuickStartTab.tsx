@@ -159,7 +159,7 @@ sdk.start();`,
           <div className="flex items-center gap-3 text-[12px] font-mono tnum text-muted flex-wrap">
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5" />
-              {wt("quickstart.scrapeInterval", { sec: summary?.scrape_interval_sec ?? 5 })}
+              {wt("quickstart.scrapeInterval", { sec: summary?.scrape_interval_sec ?? 20 })}
             </span>
             <span>·</span>
             <span>

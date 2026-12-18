@@ -325,7 +325,7 @@ export function DashboardPage({
     data?.scrape_interval_sec ||
     Number(otlp?.metrics?.extra?.scrape_interval_sec) ||
     Number(otlp?.options?.scrape_interval_sec) ||
-    5;
+    20;
   const retentionHours =
     data?.retention_hours !== undefined
       ? data.retention_hours
@@ -333,7 +333,7 @@ export function DashboardPage({
         ? Number(otlp.metrics.extra.retention_hours)
         : otlp?.options?.retention_hours !== undefined
           ? Number(otlp.options.retention_hours)
-          : 168;
+          : 6;
   const otlpAddr = data?.otlp_addr || (otlp ? `${otlp.host}:${otlp.port}` : "127.0.0.1:4318");
 
   const totals = data?.totals;

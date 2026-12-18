@@ -26,6 +26,8 @@ type OptionSpec struct {
 	Description          string   `json:"description,omitempty"`
 	AffectsDataDir       bool     `json:"affects_data_dir,omitempty"`
 	AutoSnapshotOnChange bool     `json:"auto_snapshot_on_change,omitempty"`
+	OverrideOf           string   `json:"override_of,omitempty"`
+	Advanced             bool     `json:"advanced,omitempty"`
 }
 
 // ServiceMeta describes static metadata for a registered middleware plugin.

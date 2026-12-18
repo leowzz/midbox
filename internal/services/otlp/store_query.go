@@ -1,6 +1,7 @@
 package otlp
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -21,17 +22,23 @@ func (s *Store) QueryTraces(service, status, q string, limit int, sinceNs int64)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	all := make([]TraceSummary, 0, len(s.spansByTrace))
-	for traceID, qSpans := range s.spansByTrace {
-		spans := qSpans.Items()
-		if len(spans) == 0 {
+	all := make([]TraceSummary, 0, min(len(s.spansByTrace)+len(s.customTraces), 256))
+	for key, link := range s.spansByTrace {
+		if link.count == 0 {
 			continue
 		}
-		summary, matches := buildTraceSummary(traceID, spans, service, status, qLower)
+		summary, matches := s.buildTraceSummaryLocked(key, "", link, service, status, qLower, sinceNs)
 		if !matches {
 			continue
 		}
-		if sinceNs > 0 && summary.EndTimeUnixNano < sinceNs && summary.StartTimeUnixNano < sinceNs {
+		all = append(all, summary)
+	}
+	for tid, link := range s.customTraces {
+		if link.count == 0 {
+			continue
+		}
+		summary, matches := s.buildTraceSummaryLocked(traceKey{}, tid, link, service, status, qLower, sinceNs)
+		if !matches {
 			continue
 		}
 		all = append(all, summary)
@@ -55,63 +62,92 @@ func (s *Store) QueryTraces(service, status, q string, limit int, sinceNs int64)
 	}
 }
 
-func buildTraceSummary(traceID string, spans []*SpanRecord, filterService, filterStatus, qLower string) (TraceSummary, bool) {
+func (s *Store) buildTraceSummaryLocked(key traceKey, customTraceID string, link traceLink, filterService, filterStatus, qLower string, sinceNs int64) (TraceSummary, bool) {
 	var minStart, maxEnd int64
-	var root *SpanRecord
+	var root *compactSpan
+	var firstSpan *compactSpan
 	errCount := 0
 	var firstSvc string
 	var svcSet map[string]struct{}
 	hasFilterSvc := filterService == ""
-	matchesQ := qLower == "" || strings.Contains(strings.ToLower(traceID), qLower)
+	matchesQ := qLower == ""
 
-	for i, sp := range spans {
-		if i == 0 || sp.StartTimeUnixNano < minStart {
-			minStart = sp.StartTimeUnixNano
+	var traceID string
+	if !matchesQ {
+		if customTraceID != "" {
+			traceID = customTraceID
+		} else {
+			traceID = traceKeyToString(key)
 		}
-		if i == 0 || sp.EndTimeUnixNano > maxEnd {
-			maxEnd = sp.EndTimeUnixNano
+		if strings.Contains(strings.ToLower(traceID), qLower) {
+			matchesQ = true
 		}
-		if sp.StatusCode == "ERROR" {
+	}
+
+	seq := link.headSeq
+	count := 0
+	for {
+		idx := int(seq - s.spansBaseSeq)
+		if idx < 0 || idx >= s.spans.Len() {
+			break
+		}
+		sp := s.spans.PtrAt(idx)
+		if count == 0 {
+			firstSpan = sp
+			minStart = sp.startNs
+			maxEnd = sp.endNs
+		} else {
+			if sp.startNs < minStart {
+				minStart = sp.startNs
+			}
+			if sp.endNs > maxEnd {
+				maxEnd = sp.endNs
+			}
+		}
+		count++
+		if sp.statusCode == statusCodeError {
 			errCount++
 		}
-		if sp.Service != "" {
+		svc := s.scopes.service(sp.scopeID)
+		if svc != "" {
 			if firstSvc == "" {
-				firstSvc = sp.Service
-			} else if sp.Service != firstSvc {
+				firstSvc = svc
+			} else if svc != firstSvc {
 				if svcSet == nil {
-					svcSet = map[string]struct{}{firstSvc: {}, sp.Service: {}}
+					svcSet = map[string]struct{}{firstSvc: {}, svc: {}}
 				} else {
-					svcSet[sp.Service] = struct{}{}
+					svcSet[svc] = struct{}{}
 				}
 			}
-			if sp.Service == filterService {
+			if svc == filterService {
 				hasFilterSvc = true
 			}
 		}
-		if sp.ParentSpanID == "" {
-			if root == nil || sp.StartTimeUnixNano < root.StartTimeUnixNano {
+		if !s.spanHasParent(sp) {
+			if root == nil || sp.startNs < root.startNs {
 				root = sp
 			}
 		}
 		if !matchesQ {
-			if strings.Contains(strings.ToLower(sp.Name), qLower) ||
-				strings.Contains(strings.ToLower(sp.Service), qLower) ||
-				strings.Contains(strings.ToLower(sp.StatusMessage), qLower) ||
-				attrsMatchQuery(sp.Attributes, qLower) {
+			name := s.spanNames.get(sp.nameID)
+			if strings.Contains(strings.ToLower(name), qLower) ||
+				strings.Contains(strings.ToLower(svc), qLower) ||
+				strings.Contains(strings.ToLower(coldReadField(sp.cold, coldTagStatusMsg)), qLower) ||
+				coldAttrsMatchQuery(sp.cold, qLower) {
 				matchesQ = true
 			}
 		}
-	}
-	if root == nil {
-		// Fall back to earliest span when root span was evicted or absent.
-		root = spans[0]
-		for _, sp := range spans[1:] {
-			if sp.StartTimeUnixNano < root.StartTimeUnixNano {
-				root = sp
-			}
+		if sp.nextDelta == 0 {
+			break
 		}
+		seq += uint64(sp.nextDelta)
 	}
-
+	if count == 0 {
+		return TraceSummary{}, false
+	}
+	if sinceNs > 0 && maxEnd < sinceNs && minStart < sinceNs {
+		return TraceSummary{}, false
+	}
 	if !hasFilterSvc || !matchesQ {
 		return TraceSummary{}, false
 	}
@@ -121,6 +157,34 @@ func buildTraceSummary(traceID string, spans []*SpanRecord, filterService, filte
 	}
 	if filterStatus == "ok" && hasErr {
 		return TraceSummary{}, false
+	}
+
+	if root == nil {
+		// Fall back to earliest span when root span was evicted or absent.
+		root = firstSpan
+		seq = link.headSeq
+		for {
+			idx := int(seq - s.spansBaseSeq)
+			if idx < 0 || idx >= s.spans.Len() {
+				break
+			}
+			sp := s.spans.PtrAt(idx)
+			if sp.startNs < root.startNs {
+				root = sp
+			}
+			if sp.nextDelta == 0 {
+				break
+			}
+			seq += uint64(sp.nextDelta)
+		}
+	}
+
+	if traceID == "" {
+		if customTraceID != "" {
+			traceID = customTraceID
+		} else {
+			traceID = traceKeyToString(key)
+		}
 	}
 
 	var svcs []string
@@ -146,13 +210,13 @@ func buildTraceSummary(traceID string, spans []*SpanRecord, filterService, filte
 	}
 	return TraceSummary{
 		TraceID:           traceID,
-		Service:           root.Service,
+		Service:           s.scopes.service(root.scopeID),
 		Services:          svcs,
-		RootSpan:          root.Name,
+		RootSpan:          s.spanNames.get(root.nameID),
 		StartTimeUnixNano: minStart,
 		EndTimeUnixNano:   maxEnd,
 		DurationMs:        durMs,
-		SpanCount:         len(spans),
+		SpanCount:         count,
 		ErrorCount:        errCount,
 		HasError:          hasErr,
 		Status:            st,
@@ -168,33 +232,65 @@ func (s *Store) GetTrace(traceID string) (*TraceDetail, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	raw := s.spansByTrace[traceID].Items()
-	if len(raw) == 0 {
+	var (
+		link traceLink
+		ok   bool
+	)
+	if hi, lo, parsed := parseLowerHex128(traceID); parsed && (hi != 0 || lo != 0) {
+		link, ok = s.spansByTrace[makeTraceKey(hi, lo)]
+	}
+	if !ok && len(s.customTraces) > 0 {
+		if l, found := s.customTraces[traceID]; found {
+			link, ok = l, true
+		} else {
+			for k, l := range s.customTraces {
+				if strings.EqualFold(k, traceID) {
+					link, ok = l, true
+					break
+				}
+			}
+		}
+	}
+	if !ok || link.count == 0 {
 		return nil, false
 	}
 
-	copied := make([]SpanRecord, len(raw))
-	byID := make(map[string]int, len(raw))
+	copied := make([]SpanRecord, 0, link.count)
+	byID := make(map[string]int, link.count)
 	svcSet := make(map[string]struct{})
 	var minStart, maxEnd int64
 	hasErr := false
 
-	for i, sp := range raw {
-		copied[i] = *sp
-		copied[i].resEntry = nil
-		byID[sp.SpanID] = i
-		if i == 0 || sp.StartTimeUnixNano < minStart {
-			minStart = sp.StartTimeUnixNano
+	seq := link.headSeq
+	for {
+		idx := int(seq - s.spansBaseSeq)
+		if idx < 0 || idx >= s.spans.Len() {
+			break
 		}
-		if i == 0 || sp.EndTimeUnixNano > maxEnd {
-			maxEnd = sp.EndTimeUnixNano
+		sp := s.spans.PtrAt(idx)
+		rec := s.materializeSpanLocked(sp)
+		i := len(copied)
+		copied = append(copied, rec)
+		byID[rec.SpanID] = i
+		if i == 0 || rec.StartTimeUnixNano < minStart {
+			minStart = rec.StartTimeUnixNano
 		}
-		if sp.StatusCode == "ERROR" {
+		if i == 0 || rec.EndTimeUnixNano > maxEnd {
+			maxEnd = rec.EndTimeUnixNano
+		}
+		if rec.StatusCode == "ERROR" {
 			hasErr = true
 		}
-		if sp.Service != "" {
-			svcSet[sp.Service] = struct{}{}
+		if rec.Service != "" {
+			svcSet[rec.Service] = struct{}{}
 		}
+		if sp.nextDelta == 0 {
+			break
+		}
+		seq += uint64(sp.nextDelta)
+	}
+	if len(copied) == 0 {
+		return nil, false
 	}
 
 	// Build parent -> children adjacency list ordered by StartTimeUnixNano.
@@ -308,18 +404,20 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 				continue
 			}
 			first, second := meta.points.Segments()
+			offset := 0
 			for _, seg := range [2][]seriesPoint{first, second} {
-				for _, sp := range seg {
+				for i, sp := range seg {
 					if sinceNs > 0 && sp.timeUnixNano < sinceNs {
 						continue
 					}
 					pts = append(pts, metricPoint{
 						meta:         meta,
-						hist:         sp.hist,
+						hist:         meta.histAt(offset + i),
 						timeUnixNano: sp.timeUnixNano,
 						value:        sp.value,
 					})
 				}
+				offset += len(seg)
 			}
 		}
 		sort.Slice(pts, func(i, j int) bool {
@@ -349,26 +447,26 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 		}
 	}
 
-	// Catalog mode: group by (service, name) using streaming accumulators without copying points.
+	// Catalog mode: iterate per-series rings directly without global ring indirection.
 	type seriesKey struct {
 		service string
 		name    string
 	}
 	type seriesAcc struct {
-		latest   metricPoint
-		minVal   float64
-		maxVal   float64
-		sum      float64
-		count    int
-		attrSigs map[string]struct{}
+		latestMeta *metricSeriesMeta
+		latestTs   int64
+		latestVal  float64
+		minVal     float64
+		maxVal     float64
+		sum        float64
+		count      int
+		attrSigs   map[string]struct{}
 	}
 	grouped := make(map[seriesKey]*seriesAcc, len(s.seriesByName))
-	for i := 0; i < s.metrics.Len(); i++ {
-		pt := s.metrics.At(i)
-		if sinceNs > 0 && pt.timeUnixNano < sinceNs {
+	for _, m := range s.seriesByID {
+		if m.points.Len() == 0 {
 			continue
 		}
-		m := pt.meta
 		if service != "" && m.Service != service {
 			continue
 		}
@@ -379,45 +477,57 @@ func (s *Store) QueryMetrics(name, service, q string, limit int, sinceNs int64) 
 			continue
 		}
 		k := seriesKey{service: m.Service, name: m.Name}
-		acc := grouped[k]
-		if acc == nil {
-			acc = &seriesAcc{
-				latest:   pt,
-				minVal:   pt.value,
-				maxVal:   pt.value,
-				sum:      pt.value,
-				count:    1,
-				attrSigs: map[string]struct{}{m.AttrSignature: {}},
+		first, second := m.points.Segments()
+		for _, seg := range [2][]seriesPoint{first, second} {
+			for _, sp := range seg {
+				if sinceNs > 0 && sp.timeUnixNano < sinceNs {
+					continue
+				}
+				acc := grouped[k]
+				if acc == nil {
+					acc = &seriesAcc{
+						latestMeta: m,
+						latestTs:   sp.timeUnixNano,
+						latestVal:  sp.value,
+						minVal:     sp.value,
+						maxVal:     sp.value,
+						sum:        sp.value,
+						count:      1,
+						attrSigs:   map[string]struct{}{m.AttrSignature: {}},
+					}
+					grouped[k] = acc
+					continue
+				}
+				acc.attrSigs[m.AttrSignature] = struct{}{}
+				if sp.timeUnixNano > acc.latestTs ||
+					(sp.timeUnixNano == acc.latestTs && m.AttrSignature < acc.latestMeta.AttrSignature) {
+					acc.latestMeta = m
+					acc.latestTs = sp.timeUnixNano
+					acc.latestVal = sp.value
+				}
+				if sp.value < acc.minVal {
+					acc.minVal = sp.value
+				}
+				if sp.value > acc.maxVal {
+					acc.maxVal = sp.value
+				}
+				acc.sum += sp.value
+				acc.count++
 			}
-			grouped[k] = acc
-			continue
 		}
-		acc.attrSigs[m.AttrSignature] = struct{}{}
-		if pt.timeUnixNano > acc.latest.timeUnixNano ||
-			(pt.timeUnixNano == acc.latest.timeUnixNano && m.AttrSignature < acc.latest.meta.AttrSignature) {
-			acc.latest = pt
-		}
-		if pt.value < acc.minVal {
-			acc.minVal = pt.value
-		}
-		if pt.value > acc.maxVal {
-			acc.maxVal = pt.value
-		}
-		acc.sum += pt.value
-		acc.count++
 	}
 
 	series := make([]MetricSeriesSummary, 0, len(grouped))
 	for _, acc := range grouped {
-		lm := acc.latest.meta
+		lm := acc.latestMeta
 		series = append(series, MetricSeriesSummary{
 			Name:               lm.Name,
 			Service:            lm.Service,
 			Type:               lm.Type,
 			Unit:               lm.Unit,
 			Description:        lm.Description,
-			LatestValue:        acc.latest.value,
-			LatestTimeUnixNano: acc.latest.timeUnixNano,
+			LatestValue:        acc.latestVal,
+			LatestTimeUnixNano: acc.latestTs,
 			MinValue:           acc.minVal,
 			MaxValue:           acc.maxVal,
 			AvgValue:           acc.sum / float64(acc.count),
@@ -516,6 +626,7 @@ func (s *Store) QueryLogs(service, component, severity, traceID, q string, limit
 	}
 	service = strings.TrimSpace(service)
 	component = strings.TrimSpace(component)
+	compLower := strings.ToLower(component)
 	severity = strings.ToUpper(strings.TrimSpace(severity))
 	traceID = strings.ToLower(strings.TrimSpace(traceID))
 	qLower := strings.ToLower(strings.TrimSpace(q))
@@ -526,39 +637,38 @@ func (s *Store) QueryLogs(service, component, severity, traceID, q string, limit
 	out := make([]LogRecord, 0, min(s.logs.Len(), limit))
 	total := 0
 	for i := s.logs.Len() - 1; i >= 0; i-- {
-		l := s.logs.At(i)
-		if sinceNs > 0 && logTimeNs(l) < sinceNs {
+		cl := s.logs.PtrAt(i)
+		if sinceNs > 0 && compactLogTimeNs(cl) < sinceNs {
 			if !s.logsOutOfOrder {
 				break
 			}
 			continue
 		}
-		if service != "" && l.Service != service {
+		svc, scopeName, _ := s.scopes.get(cl.scopeID)
+		if service != "" && svc != service {
 			continue
 		}
-		if component != "" && !logMatchesComponent(l, component) {
+		if component != "" && !s.logMatchesComponentLocked(cl, scopeName, component, compLower) {
 			continue
 		}
-		if severity != "" && severity != "ALL" && strings.ToUpper(l.SeverityText) != severity {
+		if severity != "" && severity != "ALL" && strings.ToUpper(decodeSeverityText(cl.severityCode, cl.cold)) != severity {
 			continue
 		}
-		if traceID != "" && l.TraceID != traceID {
+		if traceID != "" && coldReadField(cl.cold, coldTagTraceID) != traceID {
 			continue
 		}
 		if qLower != "" {
-			if !strings.Contains(strings.ToLower(l.Body), qLower) &&
-				!strings.Contains(strings.ToLower(l.Service), qLower) &&
-				!strings.Contains(strings.ToLower(l.ScopeName), qLower) &&
-				!strings.Contains(strings.ToLower(l.TraceID), qLower) &&
-				!attrsMatchQuery(l.Attributes, qLower) {
+			if !strings.Contains(strings.ToLower(cl.body), qLower) &&
+				!strings.Contains(strings.ToLower(svc), qLower) &&
+				!strings.Contains(strings.ToLower(scopeName), qLower) &&
+				!strings.Contains(strings.ToLower(coldReadField(cl.cold, coldTagTraceID)), qLower) &&
+				!coldAttrsMatchQuery(cl.cold, qLower) {
 				continue
 			}
 		}
 		total++
 		if len(out) < limit {
-			cp := *l
-			cp.resEntry = nil
-			out = append(out, cp)
+			out = append(out, s.materializeLogLocked(cl))
 		}
 	}
 
@@ -570,43 +680,43 @@ func (s *Store) QueryLogs(service, component, severity, traceID, q string, limit
 	}
 }
 
-func logComponent(l *LogRecord) string {
-	if l == nil {
-		return ""
-	}
-	for _, key := range []string{"midbox.service", "component", "subsystem"} {
-		if v := attrString(l.Attributes, key); v != "" {
-			return v
-		}
-	}
-	return strings.TrimSpace(l.ScopeName)
-}
-
-func logMatchesComponent(l *LogRecord, component string) bool {
-	if component == "" {
+func (s *Store) logMatchesComponentLocked(cl *compactLog, scopeName, component, compLower string) bool {
+	if strings.EqualFold(s.logComponentStr(cl), component) {
 		return true
 	}
-	if l == nil {
+	if strings.EqualFold(strings.TrimSpace(scopeName), component) {
+		return true
+	}
+	// Check secondary attribute keys (component/subsystem) only if attrsJSON could match.
+	raw := coldReadField(cl.cold, coldTagAttrsJSON)
+	if raw == "" {
+		return false
+	}
+	if !strings.Contains(raw, `\u`) && !strings.Contains(strings.ToLower(raw), compLower) {
+		return false
+	}
+	var attrs map[string]any
+	if err := json.Unmarshal([]byte(raw), &attrs); err != nil {
 		return false
 	}
 	for _, key := range []string{"midbox.service", "component", "subsystem"} {
-		if v := attrString(l.Attributes, key); v != "" && strings.EqualFold(v, component) {
+		if v := attrString(attrs, key); v != "" && strings.EqualFold(v, component) {
 			return true
 		}
 	}
-	return strings.EqualFold(strings.TrimSpace(l.ScopeName), component)
+	return false
 }
 
 func (s *Store) discoveredLogComponentsLocked() []string {
-	seen := make(map[string]string)
-	for i := 0; i < s.logs.Len(); i++ {
-		c := logComponent(s.logs.At(i))
-		if c == "" {
+	seen := make(map[string]string, s.logComponents.len())
+	for i := 1; i < len(s.logComponents.entries); i++ {
+		e := &s.logComponents.entries[i]
+		if e.refCount <= 0 || e.val == "" {
 			continue
 		}
-		key := strings.ToLower(c)
+		key := strings.ToLower(e.val)
 		if _, exists := seen[key]; !exists {
-			seen[key] = c
+			seen[key] = e.val
 		}
 	}
 	out := make([]string, 0, len(seen))

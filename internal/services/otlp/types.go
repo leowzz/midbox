@@ -31,8 +31,6 @@ type SpanRecord struct {
 	Attributes         map[string]any `json:"attributes,omitempty"`
 	ResourceAttributes map[string]any `json:"resource_attributes,omitempty"`
 	Events             []SpanEvent    `json:"events,omitempty"`
-
-	resEntry *resourceEntry // unexported ref-counted handle for shared ResourceAttributes
 }
 
 // MetricRecord is the normalized persisted representation of an OTLP metric data point.
@@ -66,8 +64,6 @@ type LogRecord struct {
 	SpanID               string         `json:"span_id,omitempty"`
 	Attributes           map[string]any `json:"attributes,omitempty"`
 	ResourceAttributes   map[string]any `json:"resource_attributes,omitempty"`
-
-	resEntry *resourceEntry // unexported ref-counted handle for shared ResourceAttributes
 }
 
 // SummaryResult is returned by the `summary` inspector action.

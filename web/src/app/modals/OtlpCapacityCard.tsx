@@ -38,6 +38,12 @@ function formatEstimateDuration(seconds: number, locale: "zh" | "en"): string {
   return hours > 0 ? `≈ ${days}d ${hours}h` : `≈ ${days}d`;
 }
 
+function resolveSignalCap(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(500000, Math.max(100, Math.trunc(n)));
+}
+
 export function OtlpCapacityCard({
   options,
   runningServiceCount,
@@ -48,11 +54,12 @@ export function OtlpCapacityCard({
   const { locale, t } = useI18n();
 
   const selfMonitor = options.self_monitor !== undefined ? Boolean(options.self_monitor) : true;
-  const scrapeIntervalSec = clampOptionInt(options.scrape_interval_sec, 5, 1, 300);
-  const maxSpans = clampOptionInt(options.max_spans, 50000, 100, 500000);
-  const maxMetrics = clampOptionInt(options.max_metrics, 50000, 100, 500000);
-  const maxLogs = clampOptionInt(options.max_logs, 50000, 100, 500000);
-  const retentionHours = clampOptionInt(options.retention_hours, 168, 0, 8760);
+  const scrapeIntervalSec = clampOptionInt(options.scrape_interval_sec, 20, 1, 300);
+  const maxRecords = clampOptionInt(options.max_records, 10000, 100, 500000);
+  const maxSpans = resolveSignalCap(options.max_spans, maxRecords);
+  const maxMetrics = resolveSignalCap(options.max_metrics, maxRecords);
+  const maxLogs = resolveSignalCap(options.max_logs, maxRecords);
+  const retentionHours = clampOptionInt(options.retention_hours, 6, 0, 8760);
 
   const engines = Math.max(1, runningServiceCount);
   const pointsPerScrape = 3 + engines * 6;
@@ -63,7 +70,9 @@ export function OtlpCapacityCard({
   const cappedByMetrics = metricWindowSec < retentionSec;
 
   const estTraces = Math.floor(maxSpans / 5);
-  const peakMemMB = (maxSpans * 0.7 + maxMetrics * 0.35 + maxLogs * 0.5) / 1024;
+  // Based on compact value-struct ring storage (live heap benchmark @ 100k each:
+  // ~208 B/span, ~23 B/metric point, ~176 B/log) with headroom for attributes and GC.
+  const peakMemMB = (maxSpans * 0.24 + maxMetrics * 0.03 + maxLogs * 0.2) / 1024;
   const formattedMemMB =
     peakMemMB >= 100 ? Math.round(peakMemMB).toLocaleString("en-US") : peakMemMB.toFixed(1);
 
