@@ -62,6 +62,7 @@ func TestOperationalTelemetryLogsMockSink(t *testing.T) {
 		Port:    0,
 		DataDir: t.TempDir(),
 		Options: map[string]any{
+			"grpc_port":       0,
 			"self_monitor":    true,
 			"persist":         true,
 			"max_spans":       100,
@@ -218,6 +219,7 @@ func TestOTLPSelfMonitoringNonRecursionAndCleanClearAll(t *testing.T) {
 		Port:    0,
 		DataDir: t.TempDir(),
 		Options: map[string]any{
+			"grpc_port":       0,
 			"self_monitor":    true,
 			"persist":         true,
 			"max_spans":       100,
