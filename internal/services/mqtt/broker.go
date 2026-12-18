@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
@@ -300,6 +302,7 @@ func (c *clientConn) close() {
 type Broker struct {
 	persistRetained bool
 	persistSessions bool
+	logger          *core.ServiceLogger
 
 	router       *TopicRouter
 	retained     *RetainedStore
@@ -339,6 +342,7 @@ type brokerConfig struct {
 	PersistSessions bool
 	RetryInterval   time.Duration
 	ReapInterval    time.Duration
+	Logger          *core.ServiceLogger
 }
 
 func newBroker(cfg brokerConfig) (*Broker, error) {
@@ -357,6 +361,7 @@ func newBroker(cfg brokerConfig) (*Broker, error) {
 	b := &Broker{
 		persistRetained: cfg.PersistRetained,
 		persistSessions: cfg.PersistSessions,
+		logger:          cfg.Logger,
 		router:          NewTopicRouter(),
 		retained:        ret,
 		sessionStore:    NewSessionStore(cfg.DataDir, cfg.PersistSessions),
@@ -420,10 +425,26 @@ func (b *Broker) isClientOnline(clientID string) bool {
 	return ok
 }
 
+func connRemoteAddr(conn net.Conn) string {
+	if conn == nil || conn.RemoteAddr() == nil {
+		return ""
+	}
+	return conn.RemoteAddr().String()
+}
+
+func (b *Broker) logProtocolError(clientID, remoteAddr, msg, errStr string) {
+	b.logger.WarnLimited("protocol.error", msg, map[string]any{
+		"client_id":   clientID,
+		"remote_addr": remoteAddr,
+		"err":         errStr,
+	})
+}
+
 func (b *Broker) handleRawConn(raw net.Conn) {
 	br := bufio.NewReaderSize(raw, 32*1024)
 	transport := "tcp"
 	conn := raw
+	remoteAddr := connRemoteAddr(raw)
 
 	// Auto-detect HTTP WebSocket upgrade ("GET ") on the same TCP listener.
 	_ = raw.SetReadDeadline(time.Now().Add(15 * time.Second))
@@ -436,6 +457,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		wsc, err := upgradeWebSocket(raw, br)
 		if err != nil {
 			b.errorCount.Add(1)
+			b.logProtocolError("", remoteAddr, "MQTT websocket upgrade failed", err.Error())
 			_ = raw.Close()
 			return
 		}
@@ -459,18 +481,21 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 	if err != nil {
 		if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 			b.errorCount.Add(1)
+			b.logProtocolError("", remoteAddr, "MQTT failed reading CONNECT packet", err.Error())
 		}
 		return
 	}
 	connectPkt, ok := firstPkt.(*ConnectPacket)
 	if !ok {
 		b.errorCount.Add(1)
+		b.logProtocolError("", remoteAddr, "MQTT first packet must be CONNECT", fmt.Sprintf("unexpected packet type %d", firstPkt.Type()))
 		return
 	}
 
 	c.protoVersion = connectPkt.ProtocolVersion
 	if connectPkt.ProtocolName != "MQTT" && connectPkt.ProtocolName != "MQIsdp" {
 		b.errorCount.Add(1)
+		b.logProtocolError(connectPkt.ClientID, remoteAddr, "MQTT invalid protocol name", fmt.Sprintf("invalid protocol name %q", connectPkt.ProtocolName))
 		return
 	}
 	if connectPkt.ProtocolVersion != Proto311 && connectPkt.ProtocolVersion != Proto5 {
@@ -483,6 +508,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		}
 		_ = c.sendSync(&ConnAckPacket{ReasonCode: rc})
 		b.errorCount.Add(1)
+		b.logProtocolError(connectPkt.ClientID, remoteAddr, "MQTT unsupported protocol version", fmt.Sprintf("unsupported protocol version %d", connectPkt.ProtocolVersion))
 		return
 	}
 
@@ -496,6 +522,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		if c.protoVersion == Proto311 && !connectPkt.CleanStart {
 			_ = c.sendSync(&ConnAckPacket{ReasonCode: V3ConnIdentifierRejected})
 			b.errorCount.Add(1)
+			b.logProtocolError("", remoteAddr, "MQTT empty client_id rejected with CleanSession=0", "empty client_id requires CleanSession=1 in MQTT 3.1.1")
 			return
 		}
 		clientID = generateClientID()
@@ -509,6 +536,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		if *connectPkt.Props.ReceiveMaximum == 0 {
 			_ = c.sendSync(&ConnAckPacket{ReasonCode: ReasonProtocolError})
 			b.errorCount.Add(1)
+			b.logProtocolError(clientID, remoteAddr, "MQTT invalid ReceiveMaximum=0 in CONNECT", "receive maximum must not be 0")
 			return
 		}
 		c.receiveMaximum = *connectPkt.Props.ReceiveMaximum
@@ -522,6 +550,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 			}
 			_ = c.sendSync(&ConnAckPacket{ReasonCode: rc})
 			b.errorCount.Add(1)
+			b.logProtocolError(clientID, remoteAddr, "MQTT invalid will topic in CONNECT", err.Error())
 			return
 		}
 		willProps := connectPkt.WillProps.Clone()
@@ -554,6 +583,10 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 			prevClient.trySend(&DisconnectPacket{ReasonCode: ReasonSessionTakenOver})
 		}
 		prevClient.close()
+		b.logger.Warn("client.taken_over", fmt.Sprintf("MQTT client %q session taken over by %s", clientID, remoteAddr), map[string]any{
+			"client_id":   clientID,
+			"remote_addr": remoteAddr,
+		})
 	}
 
 	// Send CONNACK.
@@ -614,6 +647,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 				}
 			} else if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				b.errorCount.Add(1)
+				b.logProtocolError(clientID, remoteAddr, "MQTT packet decode error", err.Error())
 			}
 			return
 		}
@@ -665,6 +699,7 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		case *ConnectPacket:
 			// Duplicate CONNECT is a protocol error.
 			b.errorCount.Add(1)
+			b.logProtocolError(clientID, remoteAddr, "MQTT duplicate CONNECT packet", "duplicate CONNECT packet")
 			return
 		}
 	}
@@ -691,11 +726,13 @@ func (b *Broker) attachSession(clientID string, pkt *ConnectPacket, c *clientCon
 	var prevClient *clientConn
 	sessionPresent := false
 	markDirty := false
+	expiredPrior := false
 
 	if existing != nil {
 		existing.mu.Lock()
 		prevClient = existing.ActiveClient
 		expiredOffline := prevClient == nil && existing.isExpiredLocked(now)
+		expiredPrior = expiredOffline
 		if pkt.CleanStart || expiredOffline {
 			// Wipe old subscriptions from router and start a clean session.
 			for filter := range existing.Subs {
@@ -723,7 +760,7 @@ func (b *Broker) attachSession(clientID string, pkt *ConnectPacket, c *clientCon
 	existing.ProtocolVersion = pkt.ProtocolVersion
 	existing.KeepAlive = pkt.KeepAlive
 	existing.Username = pkt.Username
-	existing.RemoteAddr = c.conn.RemoteAddr().String()
+	existing.RemoteAddr = connRemoteAddr(c.conn)
 	existing.Transport = c.transport
 	existing.ConnectedAt = now
 	existing.LastActive = now
@@ -740,6 +777,11 @@ func (b *Broker) attachSession(clientID string, pkt *ConnectPacket, c *clientCon
 	b.online.Store(clientID, c)
 	b.sessionsMu.Unlock()
 
+	if expiredPrior {
+		b.logger.Info("session.expired", fmt.Sprintf("MQTT session expired for client %q", clientID), map[string]any{
+			"client_id": clientID,
+		})
+	}
 	if markDirty {
 		b.sessionStore.MarkDirty()
 	}
@@ -883,6 +925,7 @@ func (b *Broker) handleInboundPublish(c *clientConn, pkt *PublishPacket) bool {
 		if alias == 0 || alias > topicAliasMax {
 			c.send(&DisconnectPacket{ReasonCode: ReasonProtocolError})
 			b.errorCount.Add(1)
+			b.logProtocolError(c.session.ClientID, connRemoteAddr(c.conn), "MQTT invalid topic alias in PUBLISH", fmt.Sprintf("topic alias %d out of range", alias))
 			return false
 		}
 		if pkt.Topic != "" {
@@ -892,6 +935,7 @@ func (b *Broker) handleInboundPublish(c *clientConn, pkt *PublishPacket) bool {
 			if !ok {
 				c.send(&DisconnectPacket{ReasonCode: ReasonProtocolError})
 				b.errorCount.Add(1)
+				b.logProtocolError(c.session.ClientID, connRemoteAddr(c.conn), "MQTT unregistered topic alias in PUBLISH", fmt.Sprintf("unknown topic alias %d", alias))
 				return false
 			}
 			pkt.Topic = resolved
@@ -903,6 +947,7 @@ func (b *Broker) handleInboundPublish(c *clientConn, pkt *PublishPacket) bool {
 			c.send(&DisconnectPacket{ReasonCode: ReasonTopicNameInvalid})
 		}
 		b.errorCount.Add(1)
+		b.logProtocolError(c.session.ClientID, connRemoteAddr(c.conn), "MQTT invalid publish topic", err.Error())
 		return false
 	}
 
@@ -1555,6 +1600,9 @@ func (b *Broker) DisconnectClient(clientID string) bool {
 			active.trySend(&DisconnectPacket{ReasonCode: ReasonNotAuthorized})
 		}
 		active.close()
+		b.logger.Warn("client.kicked", fmt.Sprintf("MQTT client %q disconnected by operator", clientID), map[string]any{
+			"client_id": clientID,
+		})
 		return true
 	}
 
@@ -1573,6 +1621,9 @@ func (b *Broker) DisconnectClient(clientID string) bool {
 		if wasPersisted {
 			b.sessionStore.MarkDirty()
 		}
+		b.logger.Warn("client.kicked", fmt.Sprintf("MQTT offline session %q removed by operator", clientID), map[string]any{
+			"client_id": clientID,
+		})
 		return true
 	}
 	sess.mu.Unlock()
@@ -1679,6 +1730,12 @@ func (b *Broker) publishWill(clientID string, w *willMessage) {
 		Props:   w.Props.Clone(),
 	}
 	b.Publish(clientID, willPkt, true)
+	b.logger.Info("lwt.published", fmt.Sprintf("MQTT published LWT for client %q on topic %q", clientID, w.Topic), map[string]any{
+		"client_id": clientID,
+		"topic":     w.Topic,
+		"qos":       int(w.QoS),
+		"retain":    w.Retain,
+	})
 }
 
 // ---- Background Loops: Session Expiry Reaper, QoS Retry & Debounced Persistence ----
@@ -1719,6 +1776,7 @@ func (b *Broker) reapExpiredSessions(now time.Time) int {
 		will     *willMessage
 	}
 	var wills []expiredWill
+	var expiredIDs []string
 	reaped := 0
 	markDirty := false
 
@@ -1731,6 +1789,7 @@ func (b *Broker) reapExpiredSessions(now time.Time) int {
 			}
 			delete(b.sessions, cid)
 			reaped++
+			expiredIDs = append(expiredIDs, cid)
 			if sess.persisted {
 				markDirty = true
 			}
@@ -1744,6 +1803,11 @@ func (b *Broker) reapExpiredSessions(now time.Time) int {
 
 	if markDirty {
 		b.sessionStore.MarkDirty()
+	}
+	for _, cid := range expiredIDs {
+		b.logger.Info("session.expired", fmt.Sprintf("MQTT session expired for client %q", cid), map[string]any{
+			"client_id": cid,
+		})
 	}
 	for _, ew := range wills {
 		b.publishWill(ew.clientID, ew.will)
@@ -1883,6 +1947,7 @@ func (b *Broker) loadPersistedSessions() error {
 	now := time.Now()
 	nowMs := now.UnixMilli()
 	pruned := false
+	var expiredIDs []string
 
 	b.sessionsMu.Lock()
 	for _, ps := range list {
@@ -1905,6 +1970,7 @@ func (b *Broker) loadPersistedSessions() error {
 		disconnAt := ps.DisconnectedAt
 		if disconnAt > 0 && expiry != sessionExpiryInfinite && nowMs-disconnAt >= int64(expiry)*1000 {
 			pruned = true
+			expiredIDs = append(expiredIDs, ps.ClientID)
 			continue
 		}
 		if disconnAt == 0 {
@@ -1949,6 +2015,11 @@ func (b *Broker) loadPersistedSessions() error {
 	}
 	b.sessionsMu.Unlock()
 
+	for _, cid := range expiredIDs {
+		b.logger.Info("session.expired", fmt.Sprintf("MQTT persisted session expired for client %q", cid), map[string]any{
+			"client_id": cid,
+		})
+	}
 	if pruned {
 		b.sessionStore.MarkDirty()
 	}

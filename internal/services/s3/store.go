@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/core"
 )
 
 const (
@@ -258,6 +260,7 @@ type Store struct {
 	blobsDir     string
 	metaDir      string
 	multipartDir string
+	logger       *core.ServiceLogger
 
 	mu        sync.RWMutex
 	buckets   map[string]*bucketState
@@ -268,6 +271,10 @@ type Store struct {
 }
 
 func openStore(dataDir string) (*Store, error) {
+	return openStoreWithLogger(dataDir, nil)
+}
+
+func openStoreWithLogger(dataDir string, logger *core.ServiceLogger) (*Store, error) {
 	if dataDir == "" {
 		return nil, fmt.Errorf("data dir required")
 	}
@@ -286,6 +293,7 @@ func openStore(dataDir string) (*Store, error) {
 		blobsDir:     blobsDir,
 		metaDir:      metaDir,
 		multipartDir: multipartDir,
+		logger:       logger,
 		buckets:      make(map[string]*bucketState),
 		multipart:    make(map[string]*MultipartUpload),
 	}
@@ -717,17 +725,19 @@ func (st *Store) CreateBucket(name string) error {
 		return errInvalidBucketName
 	}
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if _, exists := st.buckets[name]; exists {
+		st.mu.Unlock()
 		return errBucketAlreadyExists
 	}
 	bDir := filepath.Join(st.blobsDir, name)
 	if err := os.MkdirAll(bDir, 0o755); err != nil {
+		st.mu.Unlock()
 		return err
 	}
 	jPath := st.bucketJournalPath(name)
 	jf, err := os.OpenFile(jPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
+		st.mu.Unlock()
 		return err
 	}
 	st.buckets[name] = &bucketState{
@@ -739,19 +749,28 @@ func (st *Store) CreateBucket(name string) error {
 		journalPath: jPath,
 		journalFile: jf,
 	}
-	return st.persistBucketsLocked()
+	err = st.persistBucketsLocked()
+	st.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	st.logger.Info("bucket.created", fmt.Sprintf("S3 bucket %q created", name), map[string]any{
+		"bucket": name,
+	})
+	return nil
 }
 
 func (st *Store) DeleteBucket(name string, force bool) error {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	bs, ok := st.buckets[name]
 	if !ok {
+		st.mu.Unlock()
 		return errBucketNotFound
 	}
 	bs.mu.Lock()
 	if (len(bs.objects) > 0 || len(bs.versions) > 0) && !force {
 		bs.mu.Unlock()
+		st.mu.Unlock()
 		return errBucketNotEmpty
 	}
 	objCount := int64(len(bs.objects))
@@ -781,7 +800,16 @@ func (st *Store) DeleteBucket(name string, force bool) error {
 
 	_ = os.RemoveAll(bs.blobDir)
 	_ = os.Remove(bs.journalPath)
-	return st.persistBucketsLocked()
+	err := st.persistBucketsLocked()
+	st.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	st.logger.Info("bucket.deleted", fmt.Sprintf("S3 bucket %q deleted", name), map[string]any{
+		"bucket": name,
+		"force":  force,
+	})
+	return nil
 }
 
 func (st *Store) BucketExists(name string) bool {
@@ -1213,6 +1241,7 @@ func (st *Store) compactJournalLocked(bs *bucketState) {
 	}
 	bw := bufio.NewWriterSize(f, 32*1024)
 	writtenOps := 0
+	var writtenBytes int64
 	for _, vers := range bs.versions {
 		// Write oldest-to-newest so replay prepends back into exact newest-first order.
 		for i := len(vers) - 1; i >= 0; i-- {
@@ -1220,8 +1249,11 @@ func (st *Store) compactJournalLocked(bs *bucketState) {
 			if err != nil {
 				continue
 			}
-			_, _ = bw.Write(line)
-			_ = bw.WriteByte('\n')
+			n, _ := bw.Write(line)
+			writtenBytes += int64(n)
+			if err := bw.WriteByte('\n'); err == nil {
+				writtenBytes++
+			}
 			writtenOps++
 		}
 	}
@@ -1238,13 +1270,23 @@ func (st *Store) compactJournalLocked(bs *bucketState) {
 		_ = bs.journalFile.Close()
 		bs.journalFile = nil
 	}
-	if err := os.Rename(tmpPath, bs.journalPath); err != nil {
+	renameErr := os.Rename(tmpPath, bs.journalPath)
+	if renameErr != nil {
 		_ = os.Remove(tmpPath)
 	}
 	jf, err := os.OpenFile(bs.journalPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err == nil {
 		bs.journalFile = jf
-		bs.journalOps = writtenOps
+		if renameErr == nil {
+			bs.journalOps = writtenOps
+		}
+	}
+	if renameErr == nil && err == nil {
+		st.logger.Info("meta.compacted", fmt.Sprintf("S3 bucket %q metadata journal compacted", bs.name), map[string]any{
+			"bucket":  bs.name,
+			"entries": writtenOps,
+			"bytes":   writtenBytes,
+		})
 	}
 }
 
@@ -1997,6 +2039,13 @@ func (st *Store) CompleteMultipartUpload(bucket, key, uploadID string, reqParts 
 	st.mu.Unlock()
 	_ = os.RemoveAll(partDir)
 
+	st.logger.Info("multipart.completed", fmt.Sprintf("S3 multipart upload completed for %s/%s", bucket, key), map[string]any{
+		"bucket":     bucket,
+		"key":        key,
+		"parts":      len(orderedParts),
+		"size_bytes": totalSize,
+	})
+
 	return meta.clone(), nil
 }
 
@@ -2010,6 +2059,11 @@ func (st *Store) AbortMultipartUpload(bucket, key, uploadID string) error {
 	delete(st.multipart, uploadID)
 	st.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(st.multipartDir, uploadID))
+	st.logger.Info("multipart.aborted", fmt.Sprintf("S3 multipart upload aborted for %s/%s", bucket, key), map[string]any{
+		"bucket":    bucket,
+		"key":       key,
+		"upload_id": uploadID,
+	})
 	return nil
 }
 
