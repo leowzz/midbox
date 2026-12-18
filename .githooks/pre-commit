@@ -10,7 +10,13 @@ if [ -n "$STAGED_SRC" ]; then
   go run ./scripts/check-filesize.go --max=800 --staged
 fi
 
-# 2. gofmt check on staged .go files
+# 2. Architectural boundary gate on staged Go or shared web files
+STAGED_ARCH="$(git diff --cached --name-only --diff-filter=ACMR -- '*.go' 'web/src/components/workbench/' 'web/src/app/modals/ServiceConfigDrawer.tsx')"
+if [ -n "$STAGED_ARCH" ]; then
+  go run ./scripts/check-arch.go --staged
+fi
+
+# 3. gofmt check on staged .go files
 STAGED_GO="$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')"
 if [ -n "$STAGED_GO" ]; then
   UNFORMATTED=""
@@ -32,7 +38,7 @@ EOF
   fi
 fi
 
-# 3. Frontend TypeScript typecheck when web/src/ files are staged and deps are installed
+# 4. Frontend TypeScript typecheck when web/src/ files are staged and deps are installed
 STAGED_WEB="$(git diff --cached --name-only --diff-filter=ACMR -- 'web/src/')"
 if [ -n "$STAGED_WEB" ]; then
   if [ -d "web/node_modules" ] && command -v pnpm >/dev/null 2>&1; then

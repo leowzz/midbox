@@ -6,7 +6,7 @@ DEV_UI_PORT ?= 5173
 DEV_RACE ?= 1
 DEV_ARGS ?=
 
-.PHONY: build-ui build run dev dev-api dev-ui test smoke smoke-svc bench check-size typecheck-ui harness install-hooks release clean
+.PHONY: build-ui build run dev dev-api dev-ui test test-unit smoke smoke-embedded smoke-native smoke-svc bench check-size check-arch check-cross typecheck-ui harness install-hooks release clean
 
 build-ui:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
@@ -44,8 +44,17 @@ dev:
 test:
 	go test -race -v ./...
 
+test-unit:
+	go test -race ./cmd/... ./internal/... ./scripts/...
+
 smoke:
 	go test -race -v -count=1 ./test/smoke/...
+
+smoke-embedded:
+	go test -race -v -count=1 ./test/smoke -skip TestSmokePostgres
+
+smoke-native:
+	MIDBOX_REQUIRE_NATIVE_PG=1 go test -race -v -count=1 ./test/smoke -run TestSmokePostgres
 
 # Run a single middleware smoke suite: make smoke-svc SVC=Kafka
 # (or: go test -race -v ./test/smoke -run TestSmokeKafka)
@@ -58,12 +67,25 @@ bench:
 check-size:
 	go run ./scripts/check-filesize.go --max=800
 
+check-arch:
+	go run ./scripts/check-arch.go
+
+check-cross:
+	@sh -c 'set -eu; tmp="$$(mktemp -d)"; trap "rm -rf \"$$tmp\"" EXIT; \
+		for target in darwin/arm64 linux/amd64 windows/amd64; do \
+			os="$${target%/*}"; arch="$${target#*/}"; \
+			echo "[check-cross] CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build ./cmd/midbox"; \
+			CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -o "$$tmp/midbox-$$os-$$arch" ./cmd/midbox; \
+		done; \
+		echo "[check-cross] OK: darwin/arm64, linux/amd64, windows/amd64 compiled cleanly"'
+
 typecheck-ui:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
 	pnpm --dir web exec tsc --noEmit
 
-harness: check-size
+harness: check-size check-arch
 	go vet ./...
+	$(MAKE) check-cross
 	$(MAKE) typecheck-ui
 
 install-hooks:

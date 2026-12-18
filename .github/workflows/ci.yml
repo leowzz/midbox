@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  check-size:
-    name: File Size Gate (<= 800 lines)
+  harness:
+    name: Harness Gates (Size, Arch, Vet, Cross-Compile)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,9 +24,15 @@ jobs:
           cache: true
       - name: Check business source file sizes
         run: make check-size
+      - name: Check architectural boundaries
+        run: make check-arch
+      - name: Go vet
+        run: go vet ./...
+      - name: Cross-platform compilation check
+        run: make check-cross
 
-  go:
-    name: Go Vet & Test
+  go-unit:
+    name: Go Unit & Embedded Smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,10 +40,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Go vet
-        run: go vet ./...
-      - name: Go test (race)
-        run: go test -race ./...
+      - name: Run offline Go unit tests (race)
+        run: make test-unit
+      - name: Run embedded wire-protocol smoke tests
+        run: make smoke-embedded
+
+  smoke-native:
+    name: Native Runtime Smoke (PostgreSQL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Cache MidBox native runtimes
+        uses: actions/cache@v4
+        with:
+          path: ~/.midbox/runtimes
+          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go') }}
+          restore-keys: |
+            ${{ runner.os }}-midbox-runtimes-
+      - name: Run managed PostgreSQL lifecycle & smoke tests
+        run: MIDBOX_REQUIRE_NATIVE_PG=1 go test -race -v -count=1 ./internal/services/postgres/... ./test/smoke -run 'TestManagedPostgres|TestSmokePostgres'
 
   web:
     name: Web Typecheck & Build
