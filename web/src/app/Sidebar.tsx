@@ -357,11 +357,11 @@ export function Sidebar({
         isResizing ? "" : "transition-[width] duration-150 ease-out"
       }`}
     >
-      <div className="flex items-center justify-between px-1 py-0.5">
+      <div className="flex items-center px-1 py-0.5">
         <button
           type="button"
           onClick={() => onSelectView("overview")}
-          className="flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer text-ink"
+          className="flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer text-ink min-w-0"
         >
           <div className="w-6 h-6 rounded-[7px] bg-accent text-accent-fg font-bold text-[13px] tracking-[-0.04em] grid place-items-center shrink-0">
             M
@@ -369,14 +369,6 @@ export function Sidebar({
           <span className="font-semibold text-[14.5px] tracking-[-0.025em]">midbox</span>
           <span className="text-[10.5px] text-faint font-mono tnum">v{version}</span>
         </button>
-        <IconButton
-          subtle
-          onClick={onToggleCollapse}
-          title={t("nav.collapseSidebar")}
-          aria-label={t("nav.collapseSidebarAria")}
-        >
-          <PanelLeftClose className="w-3.5 h-3.5" />
-        </IconButton>
       </div>
 
       <div className="flex items-center gap-1.5">
@@ -539,33 +531,47 @@ export function Sidebar({
           <code className="block text-[11px] text-muted font-mono truncate">{dataDir || "-"}</code>
         </button>
 
-        <div className="flex items-center justify-between gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenPalette}
-            title={t("nav.quickActionsTitle")}
-            className="flex-1 h-7 rounded-[7px] border border-line bg-surface text-muted text-[11.5px] px-2 inline-flex items-center gap-1.5 shadow-xs cursor-pointer hover:text-ink hover:border-line-strong transition-colors min-w-0"
-          >
-            <span className="font-mono shrink-0">⌘K</span>
+        <button
+          type="button"
+          onClick={onOpenPalette}
+          title={t("nav.quickActionsTitle")}
+          className="w-full h-7 rounded-[7px] border border-line bg-surface text-muted text-[11.5px] px-2 inline-flex items-center justify-between gap-1.5 shadow-xs cursor-pointer hover:text-ink hover:border-line-strong transition-colors min-w-0"
+        >
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <Search className="w-3 h-3 shrink-0 opacity-75" />
             <span className="truncate">{t("nav.quickJump")}</span>
-          </button>
+          </span>
+          <span className="font-mono text-[10.5px] text-faint shrink-0">⌘K</span>
+        </button>
+
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <IconButton
+              subtle
+              onClick={onToggleLocale}
+              title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
+              aria-label={t("lang.toggleTitle")}
+            >
+              <span className="font-mono text-[10.5px] font-semibold leading-none">
+                {t("lang.short")}
+              </span>
+            </IconButton>
+            <IconButton
+              subtle
+              onClick={onToggleTheme}
+              title={t("nav.toggleTheme")}
+              aria-label={t("nav.toggleTheme")}
+            >
+              {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </IconButton>
+          </div>
           <IconButton
             subtle
-            onClick={onToggleLocale}
-            title={locale === "zh" ? t("lang.switchToEn") : t("lang.switchToZh")}
-            aria-label={t("lang.toggleTitle")}
+            onClick={onToggleCollapse}
+            title={t("nav.collapseSidebar")}
+            aria-label={t("nav.collapseSidebarAria")}
           >
-            <span className="font-mono text-[10.5px] font-semibold leading-none">
-              {t("lang.short")}
-            </span>
-          </IconButton>
-          <IconButton
-            subtle
-            onClick={onToggleTheme}
-            title={t("nav.toggleTheme")}
-            aria-label={t("nav.toggleTheme")}
-          >
-            {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            <PanelLeftClose className="w-3.5 h-3.5" />
           </IconButton>
         </div>
       </div>
