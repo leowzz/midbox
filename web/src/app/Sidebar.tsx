@@ -139,7 +139,7 @@ export function Sidebar({
     }`;
 
   const svcBtnCls = (active: boolean) =>
-    `flex items-center justify-between gap-1.5 w-full px-2 py-[6px] rounded-[6px] text-[12.5px] font-medium cursor-pointer border transition-colors text-left ${
+    `flex items-center justify-between gap-1.5 w-full pl-2 pr-2.5 py-[6px] rounded-[6px] text-[12.5px] font-medium cursor-pointer border transition-colors text-left ${
       active
         ? "bg-surface text-ink border-line shadow-xs font-semibold"
         : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
@@ -426,7 +426,7 @@ export function Sidebar({
               <span>{t("nav.dashboard")}</span>
             </span>
             {selfMonitorLive && (
-              <span className="font-mono text-[9.5px] leading-[1.35] font-semibold tracking-[0.04em] px-1.5 py-[1px] rounded-[5px] text-ok bg-ok-soft/75 shadow-[0_0_8px_var(--green-soft)] [text-shadow:0_0_8px_var(--green-soft)] shrink-0">
+              <span className="font-mono text-[10px] font-semibold tracking-[0.04em] nav-glow-ok shrink-0">
                 LIVE
               </span>
             )}
@@ -513,19 +513,19 @@ export function Sidebar({
                         </span>
                         <span className="inline-flex items-center shrink-0">
                           {s.state === "running" ? (
-                            <span className="font-mono text-[10.5px] leading-[1.35] font-medium tnum px-1.5 py-[1px] rounded-[5px] text-ok bg-ok-soft/75 shadow-[0_0_8px_var(--green-soft)] [text-shadow:0_0_8px_var(--green-soft)]">
+                            <span className="font-mono text-[11px] font-medium tnum nav-glow-ok">
                               :{s.port}
                             </span>
                           ) : s.state === "starting" ? (
-                            <span className="font-mono text-[10px] leading-[1.35] font-medium px-1.5 py-[1px] rounded-[5px] text-warn bg-warn-soft/80 shadow-[0_0_6px_var(--amber-soft)] animate-pulse">
+                            <span className="font-mono text-[10.5px] font-medium nav-glow-warn">
                               {statusLabel(s.state)}
                             </span>
                           ) : s.state === "error" ? (
-                            <span className="font-mono text-[10px] leading-[1.35] font-semibold px-1.5 py-[1px] rounded-[5px] text-err bg-err-soft shadow-[0_0_6px_var(--red-soft)]">
+                            <span className="font-mono text-[10.5px] font-semibold nav-glow-err">
                               {statusLabel(s.state)}
                             </span>
                           ) : (
-                            <span className="font-mono text-[10px] leading-[1.35] text-faint pr-0.5">
+                            <span className="font-mono text-[10.5px] text-faint">
                               {statusLabel(s.state)}
                             </span>
                           )}
