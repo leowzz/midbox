@@ -871,3 +871,68 @@ func TestHighFrequencyCommandsAndLuaRO(t *testing.T) {
 		t.Fatalf("COPY db3 after restart = %+v", sc)
 	}
 }
+
+func TestXInfoStreamGroupsConsumers(t *testing.T) {
+	svc, port := startTestRedis(t, t.TempDir(), false)
+	defer func() { _ = svc.Stop(context.Background()) }()
+	c := dialTestClient(t, port)
+	defer c.close()
+
+	// Missing key returns ERR no such key
+	if rep := c.cmd("XINFO", "STREAM", "missing"); rep.kind != '-' || !strings.Contains(rep.str, "no such key") {
+		t.Fatalf("XINFO STREAM missing = %+v", rep)
+	}
+	if rep := c.cmd("XINFO", "GROUPS", "missing"); rep.kind != '-' || !strings.Contains(rep.str, "no such key") {
+		t.Fatalf("XINFO GROUPS missing = %+v", rep)
+	}
+
+	// Wrong type returns WRONGTYPE
+	c.cmd("SET", "plain", "v")
+	if rep := c.cmd("XINFO", "STREAM", "plain"); rep.kind != '-' || !strings.Contains(rep.str, "WRONGTYPE") {
+		t.Fatalf("XINFO STREAM wrongtype = %+v", rep)
+	}
+
+	// Stream + consumer group + pending consumer
+	id1 := c.cmd("XADD", "s1", "*", "k", "v1").str
+	id2 := c.cmd("XADD", "s1", "*", "k", "v2").str
+	c.cmd("XGROUP", "CREATE", "s1", "g1", "0")
+	c.cmd("XREADGROUP", "GROUP", "g1", "c1", "COUNT", "1", "STREAMS", "s1", ">")
+
+	si := c.cmd("XINFO", "STREAM", "s1")
+	if si.kind != '*' || len(si.arr) < 14 {
+		t.Fatalf("XINFO STREAM = %+v", si)
+	}
+	kv := make(map[string]testRESP)
+	for i := 0; i+1 < len(si.arr); i += 2 {
+		kv[si.arr[i].str] = si.arr[i+1]
+	}
+	if kv["length"].num != 2 || kv["groups"].num != 1 || kv["last-generated-id"].str != id2 {
+		t.Fatalf("unexpected XINFO STREAM kv: length=%v groups=%v last=%v", kv["length"], kv["groups"], kv["last-generated-id"])
+	}
+	if len(kv["first-entry"].arr) != 2 || kv["first-entry"].arr[0].str != id1 {
+		t.Fatalf("unexpected first-entry: %+v", kv["first-entry"])
+	}
+
+	gi := c.cmd("XINFO", "GROUPS", "s1")
+	if gi.kind != '*' || len(gi.arr) != 1 {
+		t.Fatalf("XINFO GROUPS = %+v", gi)
+	}
+	gkv := make(map[string]testRESP)
+	for i := 0; i+1 < len(gi.arr[0].arr); i += 2 {
+		gkv[gi.arr[0].arr[i].str] = gi.arr[0].arr[i+1]
+	}
+	if gkv["name"].str != "g1" || gkv["consumers"].num != 1 || gkv["pending"].num != 1 || gkv["last-delivered-id"].str != id1 {
+		t.Fatalf("unexpected XINFO GROUPS entry: %+v", gkv)
+	}
+
+	ci := c.cmd("XINFO", "CONSUMERS", "s1", "g1")
+	if ci.kind != '*' || len(ci.arr) != 1 {
+		t.Fatalf("XINFO CONSUMERS = %+v", ci)
+	}
+	if rep := c.cmd("XINFO", "CONSUMERS", "s1", "nogroup"); rep.kind != '-' || !strings.HasPrefix(rep.str, "NOGROUP") {
+		t.Fatalf("XINFO CONSUMERS missing group = %+v", rep)
+	}
+	if rep := c.cmd("XINFO", "HELP"); rep.kind != '*' || len(rep.arr) == 0 {
+		t.Fatalf("XINFO HELP = %+v", rep)
+	}
+}

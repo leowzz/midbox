@@ -395,6 +395,8 @@ func (s *Store) executeInternal(dbIdx int, args []string, persist bool) Reply {
 		return s.cmdXAck(ctx, args[1:])
 	case "XPENDING":
 		return s.cmdXPending(ctx, args[1:])
+	case "XINFO":
+		return s.cmdXInfo(ctx, args[1:])
 
 	// Pub/Sub publish (SUBSCRIBE/UNSUBSCRIBE handled at connection level)
 	case "PUBLISH":

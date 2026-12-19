@@ -18,6 +18,7 @@ type SearchRequest struct {
 	Aggs           map[string]any `json:"aggs,omitempty"`
 	Aggregations   map[string]any `json:"aggregations,omitempty"`
 	TrackTotalHits any            `json:"track_total_hits,omitempty"`
+	KNN            any            `json:"knn,omitempty"`
 }
 
 type matchedDoc struct {
@@ -49,6 +50,10 @@ func ExecuteSearch(indices []*Index, req SearchRequest, defaultSize int) (map[st
 
 func executeSearchCore(indices []*Index, req SearchRequest, defaultSize int, materializeAll bool) (*searchExecutionResult, error) {
 	start := time.Now()
+
+	if req.KNN != nil {
+		return nil, fmt.Errorf("parsing_exception: [knn] vector search is not supported")
+	}
 
 	size := defaultSize
 	if size <= 0 {

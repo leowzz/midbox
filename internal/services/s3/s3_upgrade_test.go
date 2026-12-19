@@ -761,3 +761,77 @@ func TestObjectVersioningLifecycleCompactionAndRestart(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRangeGetOmitsFullObjectChecksumAndRejectsUnsupportedBucketSubresources(t *testing.T) {
+	svc, baseURL := startTestService(t, t.TempDir(), nil)
+	defer func() { _ = svc.Stop(context.Background()) }()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	resp, _ := doReq(t, client, http.MethodPut, baseURL+"/chk-bkt", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create bucket: %d", resp.StatusCode)
+	}
+
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+	crc := b64CRC32(payload)
+	resp, _ = doReq(t, client, http.MethodPut, baseURL+"/chk-bkt/obj.txt", strings.NewReader(string(payload)), map[string]string{
+		"x-amz-checksum-crc32": crc,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put object: %d", resp.StatusCode)
+	}
+
+	// Full GET and HEAD must include x-amz-checksum-crc32.
+	rFull, bFull := doReq(t, client, http.MethodGet, baseURL+"/chk-bkt/obj.txt", nil, nil)
+	if rFull.StatusCode != http.StatusOK || string(bFull) != string(payload) || rFull.Header.Get("x-amz-checksum-crc32") != crc {
+		t.Fatalf("full GET mismatch: status=%d crc=%q", rFull.StatusCode, rFull.Header.Get("x-amz-checksum-crc32"))
+	}
+	rHead, _ := doReq(t, client, http.MethodHead, baseURL+"/chk-bkt/obj.txt", nil, nil)
+	if rHead.StatusCode != http.StatusOK || rHead.Header.Get("x-amz-checksum-crc32") != crc {
+		t.Fatalf("HEAD mismatch: status=%d crc=%q", rHead.StatusCode, rHead.Header.Get("x-amz-checksum-crc32"))
+	}
+
+	// Single-range and multi-range 206 responses must NOT include full-object checksum headers.
+	rRange, bRange := doReq(t, client, http.MethodGet, baseURL+"/chk-bkt/obj.txt", nil, map[string]string{
+		"Range": "bytes=0-9",
+	})
+	if rRange.StatusCode != http.StatusPartialContent || string(bRange) != "0123456789" {
+		t.Fatalf("single range mismatch: status=%d body=%q", rRange.StatusCode, bRange)
+	}
+	if got := rRange.Header.Get("x-amz-checksum-crc32"); got != "" {
+		t.Fatalf("single range 206 must omit x-amz-checksum-crc32, got %q", got)
+	}
+
+	rMulti, _ := doReq(t, client, http.MethodGet, baseURL+"/chk-bkt/obj.txt", nil, map[string]string{
+		"Range": "bytes=0-3, 10-13",
+	})
+	if rMulti.StatusCode != http.StatusPartialContent {
+		t.Fatalf("multi range mismatch: status=%d", rMulti.StatusCode)
+	}
+	if got := rMulti.Header.Get("x-amz-checksum-crc32"); got != "" {
+		t.Fatalf("multi range 206 must omit x-amz-checksum-crc32, got %q", got)
+	}
+
+	// Unsupported bucket sub-resources must return 405 MethodNotAllowed (never 200 ListObjects or delete the bucket).
+	for _, tc := range []struct {
+		method string
+		query  string
+	}{
+		{http.MethodGet, "lifecycle"},
+		{http.MethodPut, "lifecycle"},
+		{http.MethodDelete, "lifecycle"},
+		{http.MethodGet, "policy"},
+		{http.MethodGet, "acl"},
+		{http.MethodGet, "encryption"},
+	} {
+		rSub, bodySub := doReq(t, client, tc.method, baseURL+"/chk-bkt?"+tc.query, nil, nil)
+		if rSub.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(string(bodySub), "MethodNotAllowed") {
+			t.Fatalf("%s ?%s: expected 405 MethodNotAllowed, got %d %s", tc.method, tc.query, rSub.StatusCode, bodySub)
+		}
+	}
+	// Verify DELETE ?lifecycle did NOT delete the bucket.
+	rExists, _ := doReq(t, client, http.MethodHead, baseURL+"/chk-bkt", nil, nil)
+	if rExists.StatusCode != http.StatusOK {
+		t.Fatalf("bucket should still exist after DELETE ?lifecycle, got %d", rExists.StatusCode)
+	}
+}

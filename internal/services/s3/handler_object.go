@@ -445,13 +445,13 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 	if len(meta.Tags) > 0 {
 		w.Header().Set("x-amz-tagging-count", strconv.Itoa(len(meta.Tags)))
 	}
-	setChecksumHeaders(w.Header(), meta.Checksums)
 	for k, v := range meta.Metadata {
 		// Preserve lowercase x-amz-meta-* wire header names per AWS S3 spec (boto3/SDKs read key case verbatim).
 		w.Header()["x-amz-meta-"+strings.ToLower(k)] = []string{v}
 	}
 
 	if headOnly {
+		setChecksumHeaders(w.Header(), meta.Checksums)
 		w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
 		w.WriteHeader(http.StatusOK)
 		return
@@ -518,6 +518,9 @@ func (s *Service) handleGetOrHeadObject(rt *runtimeState, w http.ResponseWriter,
 		return
 	}
 
+	// Only include full-object checksum headers on complete 200 OK responses;
+	// 206 Partial Content slices do not match full-object checksums (breaks botocore >=1.36 / boto3 >=1.45).
+	setChecksumHeaders(w.Header(), meta.Checksums)
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
 	w.WriteHeader(http.StatusOK)
 	bufPtr := copyBufPool.Get().(*[]byte)

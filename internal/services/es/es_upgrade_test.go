@@ -1054,4 +1054,18 @@ func TestAuditRegressions_ConcurrentSettings_CJKSimpleQuery_Precedence_ScoreSear
 			t.Fatalf("expected 400 for multi-type agg spec, got %d %s", st, raw)
 		}
 	})
+
+	// 6. Top-level knn must return 400 parsing_exception rather than falling back to match_all.
+	t.Run("knn_rejected", func(t *testing.T) {
+		svc, base := startTestService(t, t.TempDir(), nil)
+		defer func() { _ = svc.Stop(context.Background()) }()
+		_, _, _, _ = httpJSON(t, http.MethodPut, base+"/v/_doc/1", `{"title":"hello"}`)
+
+		st, _, m, raw := httpJSON(t, http.MethodPost, base+"/v/_search", `{
+			"knn": {"field": "vec", "query_vector": [0.1, 0.2], "k": 3, "num_candidates": 5}
+		}`)
+		if st != http.StatusBadRequest || m["error"].(map[string]any)["type"] != "parsing_exception" {
+			t.Fatalf("expected 400 parsing_exception for knn, got %d %s", st, raw)
+		}
+	})
 }

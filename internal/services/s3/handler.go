@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -56,6 +57,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Bucket-level requests
 	if key == "" {
+		if sub, unsupported := unsupportedBucketSubresource(q); unsupported {
+			s.errorCount.Add(1)
+			writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "Unsupported bucket sub-resource: ?"+sub, r.URL.Path, reqID)
+			return
+		}
 		switch r.Method {
 		case http.MethodPut:
 			switch {
@@ -257,6 +263,37 @@ func matchesMethod(allowed []string, method string) bool {
 		}
 	}
 	return false
+}
+
+var unsupportedBucketSubresources = []string{
+	"lifecycle",
+	"policy",
+	"policyStatus",
+	"acl",
+	"encryption",
+	"notification",
+	"replication",
+	"object-lock",
+	"logging",
+	"website",
+	"accelerate",
+	"requestPayment",
+	"publicAccessBlock",
+	"ownershipControls",
+	"tagging",
+	"analytics",
+	"metrics",
+	"inventory",
+	"intelligent-tiering",
+}
+
+func unsupportedBucketSubresource(q url.Values) (string, bool) {
+	for _, name := range unsupportedBucketSubresources {
+		if q.Has(name) {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 func requestBodyReader(r *http.Request) io.Reader {
