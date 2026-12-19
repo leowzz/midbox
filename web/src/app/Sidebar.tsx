@@ -139,7 +139,7 @@ export function Sidebar({
     }`;
 
   const svcBtnCls = (active: boolean) =>
-    `flex items-center justify-between gap-1.5 w-full px-2 py-[6px] rounded-[6px] text-[12.5px] font-medium cursor-pointer border transition-colors text-left ${
+    `flex items-center justify-between gap-1.5 w-full pl-2 pr-2.5 py-[6px] rounded-[6px] text-[12.5px] font-medium cursor-pointer border transition-colors text-left ${
       active
         ? "bg-surface text-ink border-line shadow-xs font-semibold"
         : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
@@ -431,7 +431,15 @@ export function Sidebar({
 
         {serviceGroups.map((group, groupIdx) => {
           const isCollapsed = !!collapsedGroups[group.id];
-          const hasActive = group.services.some((s) => s.meta.type === activeView);
+          const activeSvc = group.services.find((s) => s.meta.type === activeView);
+          const hasActive = !!activeSvc;
+          const collapsedActive = isCollapsed && hasActive;
+          const hasError = group.services.some((s) => s.state === "error");
+          const countTone = hasError
+            ? "text-err"
+            : group.runningCount > 0
+              ? "text-ok"
+              : "text-faint";
           return (
             <div
               key={group.id}
@@ -441,7 +449,16 @@ export function Sidebar({
                 type="button"
                 onClick={() => toggleGroup(group.id)}
                 aria-expanded={!isCollapsed}
-                className="flex items-center justify-between gap-1.5 w-full px-1.5 py-1 rounded-[6px] bg-transparent border-0 cursor-pointer text-[11.5px] font-semibold text-heading hover:bg-hover transition-colors"
+                title={
+                  collapsedActive
+                    ? `${t(group.labelKey)} · ${activeSvc.meta.display_name}`
+                    : undefined
+                }
+                className={`flex items-center justify-between gap-1.5 w-full pl-[5px] pr-2.5 py-[4px] rounded-[6px] border cursor-pointer text-[11.5px] font-semibold transition-colors ${
+                  collapsedActive
+                    ? "bg-surface text-ink border-line shadow-xs"
+                    : "bg-transparent text-heading border-transparent hover:bg-hover"
+                }`}
               >
                 <span className="inline-flex items-center gap-1.5 min-w-0">
                   {isCollapsed ? (
@@ -451,22 +468,10 @@ export function Sidebar({
                   )}
                   <span className="truncate">{t(group.labelKey)}</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold tnum shrink-0">
-                  {isCollapsed && hasActive && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-accent" />
-                  )}
-                  <span
-                    className={`inline-flex items-center gap-1 ${
-                      group.runningCount > 0 ? "text-ok" : "text-muted"
-                    }`}
-                  >
-                    {group.runningCount > 0 && (
-                      <span className="w-[5px] h-[5px] rounded-full bg-ok-dot shrink-0" />
-                    )}
-                    <span>
-                      {group.runningCount}/{group.services.length}
-                    </span>
-                  </span>
+                <span
+                  className={`font-mono text-[10.5px] font-medium tnum shrink-0 ${countTone}`}
+                >
+                  {group.runningCount}/{group.services.length}
                 </span>
               </button>
 
