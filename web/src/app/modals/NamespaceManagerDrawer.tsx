@@ -1,10 +1,18 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, Plus, Trash2 } from "lucide-react";
-import type { ProjectSummary, ServiceMeta } from "@/api/types";
+import { api, formatBytes } from "@/api/client";
+import type {
+  OrphanedProjectData,
+  ProjectStorageOverview,
+  ProjectSummary,
+  ServiceMeta,
+} from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { Button, IconButton, SlideDrawer, StatusPill } from "@/components/ui";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { namespaceDataMessages } from "@/i18n/messages/namespaceData";
 import { MiddlewareSelector } from "./MiddlewareSelector";
+import { OrphanedDataSection } from "./OrphanedDataSection";
 
 export function NamespaceManagerDrawer({
   open,
@@ -18,6 +26,8 @@ export function NamespaceManagerDrawer({
   onNewNamespace,
   onUpdateNamespace,
   onDeleteNamespace,
+  onRestoreOrphaned,
+  onDeleteOrphaned,
 }: {
   open: boolean;
   activeProject: string;
@@ -33,8 +43,11 @@ export function NamespaceManagerDrawer({
     payload: { description: string; enabled_services: string[]; sync_running: boolean },
   ) => Promise<void>;
   onDeleteNamespace: (name: string, purge: boolean) => Promise<void>;
+  onRestoreOrphaned: (item: OrphanedProjectData) => Promise<void>;
+  onDeleteOrphaned: (name: string) => Promise<void>;
 }) {
   const { t } = useI18n();
+  const dt = useScopedT(namespaceDataMessages);
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editDesc, setEditDesc] = useState("");
   const [editEnabled, setEditEnabled] = useState<string[]>([]);
@@ -44,14 +57,30 @@ export function NamespaceManagerDrawer({
   const [deletingName, setDeletingName] = useState<string | null>(null);
   const [purgeData, setPurgeData] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [storage, setStorage] = useState<ProjectStorageOverview | null>(null);
+  const storageReqRef = useRef(0);
+
+  const loadStorage = useCallback(async () => {
+    const reqId = ++storageReqRef.current;
+    try {
+      const res = await api.projectStorage();
+      if (reqId === storageReqRef.current) {
+        setStorage(res);
+      }
+    } catch {
+      // ignore transient inspection failures
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) {
       setEditingName(null);
       setDeletingName(null);
       setPurgeData(false);
+      return;
     }
-  }, [open]);
+    void loadStorage();
+  }, [open, loadStorage]);
 
   const startEdit = (p: ProjectSummary) => {
     setDeletingName(null);
@@ -75,15 +104,26 @@ export function NamespaceManagerDrawer({
     }
   };
 
-  const handleConfirmDelete = async (name: string) => {
+  const handleConfirmDelete = async (name: string, hasDataDir: boolean) => {
     setDeleting(true);
     try {
-      await onDeleteNamespace(name, purgeData);
+      await onDeleteNamespace(name, hasDataDir && purgeData);
       setDeletingName(null);
       setPurgeData(false);
+      await loadStorage();
     } finally {
       setDeleting(false);
     }
+  };
+
+  const handleRestoreOrphaned = async (item: OrphanedProjectData) => {
+    await onRestoreOrphaned(item);
+    await loadStorage();
+  };
+
+  const handleDeleteOrphaned = async (name: string) => {
+    await onDeleteOrphaned(name);
+    await loadStorage();
   };
 
   return (
@@ -274,43 +314,78 @@ export function NamespaceManagerDrawer({
                   </div>
                 )}
 
-                {isDeleting && (
-                  <div className="pt-2 border-t border-line flex flex-col gap-2.5 bg-err-soft/40 -mx-3.5 -mb-3.5 px-3.5 py-3 rounded-b-[10px]">
-                    <div className="text-[12px] text-ink font-medium">
-                      {t("modal.deleteNsPromptPrefix")}
-                      <code className="font-mono">{p.name}</code>
-                      {t("modal.deleteNsPromptMid")}
-                      <code className="font-mono">{p.name}.json</code>
-                      {t("modal.deleteNsPromptSuffix")}
+                {isDeleting && (() => {
+                  const dataUsage = storage?.project_data?.[p.name];
+                  const hasDataDir = dataUsage ? dataUsage.exists : true;
+                  return (
+                    <div className="pt-2 border-t border-line flex flex-col gap-2.5 bg-err-soft/40 -mx-3.5 -mb-3.5 px-3.5 py-3 rounded-b-[10px]">
+                      <div className="text-[12px] text-ink font-medium">
+                        {t("modal.deleteNsPromptPrefix")}
+                        <code className="font-mono">{p.name}</code>
+                        {t("modal.deleteNsPromptMid")}
+                        <code className="font-mono">{p.name}.json</code>
+                        {t("modal.deleteNsPromptSuffix")}
+                      </div>
+                      {hasDataDir ? (
+                        <div className="flex flex-col gap-1.5">
+                          <label className="flex items-center gap-2 text-[12px] text-muted cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={purgeData}
+                              onChange={(e) => setPurgeData(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-accent"
+                            />
+                            <span>
+                              {dataUsage
+                                ? dt("delete.purgeWithSize", {
+                                    size: formatBytes(dataUsage.size_bytes),
+                                  })
+                                : t("modal.purgeDataLabel")}
+                            </span>
+                          </label>
+                          {dataUsage?.data_dir && (
+                            <code className="text-[11px] font-mono text-faint pl-5.5 truncate">
+                              {dataUsage.data_dir}
+                            </code>
+                          )}
+                          {!purgeData && (
+                            <p className="m-0 pl-5.5 text-[11px] text-faint leading-relaxed">
+                              {dt("delete.keepHint")}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[11.5px] text-muted">
+                          {dt("delete.noDataDir")}
+                        </div>
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <Button size="xs" onClick={() => setDeletingName(null)}>
+                          {t("common.cancel")}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          disabled={deleting}
+                          onClick={() => void handleConfirmDelete(p.name, hasDataDir)}
+                        >
+                          {deleting ? t("common.deleting") : t("modal.confirmDelete")}
+                        </Button>
+                      </div>
                     </div>
-                    <label className="flex items-center gap-2 text-[12px] text-muted cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={purgeData}
-                        onChange={(e) => setPurgeData(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-accent"
-                      />
-                      <span>{t("modal.purgeDataLabel")}</span>
-                    </label>
-                    <div className="flex justify-end gap-2">
-                      <Button size="xs" onClick={() => setDeletingName(null)}>
-                        {t("common.cancel")}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="danger"
-                        disabled={deleting}
-                        onClick={() => void handleConfirmDelete(p.name)}
-                      >
-                        {deleting ? t("common.deleting") : t("modal.confirmDelete")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             );
           })}
         </div>
+
+        <OrphanedDataSection
+          items={storage?.orphaned ?? []}
+          onCopy={onCopy}
+          onRestore={handleRestoreOrphaned}
+          onDelete={handleDeleteOrphaned}
+        />
       </div>
     </SlideDrawer>
   );

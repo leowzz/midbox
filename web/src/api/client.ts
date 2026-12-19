@@ -2,6 +2,7 @@ import type {
   CatalogResponse,
   OverviewResponse,
   ProjectsResponse,
+  ProjectStorageOverview,
   ServicesResponse,
   StartupAction,
 } from "./types";
@@ -24,6 +25,13 @@ export const api = {
   catalog: () => request<CatalogResponse>("/api/catalog"),
 
   listProjects: () => request<ProjectsResponse>("/api/projects"),
+
+  projectStorage: () => request<ProjectStorageOverview>("/api/projects/storage"),
+
+  deleteOrphanedProjectData: (name: string) =>
+    request<{ deleted: string }>(`/api/projects/orphaned-data/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
 
   createProject: (body: {
     name: string;

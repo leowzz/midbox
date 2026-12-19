@@ -115,6 +115,27 @@ export interface ProjectsResponse {
   projects: ProjectSummary[];
 }
 
+export interface ProjectDataUsage {
+  data_dir: string;
+  exists: boolean;
+  size_bytes: number;
+  services?: string[];
+}
+
+export interface OrphanedProjectData {
+  name: string;
+  data_dir: string;
+  size_bytes: number;
+  services?: string[];
+  updated_at?: string;
+}
+
+export interface ProjectStorageOverview {
+  data_dir: string;
+  project_data: Record<string, ProjectDataUsage>;
+  orphaned: OrphanedProjectData[];
+}
+
 export interface ServicesResponse {
   project: string;
   services: ServiceSnapshot[];

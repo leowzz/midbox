@@ -56,10 +56,12 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 
 	// Projects / Namespaces
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)
+	mux.HandleFunc("GET /api/projects/storage", s.handleProjectStorage)
 	mux.HandleFunc("POST /api/projects", s.handleCreateProject)
 	mux.HandleFunc("PUT /api/projects/{name}", s.handleUpdateProject)
 	mux.HandleFunc("POST /api/projects/{name}/activate", s.handleActivateProject)
 	mux.HandleFunc("DELETE /api/projects/{name}", s.handleDeleteProject)
+	mux.HandleFunc("DELETE /api/projects/orphaned-data/{name}", s.handleDeleteOrphanedProjectData)
 
 	// Services lifecycle & inspection
 	mux.HandleFunc("GET /api/services", s.handleListServices)
@@ -212,6 +214,24 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	purge := r.URL.Query().Get("purge") == "true"
 	if err := s.supervisor.DeleteProject(r.Context(), name, purge); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+}
+
+func (s *Server) handleProjectStorage(w http.ResponseWriter, r *http.Request) {
+	overview, err := s.supervisor.InspectProjectStorage()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, overview)
+}
+
+func (s *Server) handleDeleteOrphanedProjectData(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := s.supervisor.DeleteOrphanedProjectData(name); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

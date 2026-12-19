@@ -1,8 +1,15 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
-import type { OverviewResponse, ProjectSummary, ServiceSnapshot, StartupAction } from "@/api/types";
+import type {
+  OrphanedProjectData,
+  OverviewResponse,
+  ProjectSummary,
+  ServiceSnapshot,
+  StartupAction,
+} from "@/api/types";
 import { Toast } from "@/components/ui";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { namespaceDataMessages } from "@/i18n/messages/namespaceData";
 import { resolveWorkbench } from "@/workbenches/registry";
 import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
@@ -67,6 +74,7 @@ function readInitialSidebarCollapsed(): boolean {
 
 export function App() {
   const { locale, toggleLocale, t } = useI18n();
+  const dt = useScopedT(namespaceDataMessages);
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const [route, setRoute] = useState<RouteState>(parseRouteFromLocation);
   const view = route.view;
@@ -280,6 +288,39 @@ export function App() {
       }
     },
     [refreshAll, showToast, t],
+  );
+
+  const handleRestoreOrphanedData = useCallback(
+    async (item: OrphanedProjectData) => {
+      try {
+        await api.createProject({
+          name: item.name,
+          description: "",
+          activate: false,
+          enabled_services: item.services ?? [],
+        });
+        showToast(dt("orphaned.restoredToast", { name: item.name }));
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        throw err;
+      }
+    },
+    [dt, refreshAll, showToast],
+  );
+
+  const handleDeleteOrphanedData = useCallback(
+    async (name: string) => {
+      try {
+        await api.deleteOrphanedProjectData(name);
+        showToast(dt("orphaned.deletedToast", { name }));
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        throw err;
+      }
+    },
+    [dt, refreshAll, showToast],
   );
 
   const handleServiceAction = useCallback(
@@ -698,6 +739,8 @@ export function App() {
         }}
         onUpdateNamespace={handleUpdateProject}
         onDeleteNamespace={handleDeleteProject}
+        onRestoreOrphaned={handleRestoreOrphanedData}
+        onDeleteOrphaned={handleDeleteOrphanedData}
       />
 
       <NewWorkspaceModal
