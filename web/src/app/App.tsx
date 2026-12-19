@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
-import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
+import type { OverviewResponse, ProjectSummary, ServiceSnapshot, StartupAction } from "@/api/types";
 import { Toast } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { resolveWorkbench } from "@/workbenches/registry";
@@ -184,6 +184,11 @@ export function App() {
     }
   }, [showToast]);
 
+  const hasStartingService = useMemo(
+    () => services.some((s) => s.state === "starting"),
+    [services],
+  );
+
   useEffect(() => {
     void refreshAll();
     const poll = () => {
@@ -191,13 +196,14 @@ export function App() {
         void refreshAll();
       }
     };
-    const id = window.setInterval(poll, 3000);
+    const intervalMs = hasStartingService ? 500 : 3000;
+    const id = window.setInterval(poll, intervalMs);
     document.addEventListener("visibilitychange", poll);
     return () => {
       window.clearInterval(id);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, [refreshAll]);
+  }, [refreshAll, hasStartingService]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -278,21 +284,37 @@ export function App() {
 
   const handleServiceAction = useCallback(
     async (type: string, action: "start" | "stop" | "restart") => {
+      const target = services.find((s) => s.meta.type === type);
+      const useAsync = Boolean(target?.meta.managed_runtime) && action !== "stop";
       try {
-        await api.serviceAction(activeProject, type, action);
-        const actionLabel =
-          action === "start"
-            ? t("app.actionStart")
-            : action === "stop"
-              ? t("app.actionStop")
-              : t("app.actionRestart");
-        showToast(t("app.serviceActionOk", { type, action: actionLabel }));
+        const res = await api.serviceAction(activeProject, type, action, useAsync);
+        if (res.status !== "starting") {
+          const actionLabel =
+            action === "start"
+              ? t("app.actionStart")
+              : action === "stop"
+                ? t("app.actionStop")
+                : t("app.actionRestart");
+          showToast(t("app.serviceActionOk", { type, action: actionLabel }));
+        }
         await refreshAll();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeProject, refreshAll, showToast, t],
+    [activeProject, refreshAll, services, showToast, t],
+  );
+
+  const handleStartupControl = useCallback(
+    async (type: string, action: StartupAction) => {
+      try {
+        await api.startupControl(activeProject, type, action);
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [activeProject, refreshAll, showToast],
   );
 
   const handleBulkServiceAction = useCallback(
@@ -342,16 +364,22 @@ export function App() {
     ) => {
       const current = services.find((s) => s.meta.type === type);
       const wasRunning = current?.state === "running";
-      const pgVersionChanged =
-        type === "postgres" &&
-        String(payload.options?.version ?? "") !== String(current?.options?.version ?? "");
+      const isManaged = Boolean(current?.meta.managed_runtime);
+      const dataDirOptChanged = Boolean(
+        current?.meta.options?.some(
+          (opt) =>
+            opt.affects_data_dir &&
+            String(payload.options?.[opt.key] ?? "") !==
+              String(current.options?.[opt.key] ?? opt.default ?? ""),
+        ),
+      );
       try {
-        await api.updateServiceConfig(activeProject, type, payload);
-        if (!wasRunning && pgVersionChanged) {
-          await api.serviceAction(activeProject, type, "start");
+        await api.updateServiceConfig(activeProject, type, payload, isManaged);
+        if (!wasRunning && isManaged && dataDirOptChanged) {
+          await api.serviceAction(activeProject, type, "start", true);
         }
         showToast(
-          wasRunning || pgVersionChanged
+          wasRunning || (isManaged && dataDirOptChanged)
             ? t("app.configSavedRestarted")
             : t("app.configSaved"),
         );
@@ -595,6 +623,7 @@ export function App() {
             onManageNamespaces={() => setNsManagerOpen(true)}
             onConfigure={setConfigTarget}
             onServiceAction={(t, a) => void handleServiceAction(t, a)}
+            onStartupControl={handleStartupControl}
             onBulkAction={(a) => void handleBulkServiceAction(a)}
             bulkBusy={bulkBusy}
           />
@@ -639,6 +668,7 @@ export function App() {
               onRefresh={refreshAll}
               onConfigure={setConfigTarget}
               onServiceAction={handleServiceAction}
+              onStartupControl={handleStartupControl}
             />
           </Suspense>
         )}

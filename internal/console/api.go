@@ -68,6 +68,7 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	mux.HandleFunc("POST /api/services/{type}/start", s.handleStartService)
 	mux.HandleFunc("POST /api/services/{type}/stop", s.handleStopService)
 	mux.HandleFunc("POST /api/services/{type}/restart", s.handleRestartService)
+	mux.HandleFunc("POST /api/services/{type}/startup/{action}", s.handleStartupControl)
 	mux.HandleFunc("PUT /api/services/{type}/config", s.handleUpdateServiceConfig)
 	mux.HandleFunc("POST /api/services/{type}/inspect", s.handleInspectService)
 
@@ -260,9 +261,27 @@ func (s *Server) handleStopAllServices(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isAsyncQuery(r *http.Request) bool {
+	v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("async")))
+	return v == "1" || v == "true"
+}
+
 func (s *Server) handleStartService(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
 	svcType := r.PathValue("type")
+	if isAsyncQuery(r) {
+		alreadyRunning, err := s.supervisor.StartServiceAsync(project, svcType)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		if alreadyRunning {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "running", "project": project, "service": svcType})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "starting", "project": project, "service": svcType})
+		return
+	}
 	if err := s.supervisor.StartService(r.Context(), project, svcType); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
@@ -283,11 +302,52 @@ func (s *Server) handleStopService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRestartService(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
 	svcType := r.PathValue("type")
+	if isAsyncQuery(r) {
+		if err := s.supervisor.RestartServiceAsync(r.Context(), project, svcType); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "starting", "project": project, "service": svcType})
+		return
+	}
 	if err := s.supervisor.RestartService(r.Context(), project, svcType); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "running", "project": project, "service": svcType})
+}
+
+func (s *Server) handleStartupControl(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r)
+	svcType := r.PathValue("type")
+	action := strings.ToLower(strings.TrimSpace(r.PathValue("action")))
+	switch action {
+	case "pause":
+		if err := s.supervisor.PauseServiceStart(project, svcType); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "paused", "project": project, "service": svcType})
+	case "cancel":
+		if err := s.supervisor.CancelServiceStart(project, svcType); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "cancelled", "project": project, "service": svcType})
+	case "resume", "retry":
+		alreadyRunning, err := s.supervisor.StartServiceAsync(project, svcType)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		if alreadyRunning {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "running", "project": project, "service": svcType})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "starting", "project": project, "service": svcType})
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unsupported startup action %q (expected pause, cancel, resume, retry)", action))
+	}
 }
 
 func (s *Server) handleUpdateServiceConfig(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +360,21 @@ func (s *Server) handleUpdateServiceConfig(w http.ResponseWriter, r *http.Reques
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if isAsyncQuery(r) {
+		restarting, err := s.supervisor.UpdateServiceConfigAsync(r.Context(), project, svcType, body.Host, body.Port, body.Options)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		status := "updated"
+		code := http.StatusOK
+		if restarting {
+			status = "starting"
+			code = http.StatusAccepted
+		}
+		writeJSON(w, code, map[string]any{"status": status})
 		return
 	}
 	if err := s.supervisor.UpdateServiceConfig(r.Context(), project, svcType, body.Host, body.Port, body.Options); err != nil {

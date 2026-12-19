@@ -259,6 +259,46 @@
   animation: drawer-slide-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes progress-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+.progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 100%
+  );
+  animation: progress-shimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.progress-indeterminate {
+  position: relative;
+  width: 36%;
+  height: 100%;
+  border-radius: 999px;
+  animation: progress-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* Subtle custom scrollbars for high-density data surfaces */
 * {
   scrollbar-width: thin;

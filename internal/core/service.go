@@ -3,7 +3,16 @@ package core
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"time"
+)
+
+var (
+	// ErrStartupPaused indicates that an in-flight service startup (e.g. runtime download)
+	// was intentionally paused by the user while preserving resumable state.
+	ErrStartupPaused = errors.New("service startup paused")
+	// ErrStartupCancelled indicates that an in-flight service startup was aborted by the user.
+	ErrStartupCancelled = errors.New("service startup cancelled")
 )
 
 // ServiceState represents the lifecycle status of a middleware service.
@@ -42,7 +51,29 @@ type ServiceMeta struct {
 	Description                 string       `json:"description"`
 	Workbench                   string       `json:"workbench,omitempty"` // UI workbench key (e.g. "redis", "sql", "stream", "document")
 	AutoIncrementPortOnConflict bool         `json:"auto_increment_port_on_conflict,omitempty"`
+	ManagedRuntime              bool         `json:"managed_runtime,omitempty"` // true when engine manages downloadable native binaries
 	Options                     []OptionSpec `json:"options,omitempty"`
+}
+
+// StartupProgress reports structured startup or runtime-provisioning progress
+// (such as downloading, pausing, or extracting a managed native runtime).
+type StartupProgress struct {
+	Phase            string    `json:"phase"` // connecting | downloading | paused | extracting | initializing | error
+	Message          string    `json:"message,omitempty"`
+	URL              string    `json:"url,omitempty"`
+	Version          string    `json:"version,omitempty"`
+	DownloadedBytes  int64     `json:"downloaded_bytes"`
+	TotalBytes       int64     `json:"total_bytes"`
+	Percent          float64   `json:"percent"`
+	SpeedBytesPerSec float64   `json:"speed_bytes_per_sec"`
+	ETASeconds       int64     `json:"eta_seconds,omitempty"`
+	Resumed          bool      `json:"resumed,omitempty"`
+	CanPause         bool      `json:"can_pause,omitempty"`
+	CanCancel        bool      `json:"can_cancel,omitempty"`
+	CanResume        bool      `json:"can_resume,omitempty"`
+	CanRetry         bool      `json:"can_retry,omitempty"`
+	Error            string    `json:"error,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }
 
 // ServiceMetrics reports live operational telemetry from a running middleware instance.
@@ -59,18 +90,19 @@ type ServiceMetrics struct {
 
 // ServiceSnapshot combines static metadata, runtime state, config, and live metrics for API/UI consumption.
 type ServiceSnapshot struct {
-	Project     string         `json:"project"`
-	Meta        ServiceMeta    `json:"meta"`
-	Enabled     bool           `json:"enabled"`
-	Host        string         `json:"host"`
-	Port        int            `json:"port"`
-	Options     map[string]any `json:"options,omitempty"`
-	DataDir     string         `json:"data_dir"`
-	State       ServiceState   `json:"state"`
-	LastError   string         `json:"last_error,omitempty"`
-	StartedAt   *time.Time     `json:"started_at,omitempty"`
-	Metrics     ServiceMetrics `json:"metrics"`
-	Inspectable bool           `json:"inspectable"`
+	Project         string           `json:"project"`
+	Meta            ServiceMeta      `json:"meta"`
+	Enabled         bool             `json:"enabled"`
+	Host            string           `json:"host"`
+	Port            int              `json:"port"`
+	Options         map[string]any   `json:"options,omitempty"`
+	DataDir         string           `json:"data_dir"`
+	State           ServiceState     `json:"state"`
+	LastError       string           `json:"last_error,omitempty"`
+	StartedAt       *time.Time       `json:"started_at,omitempty"`
+	Metrics         ServiceMetrics   `json:"metrics"`
+	StartupProgress *StartupProgress `json:"startup_progress,omitempty"`
+	Inspectable     bool             `json:"inspectable"`
 }
 
 // StartOptions contains the resolved launch settings passed to a middleware instance.
@@ -109,6 +141,18 @@ type OfflineInspector interface {
 // snapshot or prepare state before a configuration update is applied.
 type ConfigChangePreparer interface {
 	PrepareConfigUpdate(ctx context.Context, dataDir string, prevOpts, nextOpts map[string]any) error
+}
+
+// StartupProgressProvider is an optional interface implemented by services that
+// expose live startup/download progress (including paused resumable partial downloads).
+type StartupProgressProvider interface {
+	StartupProgress(dataDir string, opts map[string]any) *StartupProgress
+}
+
+// StartupCacheDiscarder is an optional interface implemented by services that can
+// discard incomplete partial downloads or startup artifacts upon explicit cancellation.
+type StartupCacheDiscarder interface {
+	DiscardStartupCache(dataDir string, opts map[string]any) error
 }
 
 // Factory constructs a fresh instance of a middleware service.

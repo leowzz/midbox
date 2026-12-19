@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import type { ServiceSnapshot } from "@/api/types";
+import type { ServiceSnapshot, StartupAction } from "@/api/types";
 
 export interface WorkbenchProps {
   project: string;
@@ -11,6 +11,7 @@ export interface WorkbenchProps {
   onRefresh: () => Promise<void>;
   onConfigure: (service: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => Promise<void>;
+  onStartupControl?: (type: string, action: StartupAction) => Promise<void>;
 }
 
 type LazyWorkbench = LazyExoticComponent<ComponentType<WorkbenchProps>>;

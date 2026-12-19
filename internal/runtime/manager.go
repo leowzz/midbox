@@ -142,7 +142,7 @@ func (m *Manager) Resolve(ctx context.Context, spec Spec) (*Resolved, error) {
 
 	// 4. Optional auto-download.
 	if spec.AutoDownload {
-		return m.installToCache(ctx, cacheDir, engine, spec.Version, nil)
+		return m.installToCache(ctx, cacheDir, engine, spec.Version, spec.OnProgress)
 	}
 
 	return nil, fmt.Errorf("%w: %s %s not found in cache (%s) or system PATH", ErrNotFound, engine, cacheMajor, cacheDir)

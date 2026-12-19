@@ -59,6 +59,9 @@ type Service struct {
 
 	telemetryMu     sync.Mutex
 	telemetryClient *WireClient
+
+	startupMu   sync.RWMutex
+	startupProg *core.StartupProgress
 }
 
 // New creates a new unstarted Managed Native PostgreSQL middleware instance.
@@ -77,6 +80,7 @@ func (s *Service) Meta() core.ServiceMeta {
 		DefaultPort:                 5432,
 		Workbench:                   "sql",
 		AutoIncrementPortOnConflict: true,
+		ManagedRuntime:              true,
 		Description:                 "Managed native PostgreSQL instance (PG 16/17/18) with zero-auth dev setup, TLS support, and instant CoW snapshot & rollback.",
 		Options: []core.OptionSpec{
 			{
@@ -171,16 +175,30 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 
 	rtMgr := pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
+	s.beginStartupPhase("connecting", version, 0, true)
+
 	resolved, err := rtMgr.Resolve(ctx, pgRuntime.Spec{
 		Engine:       "postgres",
 		Version:      version,
 		BinaryDir:    binaryDir,
 		AutoDownload: autoDownload,
 		CacheDir:     rtMgr.CacheDir(),
+		OnProgress:   s.onRuntimeProgress,
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			s.setStartupProgress(nil)
+		} else {
+			s.markStartupFailed(version, err)
+		}
 		return fmt.Errorf("resolve postgres %s runtime: %w", version, err)
 	}
+
+	initVer := resolved.Version
+	if initVer == "" {
+		initVer = version
+	}
+	s.beginStartupPhase("initializing", initVer, 100, false)
 
 	effectiveMajor := majorVersionToken(resolved.Version)
 	if effectiveMajor == "" {
@@ -188,6 +206,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	}
 	snapMgr := snapshot.NewManager(resolveVersionDataDir(opts.DataDir, effectiveMajor))
 	if err := snapMgr.EnsureActiveDir(); err != nil {
+		s.setStartupProgress(nil)
 		return fmt.Errorf("prepare postgres active directory: %w", err)
 	}
 
@@ -195,6 +214,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	firstInit := !isDataDirInitialized(activeDir)
 	if firstInit {
 		if err := runInitDB(ctx, resolved.BinDir, activeDir, username, opts.Logger); err != nil {
+			s.setStartupProgress(nil)
 			return err
 		}
 	}
@@ -215,11 +235,13 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.mu.Unlock()
 
 	if err := s.bootProcessLocked(ctx); err != nil {
+		s.setStartupProgress(nil)
 		return err
 	}
 
 	if err := s.ensureDefaultDatabase(ctx); err != nil {
 		_ = s.shutdownProcessLocked(context.Background())
+		s.setStartupProgress(nil)
 		return fmt.Errorf("ensure default database %q: %w", database, err)
 	}
 
@@ -249,6 +271,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 				}
 				if bootErr := s.recoverProcessAfterSnapshotErrLocked(ctx); bootErr != nil {
 					s.endQuiesce()
+					s.setStartupProgress(nil)
 					return fmt.Errorf("create clean snapshot (%v) and restart failed: %w", snapErr, bootErr)
 				}
 				s.endQuiesce()
@@ -261,6 +284,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.startedAt = time.Now()
 	s.stopCh = make(chan struct{})
 	s.mu.Unlock()
+	s.setStartupProgress(nil)
 	s.running.Store(true)
 
 	s.wg.Add(1)

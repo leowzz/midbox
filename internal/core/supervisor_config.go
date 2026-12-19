@@ -10,7 +10,19 @@ import (
 )
 
 // UpdateServiceConfig updates host/port/options for a service, restarting it if currently running.
-func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) (retErr error) {
+func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any) error {
+	_, err := s.updateServiceConfig(ctx, project, serviceType, host, port, options, false)
+	return err
+}
+
+// UpdateServiceConfigAsync updates host/port/options for a service and, if it was running,
+// stops it synchronously and kicks off StartServiceAsync so the caller can immediately display
+// live startup/download progress without blocking the HTTP request.
+func (s *Supervisor) UpdateServiceConfigAsync(ctx context.Context, project, serviceType, host string, port int, options map[string]any) (bool, error) {
+	return s.updateServiceConfig(ctx, project, serviceType, host, port, options, true)
+}
+
+func (s *Supervisor) updateServiceConfig(ctx context.Context, project, serviceType, host string, port int, options map[string]any, asyncRestart bool) (restarting bool, retErr error) {
 	start := time.Now()
 	defer func() {
 		s.emitLifecycleTelemetry(ctx, "update_service_config", start, map[string]any{
@@ -21,10 +33,10 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	}()
 	meta, ok := s.registry.Meta(serviceType)
 	if !ok {
-		return fmt.Errorf("middleware %q is not registered", serviceType)
+		return false, fmt.Errorf("middleware %q is not registered", serviceType)
 	}
 	if port < 1 || port > 65535 {
-		return fmt.Errorf("invalid port %d", port)
+		return false, fmt.Errorf("invalid port %d", port)
 	}
 	if host == "" {
 		host = meta.DefaultHost
@@ -44,7 +56,7 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	}
 	s.mu.RUnlock()
 	if collisionErr != nil {
-		return collisionErr
+		return false, collisionErr
 	}
 
 	// Capture current persisted options so services implementing ConfigChangePreparer
@@ -52,7 +64,7 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 	snapCfg := s.cfgMgr.Snapshot()
 	projSnap, ok := snapCfg.Projects[project]
 	if !ok {
-		return fmt.Errorf("project %q does not exist", project)
+		return false, fmt.Errorf("project %q does not exist", project)
 	}
 	prevSnapCfg := projSnap.Services[serviceType]
 	prevMergedOpts := mergeDefaults(meta, prevSnapCfg.Options)
@@ -70,7 +82,7 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 		prepErr := preparer.PrepareConfigUpdate(prepCtx, dataDir, prevMergedOpts, nextMergedOpts)
 		prepCancel()
 		if prepErr != nil {
-			return fmt.Errorf("prepare %s config update: %w", serviceType, prepErr)
+			return false, fmt.Errorf("prepare %s config update: %w", serviceType, prepErr)
 		}
 	}
 
@@ -93,10 +105,16 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 		c.Projects[project] = p
 		return nil
 	}); err != nil {
-		return err
+		return false, err
 	}
 
 	if wasRunning {
+		if asyncRestart {
+			if err := s.RestartServiceAsync(ctx, project, serviceType); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		err := s.RestartService(restartCtx, project, serviceType)
 		cancel()
@@ -118,7 +136,7 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 			restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), 1*time.Minute)
 			_ = s.StartService(restoreCtx, project, serviceType)
 			restoreCancel()
-			return err
+			return false, err
 		}
 	} else {
 		// Clear any previous start error (e.g. port collision) once user updates config.
@@ -129,7 +147,7 @@ func (s *Supervisor) UpdateServiceConfig(ctx context.Context, project, serviceTy
 		}
 		s.mu.Unlock()
 	}
-	return nil
+	return false, nil
 }
 
 func (s *Supervisor) setEnabled(project, serviceType string, enabled bool) error {

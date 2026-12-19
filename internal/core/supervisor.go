@@ -5,8 +5,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -21,16 +19,18 @@ type instanceKey struct {
 }
 
 type managedInstance struct {
-	service   Service
-	state     ServiceState
-	lastError string
-	startedAt *time.Time
-	host      string
-	port      int
-	dataDir   string
-	options   map[string]any
-	startDone chan struct{}
-	startErr  error
+	service          Service
+	state            ServiceState
+	lastError        string
+	startedAt        *time.Time
+	host             string
+	port             int
+	dataDir          string
+	options          map[string]any
+	startDone        chan struct{}
+	startErr         error
+	startCancel      context.CancelFunc
+	startAbortReason string // "" | "paused" | "cancelled"
 }
 
 // Supervisor orchestrates middleware lifecycles across isolated projects.
@@ -41,6 +41,8 @@ type Supervisor struct {
 	logger             *slog.Logger
 	version            string
 	startedAt          time.Time
+	shutdownCtx        context.Context
+	shutdownCancel     context.CancelFunc
 	instances          map[instanceKey]*managedInstance
 	telemetry          *TelemetryHub
 	tlsMgr             *TLSManager
@@ -56,14 +58,17 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 	if logger == nil {
 		logger = slog.Default()
 	}
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	s := &Supervisor{
-		cfgMgr:     cfgMgr,
-		registry:   registry,
-		logger:     logger,
-		version:    version,
-		startedAt:  time.Now(),
-		instances:  make(map[instanceKey]*managedInstance),
-		opsSamples: make(map[instanceKey]opsRateSample),
+		cfgMgr:         cfgMgr,
+		registry:       registry,
+		logger:         logger,
+		version:        version,
+		startedAt:      time.Now(),
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
+		instances:      make(map[instanceKey]*managedInstance),
+		opsSamples:     make(map[instanceKey]opsRateSample),
 	}
 	s.telemetry = NewTelemetryHub(s.collectSelfMonitorMetrics)
 	s.logger = WrapLoggerWithTelemetry(logger, s)
@@ -166,6 +171,9 @@ func (s *Supervisor) StartProjectEnabled(ctx context.Context, projectName string
 
 // Shutdown gracefully stops every running middleware instance.
 func (s *Supervisor) Shutdown(ctx context.Context) {
+	if s.shutdownCancel != nil {
+		s.shutdownCancel()
+	}
 	s.mu.RLock()
 	keys := make([]instanceKey, 0, len(s.instances))
 	for k, inst := range s.instances {
@@ -184,183 +192,31 @@ func (s *Supervisor) Shutdown(ctx context.Context) {
 }
 
 // StartService launches a middleware instance inside the specified project.
-func (s *Supervisor) StartService(ctx context.Context, project, serviceType string) (retErr error) {
+func (s *Supervisor) StartService(ctx context.Context, project, serviceType string) error {
 	start := time.Now()
-	var resolvedAddr string
-	defer func() {
-		if retErr != nil {
-			attrs := map[string]any{"midbox.project": project, "midbox.service": serviceType}
-			if resolvedAddr != "" {
-				attrs["midbox.addr"] = resolvedAddr
-			}
-			s.emitLifecycleTelemetry(ctx, "start_service", start, attrs, retErr)
-		}
-	}()
-	meta, ok := s.registry.Meta(serviceType)
-	if !ok {
-		return fmt.Errorf("middleware %q is not registered", serviceType)
-	}
-
-	cfg := s.cfgMgr.Snapshot()
-	proj, ok := cfg.Projects[project]
-	if !ok {
-		return fmt.Errorf("project %q does not exist", project)
-	}
-
-	svcCfg, hasCfg := proj.Services[serviceType]
-	if !hasCfg {
-		svcCfg = defaultServiceConfig(meta)
-	}
-	if svcCfg.Host == "" {
-		svcCfg.Host = meta.DefaultHost
-	}
-	if svcCfg.Port <= 0 {
-		svcCfg.Port = meta.DefaultPort
-	}
-	mergedOpts := mergeDefaults(meta, svcCfg.Options)
-	key := instanceKey{project: project, service: serviceType}
-
-	// Auto-increment port if the service has no explicit config yet, or when the service
-	// opts into AutoIncrementPortOnConflict and the target port is already occupied.
-	if shouldAutoIncrementOnStart(meta, hasCfg && svcCfg.Port > 0) {
-		s.mu.RLock()
-		hasManagedCollision := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port) != nil
-		s.mu.RUnlock()
-		if hasManagedCollision || !isTCPPortAvailable(svcCfg.Host, svcCfg.Port) {
-			used := s.collectUsedPorts(&cfg, s.registry.List(), &key)
-			used[svcCfg.Port] = true
-			if nextPort, err := allocateAvailablePort(used, svcCfg.Host, svcCfg.Port+1); err == nil {
-				s.logger.Info("port unavailable, auto-incremented service port",
-					"project", project,
-					"service", serviceType,
-					"from_port", svcCfg.Port,
-					"to_port", nextPort,
-				)
-				svcCfg.Port = nextPort
-			}
-		}
-	}
-	resolvedAddr = fmt.Sprintf("%s:%d", svcCfg.Host, svcCfg.Port)
-
-	s.mu.Lock()
-	if cur, exists := s.instances[key]; exists {
-		if cur.state == StateRunning {
-			s.mu.Unlock()
-			return nil
-		}
-		if cur.state == StateStarting && cur.startDone != nil {
-			done := cur.startDone
-			s.mu.Unlock()
-			select {
-			case <-done:
-				s.mu.RLock()
-				startErr := cur.startErr
-				s.mu.RUnlock()
-				return startErr
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-	}
-	// Guard against port collisions among managed running services.
-	if err := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port); err != nil {
-		if existing, ok := s.instances[key]; ok {
-			existing.state = StateError
-			existing.lastError = err.Error()
-			existing.startedAt = nil
-		} else {
-			s.instances[key] = &managedInstance{
-				state:     StateError,
-				host:      svcCfg.Host,
-				port:      svcCfg.Port,
-				dataDir:   filepath.Join(cfg.DataDir, project, serviceType),
-				options:   mergedOpts,
-				lastError: err.Error(),
-			}
-		}
-		s.mu.Unlock()
-		return err
-	}
-	svc, err := s.registry.New(serviceType)
+	prep, existing, err := s.prepareStart(project, serviceType)
 	if err != nil {
-		s.mu.Unlock()
+		s.emitLifecycleTelemetry(ctx, "start_service", start, map[string]any{
+			"midbox.project": project,
+			"midbox.service": serviceType,
+		}, err)
 		return err
 	}
-	dataDir := filepath.Join(cfg.DataDir, project, serviceType)
-	startDone := make(chan struct{})
-	inst := &managedInstance{
-		service:   svc,
-		state:     StateStarting,
-		host:      svcCfg.Host,
-		port:      svcCfg.Port,
-		dataDir:   dataDir,
-		options:   mergedOpts,
-		startDone: startDone,
-	}
-	s.instances[key] = inst
-	s.mu.Unlock()
-
-	defer func() {
-		s.mu.Lock()
-		inst.startErr = retErr
-		inst.startDone = nil
-		s.mu.Unlock()
-		close(startDone)
-	}()
-
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		s.setError(key, err)
-		return fmt.Errorf("prepare data dir: %w", err)
-	}
-
-	startOpts := StartOptions{
-		Project:   project,
-		Host:      svcCfg.Host,
-		Port:      svcCfg.Port,
-		DataDir:   dataDir,
-		Options:   mergedOpts,
-		TLSConfig: s.ServerTLSConfig(),
-		Logger:    NewServiceLogger(s.telemetry, project, serviceType, s.version),
-	}
-	if err := svc.Start(ctx, startOpts); err != nil {
-		cleaned := cleanStartError(resolvedAddr, err)
-		s.setError(key, cleaned)
-		return cleaned
-	}
-
-	now := time.Now()
-	s.mu.Lock()
-	inst.state = StateRunning
-	inst.lastError = ""
-	inst.startedAt = &now
-	s.mu.Unlock()
-
-	if sink, ok := svc.(TelemetrySink); ok {
-		s.telemetry.Attach(project+"/"+serviceType, sink)
-	}
-
-	_ = s.cfgMgr.Update(func(c *config.Config) error {
-		p := c.Projects[project]
-		if p.Services == nil {
-			p.Services = make(map[string]config.ServiceConfig)
+	if existing != nil {
+		select {
+		case <-existing.done:
+			s.mu.RLock()
+			startErr := existing.inst.startErr
+			s.mu.RUnlock()
+			return startErr
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		sc := p.Services[serviceType]
-		sc.Enabled = true
-		sc.Host = svcCfg.Host
-		sc.Port = svcCfg.Port
-		sc.Options = mergedOpts
-		p.Services[serviceType] = sc
-		c.Projects[project] = p
+	}
+	if prep == nil {
 		return nil
-	})
-
-	s.emitLifecycleTelemetry(ctx, "start_service", start, map[string]any{
-		"midbox.project": project,
-		"midbox.service": serviceType,
-		"midbox.addr":    resolvedAddr,
-	}, nil)
-	s.logger.InfoContext(contextWithSkipTelemetryLog(ctx), "service started", "project", project, "service", serviceType, "addr", resolvedAddr)
-	return nil
+	}
+	return s.executePreparedStart(ctx, prep)
 }
 
 // StopService stops a running middleware instance and persists enabled=false.
@@ -381,6 +237,24 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 			inst.startedAt = nil
 		}
 		s.mu.Unlock()
+		if persistDisable {
+			_ = s.setEnabled(project, serviceType, false)
+		}
+		return nil
+	}
+	if inst.state == StateStarting && inst.startCancel != nil {
+		inst.startAbortReason = "cancelled"
+		cancel := inst.startCancel
+		done := inst.startDone
+		s.mu.Unlock()
+		cancel()
+		if done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+		}
 		if persistDisable {
 			_ = s.setEnabled(project, serviceType, false)
 		}

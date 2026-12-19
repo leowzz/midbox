@@ -1,8 +1,9 @@
-import { FolderCog, Play, RefreshCw, Rocket, RotateCw, SlidersHorizontal, Square } from "lucide-react";
+import { FolderCog, Loader2, Play, RefreshCw, Rocket, RotateCw, SlidersHorizontal, Square } from "lucide-react";
 import { formatBytes } from "@/api/client";
-import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
+import type { OverviewResponse, ProjectSummary, ServiceSnapshot, StartupAction } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
+import { StartupProgressCard } from "@/components/workbench";
 import { useI18n } from "@/i18n";
 
 interface OverviewPageProps {
@@ -16,6 +17,7 @@ interface OverviewPageProps {
   onManageNamespaces: () => void;
   onConfigure: (svc: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => void;
+  onStartupControl?: (type: string, action: StartupAction) => Promise<void>;
   onBulkAction: (action: "start-all" | "stop-all") => void;
   bulkBusy?: "start-all" | "stop-all" | null;
 }
@@ -31,6 +33,7 @@ export function OverviewPage({
   onManageNamespaces,
   onConfigure,
   onServiceAction,
+  onStartupControl,
   onBulkAction,
   bulkBusy = null,
 }: OverviewPageProps) {
@@ -182,6 +185,15 @@ export function OverviewPage({
                   </div>
                 </div>
 
+                {!running && (s.state === "starting" || Boolean(s.startup_progress)) && (
+                  <StartupProgressCard
+                    service={s}
+                    variant="mini"
+                    onCopy={onCopy}
+                    onStartupControl={onStartupControl}
+                  />
+                )}
+
                 {s.last_error && (
                   <div className="text-[12px] text-err bg-err-soft px-2.5 py-2 rounded-[7px] font-mono break-words flex items-center justify-between gap-2">
                     <span className="min-w-0 leading-snug">{s.last_error}</span>
@@ -243,9 +255,13 @@ export function OverviewPage({
                       <Button
                         size="sm"
                         variant="primary"
+                        disabled={s.state === "starting"}
                         onClick={() => onServiceAction(s.meta.type, "start")}
                       >
-                        {t("common.start")}
+                        {s.state === "starting" && <Loader2 className="w-3 h-3 animate-spin" />}
+                        <span>
+                          {s.state === "starting" ? t("wb.startingBtn") : t("common.start")}
+                        </span>
                       </Button>
                     )}
                   </div>

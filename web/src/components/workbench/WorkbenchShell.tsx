@@ -9,7 +9,7 @@ import {
   Square,
   Terminal,
 } from "lucide-react";
-import type { ServiceSnapshot } from "@/api/types";
+import type { ServiceSnapshot, StartupAction } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import {
   AddrChip,
@@ -21,6 +21,7 @@ import {
   type SegmentedTabItem,
 } from "@/components/ui";
 import { useI18n } from "@/i18n";
+import { StartupProgressCard } from "./StartupProgressCard";
 
 export interface WorkbenchDockConfig {
   title: string;
@@ -45,6 +46,7 @@ interface WorkbenchShellProps {
   onCopy: (text: string) => void;
   onConfigure: (service: ServiceSnapshot) => void;
   onServiceAction: (type: string, action: "start" | "stop" | "restart") => Promise<void>;
+  onStartupControl?: (type: string, action: StartupAction) => Promise<void>;
   children: ReactNode;
 }
 
@@ -61,6 +63,7 @@ export function WorkbenchShell({
   onCopy,
   onConfigure,
   onServiceAction,
+  onStartupControl,
   children,
 }: WorkbenchShellProps) {
   const { t } = useI18n();
@@ -272,27 +275,31 @@ export function WorkbenchShell({
                 <Button disabled={starting} onClick={() => onConfigure(service)}>
                   {t("common.configure")}
                 </Button>
-                <Button
-                  variant="primary"
-                  disabled={starting}
-                  onClick={() => void triggerServiceAction("start")}
-                >
-                  {starting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>
-                    {starting
-                      ? t("wb.startingBtn")
-                      : service.state === "error"
-                        ? t("wb.retryStart")
-                        : t("wb.startService", { name: service.meta.display_name })}
-                  </span>
-                </Button>
+                {!service.startup_progress && (
+                  <Button
+                    variant="primary"
+                    disabled={starting}
+                    onClick={() => void triggerServiceAction("start")}
+                  >
+                    {starting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>
+                      {starting
+                        ? t("wb.startingBtn")
+                        : service.state === "error"
+                          ? t("wb.retryStart")
+                          : t("wb.startService", { name: service.meta.display_name })}
+                    </span>
+                  </Button>
+                )}
               </div>
             </div>
-            {starting && (
-              <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-[8px] bg-warn-soft/60 border border-line text-[12px] text-muted">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-warn shrink-0" />
-                <span>{t("wb.startingProgress")}</span>
-              </div>
+            {(starting || Boolean(service.startup_progress)) && (
+              <StartupProgressCard
+                service={service}
+                variant="panel"
+                onCopy={onCopy}
+                onStartupControl={onStartupControl}
+              />
             )}
             {!starting && service.last_error && (
               <div className="text-[12px] text-err bg-err-soft px-3 py-2.5 rounded-[8px] font-mono break-words flex items-center justify-between gap-2.5">
@@ -310,7 +317,17 @@ export function WorkbenchShell({
             )}
           </div>
         ) : (
-          children
+          <>
+            {!running && (starting || Boolean(service.startup_progress)) && (
+              <StartupProgressCard
+                service={service}
+                variant="banner"
+                onCopy={onCopy}
+                onStartupControl={onStartupControl}
+              />
+            )}
+            {children}
+          </>
         )}
       </div>
 

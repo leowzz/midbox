@@ -1,5 +1,34 @@
 export type ServiceState = "stopped" | "starting" | "running" | "error";
 
+export type StartupAction = "pause" | "cancel" | "resume" | "retry";
+
+export type StartupPhase =
+  | "connecting"
+  | "downloading"
+  | "paused"
+  | "extracting"
+  | "initializing"
+  | "error";
+
+export interface StartupProgress {
+  phase: StartupPhase | string;
+  message?: string;
+  url?: string;
+  version?: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  speed_bytes_per_sec: number;
+  eta_seconds?: number;
+  resumed?: boolean;
+  can_pause?: boolean;
+  can_cancel?: boolean;
+  can_resume?: boolean;
+  can_retry?: boolean;
+  error?: string;
+  updated_at?: string;
+}
+
 export interface OptionSpec {
   key: string;
   label: string;
@@ -24,6 +53,7 @@ export interface ServiceMeta {
   description: string;
   options?: OptionSpec[];
   workbench?: string;
+  managed_runtime?: boolean;
 }
 
 export interface ServiceMetrics {
@@ -49,6 +79,7 @@ export interface ServiceSnapshot {
   last_error?: string;
   started_at?: string;
   metrics: ServiceMetrics;
+  startup_progress?: StartupProgress;
   inspectable: boolean;
 }
 

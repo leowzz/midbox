@@ -3,6 +3,7 @@ import type {
   OverviewResponse,
   ProjectsResponse,
   ServicesResponse,
+  StartupAction,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -58,9 +59,20 @@ export const api = {
   listServices: (project: string) =>
     request<ServicesResponse>(`/api/services?project=${encodeURIComponent(project)}`),
 
-  serviceAction: (project: string, type: string, action: "start" | "stop" | "restart") =>
+  serviceAction: (
+    project: string,
+    type: string,
+    action: "start" | "stop" | "restart",
+    asyncMode = false,
+  ) =>
     request<{ status: string }>(
-      `/api/services/${encodeURIComponent(type)}/${action}?project=${encodeURIComponent(project)}`,
+      `/api/services/${encodeURIComponent(type)}/${action}?project=${encodeURIComponent(project)}${asyncMode ? "&async=true" : ""}`,
+      { method: "POST" },
+    ),
+
+  startupControl: (project: string, type: string, action: StartupAction) =>
+    request<{ status: string }>(
+      `/api/services/${encodeURIComponent(type)}/startup/${action}?project=${encodeURIComponent(project)}`,
       { method: "POST" },
     ),
 
@@ -79,9 +91,10 @@ export const api = {
     project: string,
     type: string,
     body: { host: string; port: number; options: Record<string, unknown> },
+    asyncMode = false,
   ) =>
     request<{ status: string }>(
-      `/api/services/${encodeURIComponent(type)}/config?project=${encodeURIComponent(project)}`,
+      `/api/services/${encodeURIComponent(type)}/config?project=${encodeURIComponent(project)}${asyncMode ? "&async=true" : ""}`,
       { method: "PUT", body: JSON.stringify(body) },
     ),
 
@@ -107,4 +120,17 @@ export function formatBytes(bytes: number): string {
     idx++;
   }
   return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function formatSpeed(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return "0 B/s";
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+export function formatEta(seconds?: number): string {
+  if (!seconds || seconds <= 0) return "";
+  if (seconds < 60) return `${Math.ceil(seconds)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.ceil(seconds % 60);
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }

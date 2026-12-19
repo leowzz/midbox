@@ -31,6 +31,50 @@ var (
 	ErrInvalidBinaryDir    = errors.New("invalid runtime binary directory")
 )
 
+// DownloadPhase represents the current stage of a managed runtime installation.
+type DownloadPhase string
+
+const (
+	PhaseConnecting  DownloadPhase = "connecting"
+	PhaseDownloading DownloadPhase = "downloading"
+	PhasePaused      DownloadPhase = "paused"
+	PhaseExtracting  DownloadPhase = "extracting"
+	PhaseDone        DownloadPhase = "done"
+	PhaseError       DownloadPhase = "error"
+)
+
+// ProgressEvent reports real-time download and installation progress for a runtime.
+type ProgressEvent struct {
+	Engine           string        `json:"engine"`
+	Version          string        `json:"version"`
+	FullVersion      string        `json:"full_version,omitempty"`
+	Phase            DownloadPhase `json:"phase"`
+	URL              string        `json:"url,omitempty"`
+	DownloadedBytes  int64         `json:"downloaded_bytes"`
+	TotalBytes       int64         `json:"total_bytes"`
+	Percent          float64       `json:"percent"`
+	SpeedBytesPerSec float64       `json:"speed_bytes_per_sec"`
+	ETASeconds       int64         `json:"eta_seconds,omitempty"`
+	Resumed          bool          `json:"resumed,omitempty"`
+	CanResume        bool          `json:"can_resume,omitempty"`
+	Error            string        `json:"error,omitempty"`
+	UpdatedAt        time.Time     `json:"updated_at"`
+}
+
+// PartialInfo describes an incomplete, resumable runtime archive persisted on disk.
+type PartialInfo struct {
+	Engine          string    `json:"engine"`
+	MajorVersion    string    `json:"major_version"`
+	FullVersion     string    `json:"full_version,omitempty"`
+	Platform        string    `json:"platform"`
+	URL             string    `json:"url"`
+	DownloadedBytes int64     `json:"downloaded_bytes"`
+	TotalBytes      int64     `json:"total_bytes"`
+	Percent         float64   `json:"percent"`
+	Resumable       bool      `json:"resumable"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
 // Spec describes the desired runtime and how to resolve it.
 type Spec struct {
 	Engine       string
@@ -38,6 +82,7 @@ type Spec struct {
 	BinaryDir    string
 	AutoDownload bool
 	CacheDir     string
+	OnProgress   func(ProgressEvent)
 }
 
 // Resolved describes a located or installed runtime binary set.

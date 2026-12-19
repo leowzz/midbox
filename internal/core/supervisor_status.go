@@ -111,7 +111,9 @@ func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
 			DataDir: filepath.Join(cfg.DataDir, project, meta.Type),
 			State:   StateStopped,
 		}
+		var svc Service
 		if inst, ok := s.instances[instanceKey{project: project, service: meta.Type}]; ok {
+			svc = inst.service
 			snap.State = inst.state
 			snap.LastError = inst.lastError
 			snap.StartedAt = inst.startedAt
@@ -121,6 +123,31 @@ func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
 					snap.Metrics.UptimeSeconds = int64(time.Since(*inst.startedAt).Seconds())
 				}
 				_, snap.Inspectable = inst.service.(Inspector)
+			}
+		}
+		if snap.State != StateRunning {
+			var provider StartupProgressProvider
+			if svc != nil {
+				provider, _ = svc.(StartupProgressProvider)
+			} else if meta.ManagedRuntime {
+				if probe, err := s.registry.New(meta.Type); err == nil {
+					provider, _ = probe.(StartupProgressProvider)
+				}
+			}
+			if provider != nil {
+				if prog := provider.StartupProgress(snap.DataDir, snap.Options); prog != nil {
+					if snap.State == StateError && prog.Phase == "paused" {
+						cp := *prog
+						cp.Phase = "error"
+						cp.Error = snap.LastError
+						cp.CanPause = false
+						cp.CanRetry = true
+						cp.CanResume = cp.DownloadedBytes > 0
+						cp.CanCancel = true
+						prog = &cp
+					}
+					snap.StartupProgress = prog
+				}
 			}
 		}
 		out = append(out, snap)

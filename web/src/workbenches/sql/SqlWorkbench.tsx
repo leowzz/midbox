@@ -40,6 +40,7 @@ export default function SqlWorkbench({
   onRefresh,
   onConfigure,
   onServiceAction,
+  onStartupControl,
 }: WorkbenchProps) {
   const { t } = useI18n();
   const wt = useScopedT(sqlMessages);
@@ -464,6 +465,7 @@ export default function SqlWorkbench({
       onCopy={onCopy}
       onConfigure={onConfigure}
       onServiceAction={onServiceAction}
+      onStartupControl={onStartupControl}
     >
       {activeTab === "browser" && (
         <BrowserTab

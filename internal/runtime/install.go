@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,10 +13,24 @@ import (
 
 // Install downloads and atomically installs the requested engine version into the local cache.
 func (m *Manager) Install(ctx context.Context, engine, version string, progress func(downloaded, total int64)) (*Resolved, error) {
-	return m.installToCache(ctx, m.cacheDir, engine, version, progress)
+	var onProgress func(ProgressEvent)
+	if progress != nil {
+		onProgress = func(ev ProgressEvent) {
+			if ev.Phase == PhaseDownloading {
+				progress(ev.DownloadedBytes, ev.TotalBytes)
+			}
+		}
+	}
+	return m.installToCache(ctx, m.cacheDir, engine, version, onProgress)
 }
 
-func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version string, progress func(downloaded, total int64)) (*Resolved, error) {
+// InstallWithProgress downloads (with HTTP Range resume support) and atomically installs
+// the requested engine version into the local cache while streaming rich ProgressEvents.
+func (m *Manager) InstallWithProgress(ctx context.Context, engine, version string, onProgress func(ProgressEvent)) (*Resolved, error) {
+	return m.installToCache(ctx, m.cacheDir, engine, version, onProgress)
+}
+
+func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version string, onProgress func(ProgressEvent)) (*Resolved, error) {
 	eng, err := validateEngine(engine)
 	if err != nil {
 		return nil, err
@@ -43,31 +55,31 @@ func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version 
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create runtime cache dir %s: %w", parentDir, err)
 	}
-	// Clean any orphaned temp downloads/staging dirs left behind by interrupted runs
-	// (safe because we hold the process-wide targetLock for this version).
+	// Clean orphaned temp staging/backup dirs while keeping resumable .partial-* files intact.
 	cleanStaleTempEntries(parentDir)
 
-	tmpArchive, err := os.CreateTemp(parentDir, ".download-*.jar.tmp")
+	jarPath, err := m.downloadFileResumable(ctx, parentDir, eng, major, fullVersion, downloadURL, onProgress)
 	if err != nil {
-		return nil, fmt.Errorf("create temp download file: %w", err)
-	}
-	tmpArchivePath := tmpArchive.Name()
-	defer os.Remove(tmpArchivePath)
-
-	if err := m.downloadFile(ctx, downloadURL, tmpArchive, progress); err != nil {
-		tmpArchive.Close()
 		return nil, err
 	}
-	if err := tmpArchive.Close(); err != nil {
-		return nil, fmt.Errorf("close downloaded archive: %w", err)
-	}
 
-	// Rename with .jar extension so extractArchive detects format cleanly.
-	jarPath := strings.TrimSuffix(tmpArchivePath, ".tmp")
-	if err := os.Rename(tmpArchivePath, jarPath); err != nil {
-		return nil, fmt.Errorf("prepare downloaded archive: %w", err)
+	if onProgress != nil {
+		var archiveSize int64
+		if fi, statErr := os.Stat(jarPath); statErr == nil {
+			archiveSize = fi.Size()
+		}
+		onProgress(ProgressEvent{
+			Engine:          eng,
+			Version:         major,
+			FullVersion:     fullVersion,
+			Phase:           PhaseExtracting,
+			URL:             downloadURL,
+			DownloadedBytes: archiveSize,
+			TotalBytes:      archiveSize,
+			Percent:         100,
+			UpdatedAt:       time.Now().UTC(),
+		})
 	}
-	defer os.Remove(jarPath)
 
 	meta := installMeta{
 		Engine:       eng,
@@ -78,7 +90,29 @@ func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version 
 		InstalledAt:  time.Now().UTC(),
 	}
 
-	return m.stageAndSwap(ctx, parentDir, m.installDir(cacheDir, eng, major), jarPath, meta, SourceDownloaded)
+	resolved, err := m.stageAndSwap(ctx, parentDir, m.installDir(cacheDir, eng, major), jarPath, meta, SourceDownloaded)
+	if err != nil {
+		// If extraction failed (and wasn't merely context cancellation), discard the potentially
+		// corrupted partial archive so the next retry starts fresh cleanly.
+		if ctx.Err() == nil {
+			removePartialFiles(parentDir, m.platformDirName())
+		}
+		return nil, err
+	}
+
+	removePartialFiles(parentDir, m.platformDirName())
+	if onProgress != nil {
+		onProgress(ProgressEvent{
+			Engine:      eng,
+			Version:     major,
+			FullVersion: fullVersion,
+			Phase:       PhaseDone,
+			URL:         downloadURL,
+			Percent:     100,
+			UpdatedAt:   time.Now().UTC(),
+		})
+	}
+	return resolved, nil
 }
 
 // ImportArchive imports a local runtime archive (.jar, .zip, .tar.xz/.txz, .tar.gz/.tgz)
@@ -157,55 +191,6 @@ func (m *Manager) stageAndSwap(ctx context.Context, parentDir, targetDir, archiv
 		Source:      source,
 		InstalledAt: meta.InstalledAt,
 	}, nil
-}
-
-func (m *Manager) downloadFile(ctx context.Context, url string, dst io.Writer, progress func(downloaded, total int64)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("build download request: %w", err)
-	}
-	req.Header.Set("User-Agent", "midbox-runtime-manager/1.0")
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s failed with HTTP %d", url, resp.StatusCode)
-	}
-
-	total := resp.ContentLength
-	var reader io.Reader = resp.Body
-	if progress != nil {
-		reader = &progressReader{
-			r:        resp.Body,
-			total:    total,
-			callback: progress,
-		}
-	}
-
-	if _, err := io.Copy(dst, reader); err != nil {
-		return fmt.Errorf("read download stream from %s: %w", url, err)
-	}
-	return nil
-}
-
-type progressReader struct {
-	r          io.Reader
-	downloaded int64
-	total      int64
-	callback   func(downloaded, total int64)
-}
-
-func (p *progressReader) Read(buf []byte) (int, error) {
-	n, err := p.r.Read(buf)
-	if n > 0 {
-		p.downloaded += int64(n)
-		p.callback(p.downloaded, p.total)
-	}
-	return n, err
 }
 
 func resolveImportVersion(engine, version string) (major, stored string, err error) {
