@@ -124,10 +124,11 @@ export type EngineMetricKey =
   | "connections"
   | "errors_total";
 
-export type DashboardTab = "overview" | "runtime" | "engines" | "activity";
+export type DashboardTab = "overview" | "trends" | "activity";
 
 export function resolveDashboardTab(raw?: string): DashboardTab {
-  if (raw === "runtime" || raw === "engines" || raw === "activity") return raw;
+  if (raw === "trends" || raw === "runtime" || raw === "engines") return "trends";
+  if (raw === "activity") return "activity";
   return "overview";
 }
 

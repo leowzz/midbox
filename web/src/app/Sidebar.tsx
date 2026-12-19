@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Cpu,
   FolderCog,
   Gauge,
   LayoutGrid,
@@ -447,8 +446,7 @@ export function Sidebar({
               {(
                 [
                   { id: "overview", label: rt("tab.overview"), Icon: Gauge },
-                  { id: "runtime", label: rt("tab.runtime"), Icon: Cpu },
-                  { id: "engines", label: rt("tab.engines"), Icon: BarChart3 },
+                  { id: "trends", label: rt("tab.trends"), Icon: BarChart3 },
                   { id: "activity", label: rt("tab.activity"), Icon: ScrollText },
                 ] satisfies Array<{ id: DashboardTab; label: string; Icon: typeof Gauge }>
               ).map(({ id, label, Icon }) => {

@@ -6,7 +6,7 @@ import { StatusDot } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
 import { getEngineVisual } from "@/workbenches/theme";
-import { AreaTrendChart } from "./TrendCharts";
+import { AreaTrendChart, MiniSparkline } from "./TrendCharts";
 import type { DashboardSeries, DashboardServiceEntry } from "./types";
 import { formatAxisValue, serviceEntryKey } from "./utils";
 
@@ -14,6 +14,7 @@ export function RuntimeResourcesView({
   memSeries,
   goroutineSeries,
   managedMemSeries,
+  managedCpuSeries,
   managedMemBytes,
   managedCpuPct,
   managedProcs,
@@ -25,6 +26,7 @@ export function RuntimeResourcesView({
   memSeries?: DashboardSeries;
   goroutineSeries?: DashboardSeries;
   managedMemSeries?: DashboardSeries;
+  managedCpuSeries?: DashboardSeries;
   managedMemBytes: number;
   managedCpuPct: number;
   managedProcs: number;
@@ -127,12 +129,28 @@ export function RuntimeResourcesView({
               zeroBaseline
             />
 
+            <AreaTrendChart
+              title={rt("chart.managedCpu")}
+              points={managedCpuSeries?.points ?? []}
+              formatVal={(v) => `${v.toFixed(1)}%`}
+              formatAxis={(v) => formatAxisValue(v, "cpu_percent")}
+              stroke="var(--engine-kafka)"
+              warming={isWarming}
+              zeroBaseline
+            />
+
             {managedEntries.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 {managedEntries.map((entry) => {
                   const snap = serviceMap.get(entry.service);
                   const vis = getEngineVisual(entry.service);
                   const name = vis.navLabel ?? snap?.meta.display_name ?? entry.service;
+                  const sparkPoints =
+                    entry.series?.memory_bytes && entry.series.memory_bytes.length > 0
+                      ? entry.series.memory_bytes
+                      : managedEntries.length === 1
+                        ? (managedMemSeries?.points ?? [])
+                        : [];
                   return (
                     <button
                       key={serviceEntryKey(entry)}
@@ -146,6 +164,9 @@ export function RuntimeResourcesView({
                         {snap && <StatusDot state={snap.state} />}
                       </span>
                       <span className="flex items-center gap-3 text-[12px] font-mono text-ink shrink-0">
+                        {sparkPoints.length >= 2 && (
+                          <MiniSparkline points={sparkPoints} stroke={vis.colorVar} />
+                        )}
                         <span>{formatBytes(entry.memory_bytes ?? 0)}</span>
                         <span className="text-muted">{(entry.cpu_percent ?? 0).toFixed(1)}%</span>
                         <span className="text-[11px] text-faint">

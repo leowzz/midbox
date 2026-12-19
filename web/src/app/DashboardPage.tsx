@@ -397,8 +397,7 @@ export function DashboardPage({
   const activityCount = (totals?.midbox_traces ?? recentTraces.length) + (totals?.midbox_logs ?? recentLogs.length);
   const navTabs = [
     { id: "overview", label: rt("tab.overview") },
-    { id: "runtime", label: rt("tab.runtime") },
-    { id: "engines", label: rt("tab.engines"), badge: monitoredServices.length || undefined },
+    { id: "trends", label: rt("tab.trends"), badge: monitoredServices.length || undefined },
     { id: "activity", label: rt("tab.activity"), badge: activityCount || undefined },
   ];
 
@@ -519,42 +518,43 @@ export function DashboardPage({
           </>
         )}
 
-        {currentTab === "runtime" && (
-          <RuntimeResourcesView
-            memSeries={memSeries}
-            goroutineSeries={goroutineSeries}
-            managedMemSeries={managedMemSeries}
-            managedMemBytes={managedMemBytes}
-            managedCpuPct={managedCpuPct}
-            managedProcs={managedProcs}
-            monitoredServices={monitoredServices}
-            serviceMap={serviceMap}
-            isWarming={isWarming}
-            onOpenService={onOpenService}
-          />
-        )}
-
-        {currentTab === "engines" && (
-          <section className="bg-surface border border-line rounded-[12px] p-4 shadow-xs flex flex-col gap-3 min-w-0">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
-                {t("dashboard.engineMetrics")}
-              </h2>
-              <SegmentedTabs
-                items={engineMetricTabs}
-                value={selectedMetric}
-                onChange={(id) => setSelectedMetric(id as EngineMetricKey)}
-              />
-            </div>
-
-            <MultiEngineTrendChart
-              seriesList={engineChartSeries}
-              metric={selectedMetric}
-              warming={isWarming}
-              selectedKey={selectedEngineKey}
-              onSelectKey={setSelectedEngineKey}
+        {currentTab === "trends" && (
+          <>
+            <RuntimeResourcesView
+              memSeries={memSeries}
+              goroutineSeries={goroutineSeries}
+              managedMemSeries={managedMemSeries}
+              managedCpuSeries={managedCpuSeries}
+              managedMemBytes={managedMemBytes}
+              managedCpuPct={managedCpuPct}
+              managedProcs={managedProcs}
+              monitoredServices={monitoredServices}
+              serviceMap={serviceMap}
+              isWarming={isWarming}
+              onOpenService={onOpenService}
             />
-          </section>
+
+            <section className="bg-surface border border-line rounded-[12px] p-4 shadow-xs flex flex-col gap-3 min-w-0">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
+                  {t("dashboard.engineMetrics")}
+                </h2>
+                <SegmentedTabs
+                  items={engineMetricTabs}
+                  value={selectedMetric}
+                  onChange={(id) => setSelectedMetric(id as EngineMetricKey)}
+                />
+              </div>
+
+              <MultiEngineTrendChart
+                seriesList={engineChartSeries}
+                metric={selectedMetric}
+                warming={isWarming}
+                selectedKey={selectedEngineKey}
+                onSelectKey={setSelectedEngineKey}
+              />
+            </section>
+          </>
         )}
 
         {currentTab === "activity" && (
