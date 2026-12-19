@@ -33,7 +33,7 @@ function parseRouteFromLocation(): RouteState {
     return { view: "overview" };
   }
   if (rawPath === "/dashboard") {
-    return { view: "dashboard" };
+    return { view: "dashboard", tab };
   }
   if (rawPath === "/catalog") {
     return { view: "catalog" };
@@ -47,7 +47,11 @@ function parseRouteFromLocation(): RouteState {
 
 function formatRouteUrl(route: RouteState): string {
   if (route.view === "overview") return "/";
-  if (route.view === "dashboard") return "/dashboard";
+  if (route.view === "dashboard") {
+    return route.tab && route.tab !== "overview"
+      ? `/dashboard?tab=${encodeURIComponent(route.tab)}`
+      : "/dashboard";
+  }
   if (route.view === "catalog") return "/catalog";
   const base = `/services/${encodeURIComponent(route.view)}`;
   if (route.tab) {
@@ -83,7 +87,7 @@ export function App() {
 
   const navigate = useCallback((nextView: string, tab?: string, replace = false) => {
     const next: RouteState =
-      nextView === "overview" || nextView === "dashboard" || nextView === "catalog"
+      nextView === "overview" || nextView === "catalog"
         ? { view: nextView }
         : { view: nextView, tab };
     const nextUrl = formatRouteUrl(next);
@@ -622,6 +626,7 @@ export function App() {
       <Sidebar
         version={overview?.version || "0.1.0"}
         activeView={view}
+        activeTab={workbenchTab}
         activeProject={activeProject}
         projects={projects}
         services={services}
@@ -629,7 +634,7 @@ export function App() {
         theme={theme}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
-        onSelectView={(v) => openView(v)}
+        onSelectView={(v, tab) => openView(v, tab)}
         onSelectProject={(n) => void handleActivateProject(n)}
         onNewProject={() => setNewProjOpen(true)}
         onManageNamespaces={() => setNsManagerOpen(true)}
@@ -675,6 +680,8 @@ export function App() {
             overview={overview}
             activeProject={activeProject}
             services={services}
+            activeTab={workbenchTab}
+            onTabChange={(tab) => navigate("dashboard", tab, false)}
             onRefreshAll={refreshAll}
             onOpenService={openView}
             onConfigure={setConfigTarget}

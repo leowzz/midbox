@@ -2,6 +2,10 @@ import type { LocaleMessages } from "../index";
 
 export const dashboardRuntimeMessages = {
   zh: {
+    "tab.overview": "总览",
+    "tab.runtime": "进程资源",
+    "tab.engines": "引擎趋势",
+    "tab.activity": "链路与日志",
     "metric.memory": "内存",
     "metric.cpu": "CPU",
     "col.memory": "内存 (RSS)",
@@ -9,9 +13,18 @@ export const dashboardRuntimeMessages = {
     "kpi.managedLine": "+ 托管进程 {mem} · CPU {cpu} · {procs} 进程",
     "chart.managedMemory": "托管进程内存 (RSS)",
     "chart.managedMeta": "CPU {cpu} · {procs} 进程",
+    "runtime.managedSection": "托管原生进程",
+    "runtime.managedEmpty": "当前没有运行中的托管原生引擎（如 PostgreSQL）；启动后将自动采集其进程树内存、CPU 与子进程数。",
+    "runtime.totalRss": "总 RSS 内存",
+    "runtime.totalCpu": "总 CPU 占用",
+    "runtime.totalProcs": "子进程数",
     "table.procsShort": "{count} 进程",
   },
   en: {
+    "tab.overview": "Overview",
+    "tab.runtime": "Runtime",
+    "tab.engines": "Engine Trends",
+    "tab.activity": "Traces & Logs",
     "metric.memory": "Memory",
     "metric.cpu": "CPU",
     "col.memory": "Memory (RSS)",
@@ -19,6 +32,11 @@ export const dashboardRuntimeMessages = {
     "kpi.managedLine": "+ Managed {mem} · CPU {cpu} · {procs} procs",
     "chart.managedMemory": "Managed Runtime Memory (RSS)",
     "chart.managedMeta": "CPU {cpu} · {procs} procs",
+    "runtime.managedSection": "Managed Native Runtimes",
+    "runtime.managedEmpty": "No managed native runtime (e.g. PostgreSQL) is currently running. Start one to monitor its process tree RSS, CPU, and process count.",
+    "runtime.totalRss": "Total RSS",
+    "runtime.totalCpu": "Total CPU",
+    "runtime.totalProcs": "OS Processes",
     "table.procsShort": "{count}p",
   },
 } satisfies LocaleMessages;

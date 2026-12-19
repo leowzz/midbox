@@ -22,10 +22,11 @@ import { DashboardKpiRow } from "./dashboard/KpiRow";
 import { MiddlewareTelemetryTable } from "./dashboard/MiddlewareTelemetryTable";
 import { MultiEngineTrendChart } from "./dashboard/MultiEngineTrendChart";
 import { RecentActivityPanels } from "./dashboard/RecentActivityPanels";
-import { AreaTrendChart } from "./dashboard/TrendCharts";
+import { RuntimeResourcesView } from "./dashboard/RuntimeResourcesView";
 import type {
   DashboardLogRecord,
   DashboardPageProps,
+  DashboardTab,
   DashboardTraceDetail,
   DashboardTraceSummary,
   EngineChartSeries,
@@ -33,12 +34,15 @@ import type {
   SelfDashboardResponse,
   TimeWindowKey,
 } from "./dashboard/types";
-import { formatAxisValue, formatRetentionHours, serviceEntryKey } from "./dashboard/utils";
+import { resolveDashboardTab } from "./dashboard/types";
+import { formatRetentionHours, serviceEntryKey } from "./dashboard/utils";
 
 export function DashboardPage({
   overview,
   activeProject,
   services,
+  activeTab: activeTabProp,
+  onTabChange,
   onRefreshAll,
   onOpenService,
   onConfigure,
@@ -47,6 +51,8 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const { t } = useI18n();
   const rt = useScopedT(dashboardRuntimeMessages);
+  const currentTab: DashboardTab = resolveDashboardTab(activeTabProp);
+  const selectTab = (next: DashboardTab) => onTabChange?.(next);
   const engineMetricTabs = useMemo<Array<{ id: EngineMetricKey; label: string }>>(
     () => [
       { id: "ops_per_sec", label: t("dashboard.metricOps") },
@@ -388,6 +394,13 @@ export function DashboardPage({
   const totalErrors = totals?.total_errors ?? 0;
   const recentTraces = data?.recent_traces ?? [];
   const recentLogs = data?.recent_logs ?? [];
+  const activityCount = (totals?.midbox_traces ?? recentTraces.length) + (totals?.midbox_logs ?? recentLogs.length);
+  const navTabs = [
+    { id: "overview", label: rt("tab.overview") },
+    { id: "runtime", label: rt("tab.runtime") },
+    { id: "engines", label: rt("tab.engines"), badge: monitoredServices.length || undefined },
+    { id: "activity", label: rt("tab.activity"), badge: activityCount || undefined },
+  ];
 
   const isWarming = warming || (loading && data === null);
 
@@ -417,11 +430,6 @@ export function DashboardPage({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <SegmentedTabs
-              items={timeWindowTabs}
-              value={timeWindow}
-              onChange={(id) => setTimeWindow(id as TimeWindowKey)}
-            />
             <Button
               size="sm"
               variant={autoRefresh ? "default" : "subtle"}
@@ -463,76 +471,70 @@ export function DashboardPage({
           </div>
         </div>
 
-        {/* Core KPI Row (4 high-contrast cards pinned at top) */}
-        <DashboardKpiRow
-          memSeries={memSeries}
-          goroutineSeries={goroutineSeries}
-          runningSeries={runningSeries}
-          memLatest={memLatest}
-          managedMemBytes={managedMemBytes}
-          managedCpuPct={managedCpuPct}
-          managedProcs={managedProcs}
-          goroutinesLatest={goroutinesLatest}
-          runningInNs={runningInNs}
-          totalInNs={totalInNs}
-          activeProject={activeProject}
-          totals={totals}
-          overview={overview}
-          totalOpsPerSec={totalOpsPerSec}
-          totalOps={totalOps}
-          totalErrors={totalErrors}
-        />
+        {/* Secondary Navigation Strip + Time Window Selector */}
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <SegmentedTabs
+            items={navTabs}
+            value={currentTab}
+            onChange={(id) => selectTab(id as DashboardTab)}
+          />
+          <SegmentedTabs
+            items={timeWindowTabs}
+            value={timeWindow}
+            onChange={(id) => setTimeWindow(id as TimeWindowKey)}
+          />
+        </div>
 
-        {/* Host & Engine Trend Charts (2-col desktop, 1-col mobile) */}
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {/* Left: Process Memory & Goroutines */}
-          <section className="bg-surface border border-line rounded-[12px] p-4 shadow-xs flex flex-col gap-3.5 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
-                {t("dashboard.hostProcess")}
-              </h2>
-              <span className="text-[11px] font-mono text-faint tnum">
-                {t("dashboard.samplesCount", { count: memSeries?.points.length ?? 0 })}
-              </span>
-            </div>
-
-            <AreaTrendChart
-              title={t("dashboard.memoryAllocChart")}
-              points={memSeries?.points ?? []}
-              formatVal={(v) => `${v.toFixed(2)} MB`}
-              formatAxis={(v) => formatAxisValue(v, "mb")}
-              stroke="var(--accent)"
-              warming={isWarming}
-              zeroBaseline
+        {currentTab === "overview" && (
+          <>
+            {/* Core KPI Row (4 high-contrast cards pinned at top) */}
+            <DashboardKpiRow
+              memSeries={memSeries}
+              goroutineSeries={goroutineSeries}
+              runningSeries={runningSeries}
+              memLatest={memLatest}
+              managedMemBytes={managedMemBytes}
+              managedCpuPct={managedCpuPct}
+              managedProcs={managedProcs}
+              goroutinesLatest={goroutinesLatest}
+              runningInNs={runningInNs}
+              totalInNs={totalInNs}
+              activeProject={activeProject}
+              totals={totals}
+              overview={overview}
+              totalOpsPerSec={totalOpsPerSec}
+              totalOps={totalOps}
+              totalErrors={totalErrors}
             />
 
-            <AreaTrendChart
-              title={t("dashboard.goroutines")}
-              points={goroutineSeries?.points ?? []}
-              formatVal={(v) => `${Math.round(v).toLocaleString()}`}
-              formatAxis={(v) => formatAxisValue(v, "count")}
-              stroke="var(--engine-otlp)"
-              warming={isWarming}
-              integer
+            {/* Middleware Telemetry Matrix Table */}
+            <MiddlewareTelemetryTable
+              monitoredServices={monitoredServices}
+              serviceMap={serviceMap}
+              multiProject={multiProject}
+              totals={totals}
+              isWarming={isWarming}
+              onOpenService={onOpenService}
             />
+          </>
+        )}
 
-            {managedMemSeries && managedMemSeries.points.length > 0 && (
-              <AreaTrendChart
-                title={`${rt("chart.managedMemory")} · ${rt("chart.managedMeta", {
-                  cpu: `${managedCpuPct.toFixed(1)}%`,
-                  procs: Math.round(managedProcs),
-                })}`}
-                points={managedMemSeries.points}
-                formatVal={(v) => `${v.toFixed(1)} MB`}
-                formatAxis={(v) => formatAxisValue(v, "mb")}
-                stroke="var(--engine-postgres)"
-                warming={isWarming}
-                zeroBaseline
-              />
-            )}
-          </section>
+        {currentTab === "runtime" && (
+          <RuntimeResourcesView
+            memSeries={memSeries}
+            goroutineSeries={goroutineSeries}
+            managedMemSeries={managedMemSeries}
+            managedMemBytes={managedMemBytes}
+            managedCpuPct={managedCpuPct}
+            managedProcs={managedProcs}
+            monitoredServices={monitoredServices}
+            serviceMap={serviceMap}
+            isWarming={isWarming}
+            onOpenService={onOpenService}
+          />
+        )}
 
-          {/* Right: Per-Engine Metric Trends */}
+        {currentTab === "engines" && (
           <section className="bg-surface border border-line rounded-[12px] p-4 shadow-xs flex flex-col gap-3 min-w-0">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
@@ -553,27 +555,18 @@ export function DashboardPage({
               onSelectKey={setSelectedEngineKey}
             />
           </section>
-        </div>
+        )}
 
-        {/* Middleware Telemetry Matrix Table */}
-        <MiddlewareTelemetryTable
-          monitoredServices={monitoredServices}
-          serviceMap={serviceMap}
-          multiProject={multiProject}
-          totals={totals}
-          isWarming={isWarming}
-          onOpenService={onOpenService}
-        />
-
-        {/* Recent Self-Traces & Lifecycle Logs (2-col grid) */}
-        <RecentActivityPanels
-          recentTraces={recentTraces}
-          recentLogs={recentLogs}
-          totals={totals}
-          onOpenTrace={(tr) => void openTraceDrawer(tr)}
-          onOpenLog={setDrawerLog}
-          onOpenService={onOpenService}
-        />
+        {currentTab === "activity" && (
+          <RecentActivityPanels
+            recentTraces={recentTraces}
+            recentLogs={recentLogs}
+            totals={totals}
+            onOpenTrace={(tr) => void openTraceDrawer(tr)}
+            onOpenLog={setDrawerLog}
+            onOpenService={onOpenService}
+          />
+        )}
       </div>
 
       {/* Trace Inspector SlideDrawer */}

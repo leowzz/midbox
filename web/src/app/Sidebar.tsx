@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  BarChart3,
   Box,
   Check,
   ChevronDown,
   ChevronRight,
+  Cpu,
   FolderCog,
+  Gauge,
   LayoutGrid,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  ScrollText,
   Search,
   Sun,
 } from "lucide-react";
@@ -18,8 +22,10 @@ import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { MidBoxLogo } from "@/components/MidBoxLogo";
 import { IconButton } from "@/components/ui";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
 import { getEngineVisual } from "@/workbenches/theme";
+import { resolveDashboardTab, type DashboardTab } from "./dashboard/types";
 import { groupSidebarServices, type ServiceGroupId } from "./serviceGroups";
 import {
   MAX_SIDEBAR_WIDTH,
@@ -43,6 +49,7 @@ function readCollapsedGroups(): Record<string, boolean> {
 interface SidebarProps {
   version: string;
   activeView: string;
+  activeTab?: string;
   activeProject: string;
   projects: ProjectSummary[];
   services: ServiceSnapshot[];
@@ -50,7 +57,7 @@ interface SidebarProps {
   theme: "light" | "dark";
   collapsed: boolean;
   onToggleCollapse: () => void;
-  onSelectView: (view: string) => void;
+  onSelectView: (view: string, tab?: string) => void;
   onSelectProject: (name: string) => void;
   onNewProject: () => void;
   onManageNamespaces: () => void;
@@ -63,6 +70,7 @@ interface SidebarProps {
 export function Sidebar({
   version,
   activeView,
+  activeTab,
   activeProject,
   projects,
   services,
@@ -80,6 +88,8 @@ export function Sidebar({
   onToggleLocale,
 }: SidebarProps) {
   const { locale, t, statusLabel } = useI18n();
+  const rt = useScopedT(dashboardRuntimeMessages);
+  const currentDashTab = resolveDashboardTab(activeTab);
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
   const wsPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -431,6 +441,34 @@ export function Sidebar({
               </span>
             )}
           </button>
+
+          {activeView === "dashboard" && selfMonitorLive && (
+            <div className="flex flex-col gap-0.5 mt-0.5 ml-[11px] pl-2 border-l-[1.5px] border-muted">
+              {(
+                [
+                  { id: "overview", label: rt("tab.overview"), Icon: Gauge },
+                  { id: "runtime", label: rt("tab.runtime"), Icon: Cpu },
+                  { id: "engines", label: rt("tab.engines"), Icon: BarChart3 },
+                  { id: "activity", label: rt("tab.activity"), Icon: ScrollText },
+                ] satisfies Array<{ id: DashboardTab; label: string; Icon: typeof Gauge }>
+              ).map(({ id, label, Icon }) => {
+                const subActive = currentDashTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onSelectView("dashboard", id)}
+                    className={svcBtnCls(subActive)}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-[13.5px] h-[13.5px] shrink-0 opacity-80" />
+                      <span className="truncate">{label}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {serviceGroups.map((group, groupIdx) => {

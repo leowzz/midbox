@@ -124,6 +124,13 @@ export type EngineMetricKey =
   | "connections"
   | "errors_total";
 
+export type DashboardTab = "overview" | "runtime" | "engines" | "activity";
+
+export function resolveDashboardTab(raw?: string): DashboardTab {
+  if (raw === "runtime" || raw === "engines" || raw === "activity") return raw;
+  return "overview";
+}
+
 export type TimeWindowKey = "15m" | "1h" | "6h" | "24h" | "7d" | "all";
 
 export interface EngineChartSeries {
@@ -139,6 +146,8 @@ export interface DashboardPageProps {
   overview: OverviewResponse | null;
   activeProject: string;
   services: ServiceSnapshot[];
+  activeTab?: string;
+  onTabChange?: (tab: DashboardTab) => void;
   onRefreshAll: () => Promise<void>;
   onOpenService: (type: string, tab?: string) => void;
   onConfigure: (svc: ServiceSnapshot) => void;
