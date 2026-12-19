@@ -1,6 +1,8 @@
 package scripts_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,5 +218,89 @@ func TestReleaseTool_VerifyTagAndNotes(t *testing.T) {
 	}
 	if strings.Contains(notes, "chore: release v0.2.0") {
 		t.Fatalf("release commit should be omitted from notes:\n%s", notes)
+	}
+}
+
+func TestReleaseTool_PackageSingleFileBinaries(t *testing.T) {
+	bin := buildReleaseBin(t)
+	repo := t.TempDir()
+
+	writeFile := func(rel, content string) {
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+	}
+
+	writeFile("go.mod", "module example.com/fake-midbox\n\ngo 1.22\n")
+	writeFile("VERSION", "0.2.0\n")
+	writeFile("cmd/midbox/main.go", "package main\n\nimport \"fmt\"\n\nvar version = \"0.0.0\"\n\nfunc main() { fmt.Println(version) }\n")
+
+	outDir := filepath.Join(t.TempDir(), "release-assets")
+	if out, err := runTool(t, bin, nil, "package", "--root", repo, "--version", "0.2.0", "--out", outDir); err != nil {
+		t.Fatalf("package failed: %v\n%s", err, out)
+	}
+
+	wantAssets := []string{
+		"midbox-v0.2.0-darwin-amd64",
+		"midbox-v0.2.0-darwin-arm64",
+		"midbox-v0.2.0-linux-amd64",
+		"midbox-v0.2.0-linux-arm64",
+		"midbox-v0.2.0-windows-amd64.exe",
+	}
+
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(wantAssets)+1 {
+		t.Fatalf("expected %d files in outDir, got %d", len(wantAssets)+1, len(entries))
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".zip") {
+			t.Fatalf("unexpected archive asset %q", name)
+		}
+	}
+
+	sumRaw, err := os.ReadFile(filepath.Join(outDir, "SHA256SUMS.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(sumRaw)), "\n")
+	if len(lines) != len(wantAssets) {
+		t.Fatalf("expected %d checksum lines, got %d:\n%s", len(wantAssets), len(lines), string(sumRaw))
+	}
+	for i, want := range wantAssets {
+		parts := strings.Split(lines[i], "  ")
+		if len(parts) != 2 || parts[1] != want {
+			t.Fatalf("checksum line %d = %q, want asset %q", i, lines[i], want)
+		}
+		data, err := os.ReadFile(filepath.Join(outDir, want))
+		if err != nil {
+			t.Fatalf("read asset %s: %v", want, err)
+		}
+		sum := sha256.Sum256(data)
+		if got := hex.EncodeToString(sum[:]); got != parts[0] {
+			t.Fatalf("checksum mismatch for %s: file=%s sums=%s", want, got, parts[0])
+		}
+	}
+
+	hostAsset := "midbox-v0.2.0-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		hostAsset += ".exe"
+	}
+	hostPath := filepath.Join(outDir, hostAsset)
+	if _, err := os.Stat(hostPath); err == nil {
+		out, err := exec.Command(hostPath).CombinedOutput()
+		if err != nil {
+			t.Fatalf("exec %s: %v\n%s", hostAsset, err, out)
+		}
+		if strings.TrimSpace(string(out)) != "0.2.0" {
+			t.Fatalf("host binary printed %q, want 0.2.0", strings.TrimSpace(string(out)))
+		}
 	}
 }

@@ -14,10 +14,7 @@
 package main
 
 import (
-	"archive/tar"
-	"archive/zip"
 	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -812,15 +809,22 @@ func cmdNotes(args []string) error {
 type buildTarget struct {
 	goos   string
 	goarch string
-	format string
 }
 
 var releaseTargets = []buildTarget{
-	{"darwin", "arm64", "tar.gz"},
-	{"darwin", "amd64", "tar.gz"},
-	{"linux", "amd64", "tar.gz"},
-	{"linux", "arm64", "tar.gz"},
-	{"windows", "amd64", "zip"},
+	{"darwin", "amd64"},
+	{"darwin", "arm64"},
+	{"linux", "amd64"},
+	{"linux", "arm64"},
+	{"windows", "amd64"},
+}
+
+func releaseBinaryName(version string, t buildTarget) string {
+	name := fmt.Sprintf("midbox-v%s-%s-%s", version, t.goos, t.goarch)
+	if t.goos == "windows" {
+		name += ".exe"
+	}
+	return name
 }
 
 func cmdPackage(args []string) error {
@@ -845,146 +849,51 @@ func cmdPackage(args []string) error {
 		*ver = sv.raw
 	}
 
-	if err := os.MkdirAll(*outDir, 0o755); err != nil {
-		return err
-	}
-	tmpDir, err := os.MkdirTemp("", "midbox-pkg-*")
+	absOutDir, err := filepath.Abs(*outDir)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpDir)
-
-	ldflags := fmt.Sprintf("-s -w -X main.version=%s", *ver)
-	var extraFiles []string
-	for _, name := range []string{"README.md", "LICENSE"} {
-		p := filepath.Join(*root, name)
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			extraFiles = append(extraFiles, p)
-		}
+	if err := os.MkdirAll(absOutDir, 0o755); err != nil {
+		return err
 	}
 
-	var checksumLines []string
+	ldflags := fmt.Sprintf("-s -w -X main.version=%s", *ver)
+	type checksumEntry struct {
+		name string
+		sum  string
+	}
+	entries := make([]checksumEntry, 0, len(releaseTargets))
 	for _, t := range releaseTargets {
-		binName := "midbox"
-		if t.goos == "windows" {
-			binName = "midbox.exe"
-		}
-		binPath := filepath.Join(tmpDir, fmt.Sprintf("%s-%s-%s", t.goos, t.goarch, binName))
-		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", binPath, "./cmd/midbox")
+		assetName := releaseBinaryName(*ver, t)
+		assetPath := filepath.Join(absOutDir, assetName)
+		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", assetPath, "./cmd/midbox")
 		cmd.Dir = *root
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+t.goos, "GOARCH="+t.goarch)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s/%s: %v\n%s", t.goos, t.goarch, err, strings.TrimSpace(string(out)))
 		}
 
-		archiveName := fmt.Sprintf("midbox-v%s-%s-%s.%s", *ver, t.goos, t.goarch, t.format)
-		archivePath := filepath.Join(*outDir, archiveName)
-		if t.format == "tar.gz" {
-			if err := writeTarGz(archivePath, binPath, binName, extraFiles); err != nil {
-				return err
-			}
-		} else {
-			if err := writeZip(archivePath, binPath, binName, extraFiles); err != nil {
-				return err
-			}
-		}
-
-		sum, err := sha256File(archivePath)
+		sum, err := sha256File(assetPath)
 		if err != nil {
 			return err
 		}
-		checksumLines = append(checksumLines, fmt.Sprintf("%s  %s", sum, archiveName))
-		fmt.Printf("[package] %s (%s)\n", archiveName, sum[:12])
+		entries = append(entries, checksumEntry{name: assetName, sum: sum})
+		fmt.Printf("[package] %s (%s)\n", assetName, sum[:12])
 	}
 
-	sort.Strings(checksumLines)
-	sumPath := filepath.Join(*outDir, "SHA256SUMS.txt")
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].name < entries[j].name
+	})
+	checksumLines := make([]string, 0, len(entries))
+	for _, e := range entries {
+		checksumLines = append(checksumLines, fmt.Sprintf("%s  %s", e.sum, e.name))
+	}
+	sumPath := filepath.Join(absOutDir, "SHA256SUMS.txt")
 	if err := os.WriteFile(sumPath, []byte(strings.Join(checksumLines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("[package] wrote %s\n", sumPath)
 	return nil
-}
-
-func writeTarGz(dest, binPath, binName string, extras []string) error {
-	f, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	gw := gzip.NewWriter(f)
-	tw := tar.NewWriter(gw)
-
-	addFile := func(src, name string, mode int64) error {
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return err
-		}
-		hdr := &tar.Header{
-			Name:    name,
-			Mode:    mode,
-			Size:    int64(len(data)),
-			ModTime: time.Unix(0, 0).UTC(),
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		_, err = tw.Write(data)
-		return err
-	}
-
-	if err := addFile(binPath, binName, 0o755); err != nil {
-		return err
-	}
-	for _, p := range extras {
-		if err := addFile(p, filepath.Base(p), 0o644); err != nil {
-			return err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		return err
-	}
-	if err := gw.Close(); err != nil {
-		return err
-	}
-	return f.Close()
-}
-
-func writeZip(dest, binPath, binName string, extras []string) error {
-	f, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	zw := zip.NewWriter(f)
-
-	addFile := func(src, name string) error {
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return err
-		}
-		w, err := zw.Create(name)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(data)
-		return err
-	}
-
-	if err := addFile(binPath, binName); err != nil {
-		return err
-	}
-	for _, p := range extras {
-		if err := addFile(p, filepath.Base(p)); err != nil {
-			return err
-		}
-	}
-	if err := zw.Close(); err != nil {
-		return err
-	}
-	return f.Close()
 }
 
 func sha256File(path string) (string, error) {

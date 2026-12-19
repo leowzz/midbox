@@ -122,7 +122,7 @@ make version-check
 make release                  # 自动递增 patch（或将 prerelease 转正）
 make release V=0.2.0          # 指定版本号 v0.2.0
 make release V=0.2.0 RC=1     # 预发布 v0.2.0-rc.1
-make release-binaries         # 本地打包 5 平台归档与 SHA256SUMS.txt 至 dist/
+make release-binaries         # 本地编译 5 平台单文件二进制与 SHA256SUMS.txt 至 dist/
 
 # 纯离线 Go 单元测试（不含 test/smoke，含 -race）
 make test-unit
