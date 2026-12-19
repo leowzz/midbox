@@ -1,5 +1,7 @@
 # <img src="./docs/assets/logo.svg" alt="MidBox" width="32" height="32" valign="middle" /> MidBox
 
+**简体中文** | [English](./README.en.md)
+
 **一个单文件 Go 二进制，内置 12 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
