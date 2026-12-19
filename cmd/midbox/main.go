@@ -45,10 +45,7 @@ func main() {
 
 func runCLI(args []string, streams ioStreams) int {
 	if len(args) == 0 {
-		if err := cmdServe(nil, streams); err != nil {
-			writeErrorOutput(streams.err, false, err)
-			return exitCodeForError(err)
-		}
+		printRootHelp(streams.out)
 		return exitOK
 	}
 
@@ -56,7 +53,26 @@ func runCLI(args []string, streams ioStreams) int {
 	rest := args[1:]
 
 	switch first {
-	case "help", "-h", "--help":
+	case "help":
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			switch rest[0] {
+			case "help":
+				printRootHelp(streams.out)
+				return exitOK
+			case "version":
+				_, _ = fmt.Fprint(streams.out, "Usage: midbox version\n\nPrint MidBox binary version.\n")
+				return exitOK
+			default:
+				if err := dispatchCommand(rest[0], []string{"--help"}, streams); err != nil {
+					writeErrorOutput(streams.err, false, err)
+					return exitCodeForError(err)
+				}
+				return exitOK
+			}
+		}
+		printRootHelp(streams.out)
+		return exitOK
+	case "-h", "--help":
 		printRootHelp(streams.out)
 		return exitOK
 	case "version", "--version", "-v":
@@ -206,65 +222,58 @@ func injectLeadingPID(sub, pidStr string, subArgs []string) []string {
 }
 
 func printRootHelp(w io.Writer) {
-	_, _ = fmt.Fprintf(w, `MidBox v%s — Single-binary embedded middleware stack & Agent-friendly CLI
+	_, _ = fmt.Fprintf(w, `Usage:  midbox <command> [args...] [flags]
+        midbox <pid> <command> [args...] [flags]
 
-Usage:
-  midbox [serve flags]                        Start control plane in foreground (default)
-  midbox <command> [arguments] [flags]
-  midbox <pid> <command> [arguments] [flags]  Target another running MidBox by PID without -i
+MidBox v%s — Single-binary embedded middleware stack & Agent-friendly CLI
 
-Daemon & Server:
-  serve       Run control plane in the foreground
-  up          Start detached background daemon and wait until healthy
-  down        Gracefully stop background daemon (local, <target...>, -i <instance>, or --all)
+Common Commands:
+  serve        Run control plane & Web UI in the foreground
+  up           Start detached background daemon and wait until healthy
+  down         Gracefully stop daemon (local, <target...>, -i, or --all)
+  ps, status   Show middleware status ([target] or -a for all instances)
+  start        Start middleware(s) or 'all'
+  stop         Stop middleware(s) or 'all'
+  restart      Restart middleware(s) or 'all' running
+  env          Emit connection strings (dotenv | export | json)
+  health       Check or wait for control plane and middleware readiness
 
-Discovery & Environment:
-  status, ps  Show control plane overview and middleware status ([target] or -a for all instances)
-  health      Check or wait for control plane and middleware readiness ([target])
-  env         Emit connection strings ([target], dotenv | export | json)
-  list        List compiled-in middleware catalog (offline)
-  describe    Self-discovery of CLI commands, services, options, and actions
+Management Commands:
+  config       Get or set middleware host, port, options, and enabled state
+  ns, project  Manage isolated namespaces (list | create | use | delete)
+  snapshot     Manage instant CoW snapshots (list | create | apply | delete)
+  runtime      Manage local native runtimes offline (list | status | install | import | remove)
+  list         List compiled-in middleware catalog (offline)
+  describe     Self-discovery of CLI commands, services, options, and actions
 
-Lifecycle, Config & Namespaces:
-  start       Start middleware(s) or 'all'
-  stop        Stop middleware(s) or 'all'
-  restart     Restart middleware(s) or 'all' running
-  config      Get or set middleware host, port, options, and enabled state
-  ns, project Manage isolated namespaces (list | create | use | delete)
+Service Shortcuts:
+  redis        Run a Redis command (e.g. midbox redis SET k v)
+  pg           Run SQL against PostgreSQL (e.g. midbox pg "SELECT 1")
+  mail         Inspect caught SMTP emails & extract OTP (midbox mail otp)
+  webhook      Inspect HTTP webhooks, wait for callbacks, replay & rules
+  otlp         Query OpenTelemetry traces, metrics, and logs
+  inspect      Invoke any middleware Inspector action (returns JSON)
+  seed         Seed realistic demo data into running middlewares
 
-Inspection & Agent Shortcuts:
-  inspect     Invoke any middleware Inspector action (returns JSON)
-  seed        Seed realistic demo data into running middlewares
-  redis       Run a Redis command (e.g. midbox redis SET k v)
-  pg          Run SQL against PostgreSQL (e.g. midbox pg "SELECT 1")
-  snapshot    Manage CoW data snapshots (list | create | apply | delete)
-  runtime     Manage local native runtimes offline (list | status | install | import | remove)
-  mail        Inspect caught SMTP emails & extract OTP (midbox mail otp)
-  webhook     Inspect HTTP webhooks, wait for callbacks, replay & manage rules
-  otlp        Query OpenTelemetry traces, metrics, and logs
+Global Flags:
+  --addr <host:port|url>     Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:20480)
+  -i, --instance <selector>  Target another instance by PID, dir, name, or addr (env: MIDBOX_INSTANCE)
+  --pid <pid>                Target another instance by PID
+  --ns, --project <name>     Target namespace (env: MIDBOX_NS, default: active)
+  --config <path>            Path to midbox.json (env: MIDBOX_CONFIG)
+  --timeout <duration>       HTTP request timeout (default: 15s)
+  --json                     Machine-readable JSON output
+  -v, --version              Print MidBox version
+  -h, --help                 Show this help
 
-Other:
-  version     Print MidBox version (-v, --version)
-  help        Show this help (-h, --help)
+Examples:
+  midbox serve                                Start foreground server & Web UI
+  midbox up --enable redis,postgres,smtp      Start background daemon with selected services
+  eval "$(midbox env --format export)"        Export connection strings to current shell
+  midbox ps -a                                List all running MidBox instances
+  midbox 28390 mail otp                       Target a specific instance by leading PID
 
-Global Client Flags (control-plane commands):
-  --addr <host:port|url>    Control plane URL (env: MIDBOX_ADDR, default: 127.0.0.1:20480)
-  --instance, -i <selector> Target another running MidBox by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
-  --pid <pid>               Target another running MidBox by PID
-  --ns, --project <name>    Target namespace (env: MIDBOX_NS, default: active namespace)
-  --config <path>           Path to midbox.json (env: MIDBOX_CONFIG)
-  --timeout <duration>      HTTP request timeout (default 15s)
-  --json                    Machine-readable JSON output (errors go to stderr as {"error":"..."})
-
-Cross-Instance Shortcuts (no -i needed):
-  midbox ps 28390                         Inspect another instance by PID, dir, basename, or addr
-  midbox env 28390 --format export        Export connection strings for another instance
-  midbox health 28390 --services redis    Check readiness of another instance
-  midbox down 28390 [29104 ...]           Stop one or more instances directly
-  midbox 28390 start redis                Prefix any control-plane command with a PID
-  midbox 28390 mail otp                   Run shortcuts against a specific PID
-
-Run 'midbox <command> --help' for command-specific flags and examples.
+Run 'midbox <command> --help' for more information on a command.
 `, version)
 }
 

@@ -331,8 +331,24 @@ func TestOfflineCommandsAndErrors(t *testing.T) {
 		return code, out.String(), errBuf.String()
 	}
 
+	// bare invocation prints Docker-style root help and exits 0 (does not start server)
+	code, out, errOut := run()
+	if code != exitOK || errOut != "" || !strings.Contains(out, "Common Commands:") || !strings.Contains(out, "midbox serve") {
+		t.Fatalf("bare invocation failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// help <subcommand> prints subcommand help
+	code, out, errOut = run("help", "serve")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "Usage: midbox serve") {
+		t.Fatalf("help serve failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, _, _ = run("help", "nonexistent-cmd")
+	if code != exitUsage {
+		t.Fatalf("expected exit 2 for help unknown command, got %d", code)
+	}
+
 	// version
-	code, out, _ := run("version")
+	code, out, _ = run("version")
 	if code != exitOK || !strings.Contains(out, "midbox v") {
 		t.Fatalf("version failed: code=%d out=%q", code, out)
 	}
@@ -342,7 +358,7 @@ func TestOfflineCommandsAndErrors(t *testing.T) {
 	}
 
 	// list --json
-	code, out, errOut := run("list", "--json")
+	code, out, errOut = run("list", "--json")
 	if code != exitOK {
 		t.Fatalf("list --json failed: code=%d err=%q", code, errOut)
 	}
