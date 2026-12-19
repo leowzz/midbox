@@ -438,12 +438,6 @@ export function Sidebar({
           const activeSvc = group.services.find((s) => s.meta.type === activeView);
           const hasActive = !!activeSvc;
           const collapsedActive = isCollapsed && hasActive;
-          const hasError = group.services.some((s) => s.state === "error");
-          const countTone = hasError
-            ? "text-err"
-            : group.runningCount > 0
-              ? "text-ok"
-              : "text-faint";
           return (
             <div
               key={group.id}
@@ -458,7 +452,7 @@ export function Sidebar({
                     ? `${t(group.labelKey)} · ${activeSvc.meta.display_name}`
                     : undefined
                 }
-                className={`flex items-center justify-between gap-1.5 w-full pl-[5px] pr-2.5 py-[4px] rounded-[6px] border cursor-pointer text-[11.5px] font-semibold transition-colors ${
+                className={`flex items-center gap-1.5 w-full pl-[5px] pr-2.5 py-[4px] rounded-[6px] border cursor-pointer text-[11.5px] font-semibold transition-colors ${
                   collapsedActive
                     ? "bg-surface text-ink border-line shadow-xs"
                     : "bg-transparent text-heading border-transparent hover:bg-hover"
@@ -471,11 +465,6 @@ export function Sidebar({
                     <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
                   )}
                   <span className="truncate">{t(group.labelKey)}</span>
-                </span>
-                <span
-                  className={`font-mono text-[10.5px] font-medium tnum shrink-0 ${countTone}`}
-                >
-                  {group.runningCount}/{group.services.length}
                 </span>
               </button>
 

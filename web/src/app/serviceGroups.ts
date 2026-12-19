@@ -12,7 +12,6 @@ export interface SidebarServiceGroup {
   id: ServiceGroupId;
   labelKey: ServiceGroupLabelKey;
   services: ServiceSnapshot[];
-  runningCount: number;
 }
 
 const GROUP_ORDER: Array<{ id: ServiceGroupId; labelKey: ServiceGroupLabelKey }> = [
@@ -78,12 +77,10 @@ export function groupSidebarServices(services: ServiceSnapshot[]): SidebarServic
       if (pa !== pb) return pa - pb;
       return a.meta.display_name.localeCompare(b.meta.display_name);
     });
-    const runningCount = list.reduce((acc, s) => acc + (s.state === "running" ? 1 : 0), 0);
     result.push({
       id: def.id,
       labelKey: def.labelKey,
       services: list,
-      runningCount,
     });
   }
   return result;
