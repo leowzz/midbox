@@ -223,8 +223,9 @@ const zh = {
   "modal.nsNameHintPrefix": "将保存为独立配置文件 ",
   "modal.descriptionLabel": "描述",
   "modal.nsDescPlaceholder": "独立端口、配置文件与数据目录",
-  "modal.rememberedMiddlewares": "记住的中间件（切换或启动时自动开启）",
+  "modal.rememberedMiddlewaresHint": "切换或启动该命名空间时自动开启",
   "modal.rememberedMiddlewaresShort": "记住的中间件",
+  "modal.selectAll": "全选",
   "modal.creating": "创建中...",
   "modal.createAndActivate": "创建并激活",
 
@@ -594,8 +595,9 @@ const en: Record<CoreMessageKey, string> = {
   "modal.nsNameHintPrefix": "Saved as standalone config file ",
   "modal.descriptionLabel": "Description",
   "modal.nsDescPlaceholder": "Isolated ports, config file & data directory",
-  "modal.rememberedMiddlewares": "Remembered Middlewares (Auto-start on switch / boot)",
+  "modal.rememberedMiddlewaresHint": "Auto-starts when switching to or booting this namespace",
   "modal.rememberedMiddlewaresShort": "Remembered Middlewares",
+  "modal.selectAll": "Select all",
   "modal.creating": "Creating...",
   "modal.createAndActivate": "Create & Activate",
 

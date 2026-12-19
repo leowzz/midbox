@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import type { ServiceMeta } from "@/api/types";
-import { EngineLogo } from "@/components/EngineLogo";
 import { Button, Modal } from "@/components/ui";
 import { useI18n } from "@/i18n";
+import { MiddlewareSelector } from "./MiddlewareSelector";
 
 const VALID_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
@@ -62,12 +62,6 @@ export function NewWorkspaceModal({
   }, [trimmedName, existingNames, t]);
   const canSubmit = trimmedName.length > 0 && !nameWarning;
 
-  const toggleSvc = (type: string) => {
-    setEnabledServices((prev) =>
-      prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type],
-    );
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!trimmedName) {
@@ -90,7 +84,12 @@ export function NewWorkspaceModal({
   };
 
   return (
-    <Modal open={open} title={t("modal.newNamespaceTitle")} onClose={onClose}>
+    <Modal
+      open={open}
+      title={t("modal.newNamespaceTitle")}
+      maxWidth="max-w-[480px]"
+      onClose={onClose}
+    >
       <form onSubmit={handleSubmit} className="p-[18px] flex flex-col gap-3.5">
         {error && (
           <div
@@ -140,36 +139,13 @@ export function NewWorkspaceModal({
             className="field-input"
           />
         </label>
-        {availableServices.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium text-muted">
-              {t("modal.rememberedMiddlewares")}
-            </span>
-            <div className="grid grid-cols-2 gap-1.5">
-              {availableServices.map((svc) => {
-                const checked = enabledServices.includes(svc.type);
-                return (
-                  <button
-                    key={svc.type}
-                    type="button"
-                    onClick={() => toggleSvc(svc.type)}
-                    className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-[8px] border text-[12px] cursor-pointer transition-colors ${
-                      checked
-                        ? "bg-subtle border-accent text-ink font-medium"
-                        : "bg-surface border-line text-muted hover:border-line-strong hover:text-ink"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <EngineLogo type={svc.type} size={16} />
-                      <span className="truncate">{svc.display_name}</span>
-                    </span>
-                    {checked && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        <MiddlewareSelector
+          services={availableServices}
+          selected={enabledServices}
+          onChange={setEnabledServices}
+          label={t("modal.rememberedMiddlewaresShort")}
+          hint={t("modal.rememberedMiddlewaresHint")}
+        />
         <div className="flex justify-end gap-2 mt-1">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="submit" variant="primary" disabled={saving || !canSubmit}>

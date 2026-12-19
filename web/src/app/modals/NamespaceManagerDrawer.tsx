@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import { Copy, Plus, Trash2 } from "lucide-react";
 import type { ProjectSummary, ServiceMeta } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { Button, IconButton, SlideDrawer, StatusPill } from "@/components/ui";
 import { useI18n } from "@/i18n";
+import { MiddlewareSelector } from "./MiddlewareSelector";
 
 export function NamespaceManagerDrawer({
   open,
@@ -58,12 +59,6 @@ export function NamespaceManagerDrawer({
     setEditDesc(p.description || "");
     setEditEnabled(p.enabled_services ?? []);
     setSyncRunning(p.name === activeProject);
-  };
-
-  const toggleEditSvc = (type: string) => {
-    setEditEnabled((prev) =>
-      prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type],
-    );
   };
 
   const handleSaveEdit = async (name: string) => {
@@ -245,34 +240,13 @@ export function NamespaceManagerDrawer({
                       />
                     </label>
 
-                    <div className="flex flex-col gap-1.5">
-                      <span className="text-[11.5px] font-medium text-muted">
-                        {t("modal.rememberedMiddlewaresShort")}
-                      </span>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {availableServices.map((svc) => {
-                          const checked = editEnabled.includes(svc.type);
-                          return (
-                            <button
-                              key={svc.type}
-                              type="button"
-                              onClick={() => toggleEditSvc(svc.type)}
-                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] border text-[12px] cursor-pointer transition-colors ${
-                                checked
-                                  ? "bg-subtle border-accent text-ink font-medium"
-                                  : "bg-surface border-line text-muted hover:border-line-strong hover:text-ink"
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <EngineLogo type={svc.type} size={15} />
-                                <span className="truncate">{svc.display_name}</span>
-                              </span>
-                              {checked && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                    <MiddlewareSelector
+                      services={availableServices}
+                      selected={editEnabled}
+                      onChange={setEditEnabled}
+                      label={t("modal.rememberedMiddlewaresShort")}
+                      compact
+                    />
 
                     <label className="flex items-center gap-2 text-[12px] text-muted cursor-pointer">
                       <input
