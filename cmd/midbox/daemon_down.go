@@ -445,7 +445,7 @@ Flags:
   --pid <pid>           Stop a discovered instance by PID
   --all, -a             Stop all running MidBox instances on this machine
   --pid-file <path>     PID metadata file (default <data_dir>/midbox.pid)
-  --config <path>       Path to midbox.json (env: MIDBOX_CONFIG)
+  --config <path>       Path to midbox.json (env: MIDBOX_CONFIG / MIDBOX_HOME, default: ./.midbox/midbox.json)
   --data <dir>          Override root data directory
   --timeout <duration>  Graceful shutdown wait timeout (default 10s)
   --force               Force-kill if graceful shutdown times out

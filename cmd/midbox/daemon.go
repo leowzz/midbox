@@ -477,7 +477,7 @@ If a healthy MidBox is already running at --addr, ensures --ns / --enable cleanl
 
 Flags:
   --addr <host:port>      Override console listen address (default from config or 127.0.0.1:20480)
-  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
+  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG / MIDBOX_HOME, default: ./.midbox/midbox.json)
   --data <dir>            Override root data directory
   --ns, --project <name>  Activate or create namespace on startup
   --enable <a,b,...>      Comma-separated middlewares to start immediately

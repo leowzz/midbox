@@ -369,7 +369,7 @@ Global Flags:
   -i, --instance <selector>  Target another instance by PID, dir, name, or addr (env: MIDBOX_INSTANCE)
   --pid <pid>                Target another instance by PID
   --ns, --project <name>     Target namespace (env: MIDBOX_NS, default: active)
-  --config <path>            Path to midbox.json (env: MIDBOX_CONFIG)
+  --config <path>            Path to midbox.json (env: MIDBOX_CONFIG, default: ./.midbox/midbox.json)
   --timeout <duration>       HTTP request timeout (default: 15s)
   --json                     Machine-readable JSON output
   -v, --version              Print MidBox version
@@ -568,7 +568,7 @@ func printServeHelp(w io.Writer) {
 Run the MidBox control plane and embedded middlewares in the foreground.
 
 Flags:
-  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG, default: ./midbox.json)
+  --config <path>         Path to midbox.json (env: MIDBOX_CONFIG / MIDBOX_HOME, default: ./.midbox/midbox.json)
   --addr <host:port>      Override web console listen address (default: 127.0.0.1:20480)
   --data <dir>            Override root data directory
   --ns, --project <name>  Activate (or create) namespace on startup

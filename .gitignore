@@ -10,6 +10,7 @@
 !/internal/console/dist/.gitkeep
 
 # Runtime state
+/.midbox/
 /data/
 /namespaces/
 /midbox.json

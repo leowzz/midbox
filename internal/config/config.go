@@ -62,6 +62,29 @@ type Manager struct {
 // Uses port 20480 instead of 8080 to avoid colliding with common local app servers.
 const DefaultConsoleAddr = "127.0.0.1:20480"
 
+// DefaultStateDirName is the dedicated directory created under the working directory
+// to keep MidBox's root config, per-namespace configs, data, logs, and PID file together.
+const DefaultStateDirName = ".midbox"
+
+// DefaultConfigFileName is the root index config filename inside the state directory.
+const DefaultConfigFileName = "midbox.json"
+
+// DefaultConfigPath resolves the default root config file path under workDir:
+//  1. <workDir>/.midbox/midbox.json if it already exists;
+//  2. <workDir>/midbox.json if a legacy root config exists (backward compatibility);
+//  3. <workDir>/.midbox/midbox.json for new workspaces.
+func DefaultConfigPath(workDir string) string {
+	modern := filepath.Join(workDir, DefaultStateDirName, DefaultConfigFileName)
+	if _, err := os.Stat(modern); err == nil {
+		return modern
+	}
+	legacy := filepath.Join(workDir, DefaultConfigFileName)
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return modern
+}
+
 // DefaultConfig creates a sensible baseline configuration.
 func DefaultConfig(baseDir string) Config {
 	dataDir := filepath.Join(baseDir, "data")
@@ -221,8 +244,13 @@ func (m *Manager) normalizeLocked(baseDir string) {
 	if m.cfg.ConsoleAddr == "" {
 		m.cfg.ConsoleAddr = DefaultConsoleAddr
 	}
-	if m.cfg.DataDir == "" {
+	dataDir := strings.TrimSpace(m.cfg.DataDir)
+	if dataDir == "" {
 		m.cfg.DataDir = filepath.Join(baseDir, "data")
+	} else if !filepath.IsAbs(dataDir) {
+		m.cfg.DataDir = filepath.Join(baseDir, dataDir)
+	} else {
+		m.cfg.DataDir = filepath.Clean(dataDir)
 	}
 	m.cfg.NamespacesDir = m.resolveNamespacesDirLocked(baseDir)
 	if m.cfg.Projects == nil {

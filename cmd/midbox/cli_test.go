@@ -1795,6 +1795,55 @@ func TestCLIVersionInfo(t *testing.T) {
 	}
 }
 
+func TestDefaultConfigPathPrecedence(t *testing.T) {
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	// Resolve symlinks (e.g. /var -> /private/var on macOS) to match os.Getwd().
+	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = resolved
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	t.Setenv("MIDBOX_CONFIG", "")
+	t.Setenv("MIDBOX_HOME", "")
+
+	// Fresh directory -> ./.midbox/midbox.json
+	if got, want := defaultConfigPath(), filepath.Join(tmp, ".midbox", "midbox.json"); got != want {
+		t.Fatalf("defaultConfigPath() = %q, want %q", got, want)
+	}
+	// resolveDataDir follows ./.midbox/data
+	if got, want := resolveDataDir("", ""), filepath.Join(tmp, ".midbox", "data"); got != want {
+		t.Fatalf("resolveDataDir() = %q, want %q", got, want)
+	}
+	// resolvePIDFile follows ./.midbox/data/midbox.pid
+	if got, want := resolvePIDFile("", "", ""), filepath.Join(tmp, ".midbox", "data", "midbox.pid"); got != want {
+		t.Fatalf("resolvePIDFile() = %q, want %q", got, want)
+	}
+
+	// MIDBOX_HOME redirects unified directory
+	customHome := filepath.Join(tmp, "custom-home")
+	t.Setenv("MIDBOX_HOME", customHome)
+	if got, want := defaultConfigPath(), filepath.Join(customHome, "midbox.json"); got != want {
+		t.Fatalf("MIDBOX_HOME defaultConfigPath() = %q, want %q", got, want)
+	}
+	if got, want := resolveDataDir("", ""), filepath.Join(customHome, "data"); got != want {
+		t.Fatalf("MIDBOX_HOME resolveDataDir() = %q, want %q", got, want)
+	}
+
+	// MIDBOX_CONFIG overrides MIDBOX_HOME
+	explicitCfg := filepath.Join(tmp, "explicit.json")
+	t.Setenv("MIDBOX_CONFIG", explicitCfg)
+	if got := defaultConfigPath(); got != explicitCfg {
+		t.Fatalf("MIDBOX_CONFIG defaultConfigPath() = %q, want %q", got, explicitCfg)
+	}
+}
+
 func itoa(n int) string {
 	return strconvItoa(n)
 }

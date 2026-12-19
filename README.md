@@ -138,7 +138,7 @@ eval "$(./dist/midbox env --format export)"
 
 ```text
 cmd/midbox/                 CLI 入口、多实例发现、高频快捷命令与离线自发现
-internal/config/            多命名空间配置模型与原子持久化 (midbox.json + namespaces/*.json)
+internal/config/            多命名空间配置模型与原子持久化 (.midbox/midbox.json + .midbox/namespaces/*.json)
 internal/core/              控制面抽象 (Service / Inspector / Registry / Supervisor / AutoTLS / TelemetryHub)
 internal/console/           控制面 REST API + embed.FS 内嵌统一控制台
 internal/runtime/           托管原生运行时管理 (PG 16/17/18 四级解析、离线导入与自动缓存)

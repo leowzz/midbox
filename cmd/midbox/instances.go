@@ -339,7 +339,7 @@ func discoverGlobalInstances(ctx context.Context) []discoveredInstance {
 				}
 			}
 			if rawAddr == "" && inst.WorkDir != "" {
-				if meta, ok := readRootConfig(filepath.Join(inst.WorkDir, "midbox.json")); ok && strings.TrimSpace(meta.ConsoleAddr) != "" {
+				if meta, ok := readRootConfig(config.DefaultConfigPath(inst.WorkDir)); ok && strings.TrimSpace(meta.ConsoleAddr) != "" {
 					rawAddr = strings.TrimSpace(meta.ConsoleAddr)
 				}
 			}

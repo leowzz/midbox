@@ -136,7 +136,7 @@ eval "$(./dist/midbox env --format export)"
 
 ```text
 cmd/midbox/                 CLI entry point, multi-instance discovery, shortcuts & offline self-discovery
-internal/config/            Multi-namespace configuration model & atomic persistence (midbox.json + namespaces/*.json)
+internal/config/            Multi-namespace configuration model & atomic persistence (.midbox/midbox.json + .midbox/namespaces/*.json)
 internal/core/              Control plane abstractions (Service / Inspector / Registry / Supervisor / AutoTLS / TelemetryHub)
 internal/console/           Control plane REST API + embed.FS unified web console
 internal/runtime/           Managed native runtime manager (PG 16/17/18 4-tier resolution, offline import & caching)

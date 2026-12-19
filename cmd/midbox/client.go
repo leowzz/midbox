@@ -186,11 +186,14 @@ func defaultConfigPath() string {
 	if env := strings.TrimSpace(os.Getenv("MIDBOX_CONFIG")); env != "" {
 		return env
 	}
+	if home := strings.TrimSpace(os.Getenv("MIDBOX_HOME")); home != "" {
+		return filepath.Join(home, config.DefaultConfigFileName)
+	}
 	wd, err := os.Getwd()
 	if err != nil {
-		return "midbox.json"
+		return filepath.Join(config.DefaultStateDirName, config.DefaultConfigFileName)
 	}
-	return filepath.Join(wd, "midbox.json")
+	return config.DefaultConfigPath(wd)
 }
 
 // pidFlagValue parses --pid and rejects specifying a target PID more than once
@@ -291,7 +294,7 @@ func (c *commonClientFlags) visitedTargetFlags() (addrSet, instanceSet, pidSet b
 }
 
 // resolveAddr resolves address with priority:
-// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / ./midbox.json > 127.0.0.1:20480.
+// --addr flag > MIDBOX_ADDR env > console_addr in --config / MIDBOX_CONFIG / MIDBOX_HOME / ./.midbox/midbox.json > 127.0.0.1:20480.
 func resolveConsoleAddr(addrFlag, configFlag string) (baseURL string, displayAddr string) {
 	raw := strings.TrimSpace(addrFlag)
 	if raw == "" {

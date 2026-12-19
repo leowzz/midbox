@@ -111,7 +111,8 @@ func buildFullDescription() fullDescription {
 			"MIDBOX_INSTANCE":     "Target MidBox instance selector: PID, workdir, basename, or addr (overridden by -i / --instance / --pid)",
 			"MIDBOX_REGISTRY_DIR": "Override global per-user instance registry directory (default: user cache dir)",
 			"MIDBOX_NS":           "Target namespace (overridden by --ns / --project)",
-			"MIDBOX_CONFIG":       "Path to midbox.json (overridden by --config)",
+			"MIDBOX_HOME":         "Workspace state directory for midbox.json, namespaces/, and data/ (default: ./.midbox)",
+			"MIDBOX_CONFIG":       "Path to midbox.json (overridden by --config; default: ./.midbox/midbox.json)",
 			"MIDBOX_RUNTIME_DIR":  "Override local managed runtime cache directory (default: ~/.midbox/runtimes)",
 		},
 		ExitCodes: map[string]string{
@@ -373,7 +374,8 @@ func printFullDescriptionText(streams ioStreams, d fullDescription) {
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_INSTANCE      Target instance selector by PID/workdir/basename/addr (overridden by -i/--instance/--pid)")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_REGISTRY_DIR  Override global per-user instance registry directory")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_NS            Target namespace (overridden by --ns / --project)")
-	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG        Path to midbox.json (overridden by --config)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_HOME          Workspace state directory for midbox.json, namespaces/, and data/ (default: ./.midbox)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG        Path to midbox.json (overridden by --config; default: ./.midbox/midbox.json)")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_RUNTIME_DIR   Override local managed runtime cache directory (default: ~/.midbox/runtimes)")
 	_, _ = fmt.Fprintln(streams.out, "\nCross-Instance Targeting (no -i needed):")
 	_, _ = fmt.Fprintln(streams.out, "  midbox ps|status|health|env <pid|dir|name|addr> [flags]")

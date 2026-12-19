@@ -91,3 +91,57 @@ func TestNamespaceConfigSplitAndMigration(t *testing.T) {
 		t.Fatalf("expected deleted namespace file to be removed, err=%v", err)
 	}
 }
+
+func TestDefaultConfigPathUnifiedUnderDotMidboxWithLegacyFallback(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Fresh workspace defaults to <tmp>/.midbox/midbox.json and keeps all state inside .midbox/.
+	got := config.DefaultConfigPath(tmp)
+	wantModern := filepath.Join(tmp, ".midbox", "midbox.json")
+	if got != wantModern {
+		t.Fatalf("fresh dir DefaultConfigPath = %q, want %q", got, wantModern)
+	}
+
+	mgr, err := config.Load(got)
+	if err != nil {
+		t.Fatalf("load fresh config: %v", err)
+	}
+	snap := mgr.Snapshot()
+	wantData := filepath.Join(tmp, ".midbox", "data")
+	wantNS := filepath.Join(tmp, ".midbox", "namespaces")
+	if snap.DataDir != wantData {
+		t.Fatalf("fresh DataDir = %q, want %q", snap.DataDir, wantData)
+	}
+	if snap.NamespacesDir != wantNS {
+		t.Fatalf("fresh NamespacesDir = %q, want %q", snap.NamespacesDir, wantNS)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != ".midbox" {
+		t.Fatalf("expected only .midbox in workspace root, got %d entries", len(entries))
+	}
+
+	// 2. Legacy workspace with root midbox.json (and no .midbox/midbox.json) stays compatible.
+	legacyDir := t.TempDir()
+	legacyCfg := filepath.Join(legacyDir, "midbox.json")
+	if err := os.WriteFile(legacyCfg, []byte(`{"console_addr":"127.0.0.1:20480"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.DefaultConfigPath(legacyDir); got != legacyCfg {
+		t.Fatalf("legacy dir DefaultConfigPath = %q, want %q", got, legacyCfg)
+	}
+
+	// 3. When both exist, .midbox/midbox.json takes precedence.
+	modernInLegacy := filepath.Join(legacyDir, ".midbox", "midbox.json")
+	if err := os.MkdirAll(filepath.Dir(modernInLegacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modernInLegacy, []byte(`{"console_addr":"127.0.0.1:20481"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.DefaultConfigPath(legacyDir); got != modernInLegacy {
+		t.Fatalf("both-present DefaultConfigPath = %q, want %q", got, modernInLegacy)
+	}
+}
