@@ -517,7 +517,7 @@ export function Sidebar({
                               :{s.port}
                             </span>
                           ) : s.state === "starting" ? (
-                            <span className="font-mono text-[10.5px] font-medium nav-glow-warn">
+                            <span className="font-mono text-[10.5px] font-medium nav-glow-warn motion-safe:animate-pulse">
                               {statusLabel(s.state)}
                             </span>
                           ) : s.state === "error" ? (
