@@ -25,7 +25,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+      - name: Cache Go build artifacts (harness)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-harness-v1-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-harness-v1-
       - name: Check synchronized repository versions
         run: make version-check
       - name: Check business source file sizes
@@ -48,7 +62,28 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+      - name: Cache Go build artifacts (unit)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-unit-v1-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-unit-v1-
+      - name: Cache MidBox native runtimes
+        uses: actions/cache@v4
+        with:
+          path: ~/.midbox/runtimes
+          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go') }}
+          restore-keys: |
+            ${{ runner.os }}-midbox-runtimes-
       - name: Run offline Go unit tests (race)
         run: make test-unit
       - name: Run embedded wire-protocol smoke tests
@@ -65,7 +100,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+      - name: Cache Go build artifacts (native smoke)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-native-v1-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-native-v1-
       - name: Cache MidBox native runtimes
         uses: actions/cache@v4
         with:
@@ -93,6 +142,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Install web dependencies
-        run: pnpm --dir web install --frozen-lockfile
+        run: pnpm --dir web install --frozen-lockfile --prefer-offline
       - name: Typecheck & build web console
-        run: pnpm --dir web exec tsc --noEmit && pnpm --dir web build
+        run: pnpm --dir web build

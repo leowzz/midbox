@@ -13,17 +13,7 @@ import (
 
 func buildReleaseBin(t *testing.T) string {
 	t.Helper()
-	binName := "release-tool"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-	cmd := exec.Command("go", "build", "-o", binPath, "./release.go")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build release.go: %v\n%s", err, out)
-	}
-	return binPath
+	return buildScriptBin(t, "release-tool", "./release.go")
 }
 
 func runTool(t *testing.T, bin string, env []string, args ...string) (string, error) {
@@ -74,6 +64,7 @@ func initFakeReleaseRepo(t *testing.T, initialVersion string) string {
 }
 
 func TestReleaseTool_VersionGetSetCheck(t *testing.T) {
+	t.Parallel()
 	bin := buildReleaseBin(t)
 	repo := initFakeReleaseRepo(t, "0.1.0")
 
@@ -109,6 +100,7 @@ func TestReleaseTool_VersionGetSetCheck(t *testing.T) {
 }
 
 func TestReleaseTool_ReleaseWorkflowAndGuards(t *testing.T) {
+	t.Parallel()
 	bin := buildReleaseBin(t)
 	repo := initFakeReleaseRepo(t, "0.1.0")
 
@@ -163,6 +155,7 @@ func TestReleaseTool_ReleaseWorkflowAndGuards(t *testing.T) {
 }
 
 func TestReleaseTool_VerifyTagAndNotes(t *testing.T) {
+	t.Parallel()
 	bin := buildReleaseBin(t)
 	repo := initFakeReleaseRepo(t, "0.1.0")
 	bare := t.TempDir()
@@ -222,6 +215,7 @@ func TestReleaseTool_VerifyTagAndNotes(t *testing.T) {
 }
 
 func TestReleaseTool_PackageSingleFileBinaries(t *testing.T) {
+	t.Parallel()
 	bin := buildReleaseBin(t)
 	repo := t.TempDir()
 

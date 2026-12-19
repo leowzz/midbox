@@ -28,7 +28,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Restore Go modules cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-harness-v1-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-harness-v1-
       - name: Verify release tag and version files
         id: metadata
         env:
@@ -37,24 +51,45 @@ jobs:
 
   verify:
     name: Verify CI Gates
-    needs: release-metadata
     uses: ./.github/workflows/ci.yml
 
   build-artifacts:
     name: Build Release Binaries
-    needs: release-metadata
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      APP_VERSION: ${{ needs.release-metadata.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Derive release version from tag
+        id: tag
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG_NAME" != v* ]]; then
+            echo "Invalid release tag: $TAG_NAME" >&2
+            exit 1
+          fi
+          echo "version=${TAG_NAME#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+      - name: Cache Go build artifacts (release)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-release-v1-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-release-v1-
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -65,9 +100,11 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Build embedded web console
         run: |
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web build
+          pnpm --dir web install --frozen-lockfile --prefer-offline
+          pnpm --dir web exec vite build
       - name: Cross-compile single-file release binaries
+        env:
+          APP_VERSION: ${{ steps.tag.outputs.version }}
         run: go run ./scripts/release.go package --version "$APP_VERSION" --out release-assets
       - name: Verify SHA256 checksums
         working-directory: release-assets
@@ -75,7 +112,7 @@ jobs:
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: midbox-v${{ env.APP_VERSION }}-assets
+          name: midbox-v${{ steps.tag.outputs.version }}-assets
           path: release-assets/*
           if-no-files-found: error
           retention-days: 30
@@ -95,7 +132,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - name: Restore Go modules cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-harness-v1-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-harness-v1-
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:

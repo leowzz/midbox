@@ -74,11 +74,18 @@ check-arch:
 
 check-cross:
 	@sh -c 'set -eu; tmp="$$(mktemp -d)"; trap "rm -rf \"$$tmp\"" EXIT; \
+		pids=""; \
 		for target in darwin/arm64 linux/amd64 windows/amd64; do \
 			os="$${target%/*}"; arch="$${target#*/}"; \
 			echo "[check-cross] CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build ./cmd/midbox"; \
-			CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -o "$$tmp/midbox-$$os-$$arch" ./cmd/midbox; \
+			(CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -o "$$tmp/midbox-$$os-$$arch" ./cmd/midbox) & \
+			pids="$$pids $$!"; \
 		done; \
+		status=0; \
+		for pid in $$pids; do \
+			wait "$$pid" || status=1; \
+		done; \
+		[ "$$status" -eq 0 ] || exit "$$status"; \
 		echo "[check-cross] OK: darwin/arm64, linux/amd64, windows/amd64 compiled cleanly"'
 
 typecheck-ui:

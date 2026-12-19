@@ -4,24 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
 func buildCheckArchBin(t *testing.T) string {
 	t.Helper()
-	binName := "check-arch"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-	cmd := exec.Command("go", "build", "-o", binPath, "./check-arch.go")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build check-arch.go: %v\n%s", err, out)
-	}
-	return binPath
+	return buildScriptBin(t, "check-arch", "./check-arch.go")
 }
 
 func writeFile(t *testing.T, root, rel, content string) {
@@ -36,6 +25,7 @@ func writeFile(t *testing.T, root, rel, content string) {
 }
 
 func TestCheckArch_Rule1_InfraImports(t *testing.T) {
+	t.Parallel()
 	bin := buildCheckArchBin(t)
 	repo := t.TempDir()
 
@@ -82,6 +72,7 @@ import _ "github.com/leo/midbox/internal/services/redis"
 }
 
 func TestCheckArch_Rule2_CoreAndConsoleServiceHardcoding(t *testing.T) {
+	t.Parallel()
 	bin := buildCheckArchBin(t)
 	repo := t.TempDir()
 
@@ -155,6 +146,7 @@ func Filter(t string) bool {
 }
 
 func TestCheckArch_Rule3_SharedUIServiceHardcoding(t *testing.T) {
+	t.Parallel()
 	bin := buildCheckArchBin(t)
 	repo := t.TempDir()
 
@@ -225,6 +217,7 @@ export function QueryStudio({ kind }: { kind: string }) {
 }
 
 func TestCheckArch_StagedMode(t *testing.T) {
+	t.Parallel()
 	bin := buildCheckArchBin(t)
 	repo := t.TempDir()
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -12,11 +13,52 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/leo/midbox/internal/core"
 )
+
+var (
+	midboxTestBinDir  string
+	midboxTestBinOnce sync.Once
+	midboxTestBinPath string
+	midboxTestBinErr  error
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "midbox-cli-test-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create cli test temp dir: %v\n", err)
+		os.Exit(1)
+	}
+	midboxTestBinDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func buildMidboxTestBin(t *testing.T) string {
+	t.Helper()
+	midboxTestBinOnce.Do(func() {
+		binName := "midbox"
+		if runtime.GOOS == "windows" {
+			binName = "midbox.exe"
+		}
+		binPath := filepath.Join(midboxTestBinDir, binName)
+		buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			midboxTestBinErr = fmt.Errorf("go build midbox failed: %v\n%s", err, string(out))
+			return
+		}
+		midboxTestBinPath = binPath
+	})
+	if midboxTestBinErr != nil {
+		t.Fatal(midboxTestBinErr)
+	}
+	return midboxTestBinPath
+}
 
 func TestParseInterspersedFlags(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
@@ -435,16 +477,7 @@ func allocFreePort(t *testing.T) int {
 
 func TestEndToEndCLIDaemonWorkflow(t *testing.T) {
 	tmp := t.TempDir()
-	binName := "midbox"
-	if runtime.GOOS == "windows" {
-		binName = "midbox.exe"
-	}
-	binPath := filepath.Join(tmp, binName)
-
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build midbox failed: %v\n%s", err, string(out))
-	}
+	binPath := buildMidboxTestBin(t)
 
 	consolePort := allocFreePort(t)
 	redisPort1 := allocFreePort(t)
@@ -1068,16 +1101,7 @@ func TestProcessScanHelpersAndWantsJSON(t *testing.T) {
 
 func TestMultiInstanceDiscoveryAndCrossInstanceManagementE2E(t *testing.T) {
 	tmp := t.TempDir()
-	binName := "midbox"
-	if runtime.GOOS == "windows" {
-		binName = "midbox.exe"
-	}
-	binPath := filepath.Join(tmp, binName)
-
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build midbox failed: %v\n%s", err, string(out))
-	}
+	binPath := buildMidboxTestBin(t)
 
 	regDir := filepath.Join(tmp, "registry")
 	dirA := filepath.Join(tmp, "project-alpha")
@@ -1483,16 +1507,7 @@ func TestPositionalTargetsAndLeadingPIDValidation(t *testing.T) {
 
 func TestPositionalTargetsAndLeadingPIDE2E(t *testing.T) {
 	tmp := t.TempDir()
-	binName := "midbox"
-	if runtime.GOOS == "windows" {
-		binName = "midbox.exe"
-	}
-	binPath := filepath.Join(tmp, binName)
-
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build midbox failed: %v\n%s", err, string(out))
-	}
+	binPath := buildMidboxTestBin(t)
 
 	regDir := filepath.Join(tmp, "registry")
 	dirA := filepath.Join(tmp, "pos-alpha")

@@ -5,24 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
 func buildCheckFilesizeBin(t *testing.T) string {
 	t.Helper()
-	binName := "check-filesize"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-	cmd := exec.Command("go", "build", "-o", binPath, "./check-filesize.go")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build check-filesize.go: %v\n%s", err, out)
-	}
-	return binPath
+	return buildScriptBin(t, "check-filesize", "./check-filesize.go")
 }
 
 func writeLines(t *testing.T, root, rel string, header string, n int) {
@@ -48,6 +37,7 @@ func writeLines(t *testing.T, root, rel string, header string, n int) {
 }
 
 func TestCheckFilesize_RulesAndExclusions(t *testing.T) {
+	t.Parallel()
 	bin := buildCheckFilesizeBin(t)
 	repo := t.TempDir()
 
@@ -99,6 +89,7 @@ func TestCheckFilesize_RulesAndExclusions(t *testing.T) {
 }
 
 func TestCheckFilesize_StagedMode(t *testing.T) {
+	t.Parallel()
 	bin := buildCheckFilesizeBin(t)
 	repo := t.TempDir()
 

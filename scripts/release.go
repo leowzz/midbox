@@ -28,9 +28,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -875,23 +877,56 @@ func cmdPackage(args []string) error {
 		name string
 		sum  string
 	}
-	entries := make([]checksumEntry, 0, len(releaseTargets))
-	for _, t := range releaseTargets {
-		assetName := releaseBinaryName(*ver, t)
-		assetPath := filepath.Join(absOutDir, assetName)
-		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", assetPath, "./cmd/midbox")
-		cmd.Dir = *root
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+t.goos, "GOARCH="+t.goarch)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("build %s/%s: %v\n%s", t.goos, t.goarch, err, strings.TrimSpace(string(out)))
-		}
+	entries := make([]checksumEntry, len(releaseTargets))
+	buildErrs := make([]error, len(releaseTargets))
 
-		sum, err := sha256File(assetPath)
+	workers := runtime.NumCPU()
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 4 {
+		workers = 4
+	}
+	if workers > len(releaseTargets) {
+		workers = len(releaseTargets)
+	}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	var printMu sync.Mutex
+
+	for i, t := range releaseTargets {
+		wg.Add(1)
+		go func(idx int, target buildTarget) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			assetName := releaseBinaryName(*ver, target)
+			assetPath := filepath.Join(absOutDir, assetName)
+			cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", assetPath, "./cmd/midbox")
+			cmd.Dir = *root
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				buildErrs[idx] = fmt.Errorf("build %s/%s: %v\n%s", target.goos, target.goarch, err, strings.TrimSpace(string(out)))
+				return
+			}
+
+			sum, err := sha256File(assetPath)
+			if err != nil {
+				buildErrs[idx] = err
+				return
+			}
+			entries[idx] = checksumEntry{name: assetName, sum: sum}
+			printMu.Lock()
+			fmt.Printf("[package] %s (%s)\n", assetName, sum[:12])
+			printMu.Unlock()
+		}(i, t)
+	}
+	wg.Wait()
+	for _, err := range buildErrs {
 		if err != nil {
 			return err
 		}
-		entries = append(entries, checksumEntry{name: assetName, sum: sum})
-		fmt.Printf("[package] %s (%s)\n", assetName, sum[:12])
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
