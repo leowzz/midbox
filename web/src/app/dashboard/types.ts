@@ -23,6 +23,9 @@ export interface DashboardServiceEntry {
   errors_total: number;
   storage_bytes: number;
   items: number;
+  memory_bytes?: number;
+  cpu_percent?: number;
+  processes?: number;
   last_seen_ns?: number;
   series: Record<string, DashboardPoint[]>;
 }
@@ -92,6 +95,9 @@ export interface DashboardTotals {
   total_errors: number;
   total_storage_bytes: number;
   total_items: number;
+  total_memory_bytes?: number;
+  total_cpu_percent?: number;
+  total_processes?: number;
   midbox_traces: number;
   midbox_logs: number;
 }
@@ -111,6 +117,8 @@ export interface SelfDashboardResponse {
 
 export type EngineMetricKey =
   | "ops_per_sec"
+  | "memory_bytes"
+  | "cpu_percent"
   | "storage_bytes"
   | "items"
   | "connections"

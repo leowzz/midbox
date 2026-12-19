@@ -90,6 +90,9 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 		{name: "midbox.process.memory_mb", unit: "MB"},
 		{name: "midbox.process.goroutines", unit: "1"},
 		{name: "midbox.services.running", unit: "1"},
+		{name: "midbox.managed.memory_mb", unit: "MB"},
+		{name: "midbox.managed.cpu_percent", unit: "%"},
+		{name: "midbox.managed.processes", unit: "1"},
 	}
 
 	process := make(map[string]SelfDashboardSeries, len(processDefs))
@@ -158,6 +161,9 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 		{metricName: "midbox.service.errors_total", fieldKey: "errors_total"},
 		{metricName: "midbox.service.storage_bytes", fieldKey: "storage_bytes"},
 		{metricName: "midbox.service.items", fieldKey: "items"},
+		{metricName: "midbox.service.memory_bytes", fieldKey: "memory_bytes"},
+		{metricName: "midbox.service.cpu_percent", fieldKey: "cpu_percent"},
+		{metricName: "midbox.service.processes", fieldKey: "processes"},
 	}
 	svcMetricField := map[string]string{
 		"midbox.service.ops_per_sec":   "ops_per_sec",
@@ -166,6 +172,9 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 		"midbox.service.errors_total":  "errors_total",
 		"midbox.service.storage_bytes": "storage_bytes",
 		"midbox.service.items":         "items",
+		"midbox.service.memory_bytes":  "memory_bytes",
+		"midbox.service.cpu_percent":   "cpu_percent",
+		"midbox.service.processes":     "processes",
 	}
 	if seriesMetric != "" {
 		valid := false
@@ -295,6 +304,12 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 				entry.StorageBytes = last.Value
 			case "items":
 				entry.Items = last.Value
+			case "memory_bytes":
+				entry.MemoryBytes = last.Value
+			case "cpu_percent":
+				entry.CPUPercent = last.Value
+			case "processes":
+				entry.Processes = last.Value
 			}
 		}
 		services = append(services, entry)
@@ -304,6 +319,9 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 		totals.TotalErrors += entry.ErrorsTotal
 		totals.TotalStorageBytes += entry.StorageBytes
 		totals.TotalItems += entry.Items
+		totals.TotalMemoryBytes += entry.MemoryBytes
+		totals.TotalCPUPercent += entry.CPUPercent
+		totals.TotalProcesses += entry.Processes
 	}
 
 	sort.Slice(services, func(i, j int) bool {

@@ -55,14 +55,16 @@ export function formatRate(val: number): string {
 
 export function formatEngineMetricValue(val: number, metric: EngineMetricKey): string {
   if (!Number.isFinite(val)) return "-";
-  if (metric === "storage_bytes") return formatBytes(Math.max(0, val));
+  if (metric === "storage_bytes" || metric === "memory_bytes") return formatBytes(Math.max(0, val));
+  if (metric === "cpu_percent") return `${val.toFixed(1)}%`;
   if (metric === "ops_per_sec") return `${formatRate(val)} ops/s`;
   return Math.round(val).toLocaleString();
 }
 
 export function formatAxisValue(val: number, metric: EngineMetricKey | "mb" | "count"): string {
   if (!Number.isFinite(val)) return "0";
-  if (metric === "storage_bytes") return formatBytes(Math.max(0, val));
+  if (metric === "storage_bytes" || metric === "memory_bytes") return formatBytes(Math.max(0, val));
+  if (metric === "cpu_percent") return `${val >= 10 ? val.toFixed(0) : val.toFixed(1)}%`;
   if (metric === "mb") return val >= 100 ? `${val.toFixed(0)}` : `${val.toFixed(1)}`;
   if (metric === "ops_per_sec") {
     if (val >= 1000) return `${(val / 1000).toFixed(1)}k`;

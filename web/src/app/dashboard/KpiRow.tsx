@@ -1,5 +1,7 @@
+import { formatBytes } from "@/api/client";
 import type { OverviewResponse } from "@/api/types";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
 import { MiniSparkline } from "./TrendCharts";
 import type { DashboardSeries, DashboardTotals } from "./types";
 import { formatRate } from "./utils";
@@ -9,6 +11,9 @@ export function DashboardKpiRow({
   goroutineSeries,
   runningSeries,
   memLatest,
+  managedMemBytes,
+  managedCpuPct,
+  managedProcs,
   goroutinesLatest,
   runningInNs,
   totalInNs,
@@ -23,6 +28,9 @@ export function DashboardKpiRow({
   goroutineSeries?: DashboardSeries;
   runningSeries?: DashboardSeries;
   memLatest: number;
+  managedMemBytes: number;
+  managedCpuPct: number;
+  managedProcs: number;
   goroutinesLatest: number;
   runningInNs: number;
   totalInNs: number;
@@ -34,6 +42,8 @@ export function DashboardKpiRow({
   totalErrors: number;
 }) {
   const { t } = useI18n();
+  const rt = useScopedT(dashboardRuntimeMessages);
+  const hasManaged = managedMemBytes > 0 || managedProcs > 0;
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 tnum">
@@ -47,13 +57,19 @@ export function DashboardKpiRow({
             {memLatest.toFixed(1)}{" "}
             <span className="text-[11.5px] font-normal text-muted">MB</span>
           </strong>
-          <span className="text-[11px] font-mono text-faint">
-            {memSeries && memSeries.points.length > 0
-              ? t("dashboard.minMax", {
-                  min: memSeries.min.toFixed(1),
-                  max: memSeries.max.toFixed(1),
+          <span className="text-[11px] font-mono text-faint truncate">
+            {hasManaged
+              ? rt("kpi.managedLine", {
+                  mem: formatBytes(managedMemBytes),
+                  cpu: `${managedCpuPct.toFixed(1)}%`,
+                  procs: Math.round(managedProcs),
                 })
-              : t("dashboard.waitingScrape")}
+              : memSeries && memSeries.points.length > 0
+                ? t("dashboard.minMax", {
+                    min: memSeries.min.toFixed(1),
+                    max: memSeries.max.toFixed(1),
+                  })
+                : t("dashboard.waitingScrape")}
           </span>
         </div>
         <MiniSparkline points={memSeries?.points ?? []} stroke="var(--accent)" />

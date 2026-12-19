@@ -18,6 +18,9 @@ type SystemOverview struct {
 	OpsPerSec           float64 `json:"ops_per_sec"`
 	Connections         int64   `json:"connections"`
 	MemoryMB            float64 `json:"memory_mb"`
+	ManagedMemoryMB     float64 `json:"managed_memory_mb,omitempty"`
+	ManagedCPUPercent   float64 `json:"managed_cpu_percent,omitempty"`
+	ManagedProcesses    int     `json:"managed_processes,omitempty"`
 	Goroutines          int     `json:"goroutines"`
 	UptimeSeconds       int64   `json:"uptime_seconds"`
 	ConfigPath          string  `json:"config_path"`
@@ -161,8 +164,9 @@ func (s *Supervisor) Overview() SystemOverview {
 
 	s.mu.RLock()
 	running := 0
-	var totalOps, totalConns int64
-	var opsPerSec float64
+	var totalOps, totalConns, managedMemBytes int64
+	var opsPerSec, managedCPU float64
+	var managedProcs int
 	for key, inst := range s.instances {
 		if key.project != cfg.ActiveProject || inst.state != StateRunning {
 			continue
@@ -172,6 +176,9 @@ func (s *Supervisor) Overview() SystemOverview {
 		totalOps += m.TotalOps
 		totalConns += m.Connections
 		opsPerSec += m.OpsPerSec
+		managedMemBytes += m.MemoryBytes
+		managedCPU += m.CPUPercent
+		managedProcs += m.ProcessCount
 	}
 	s.mu.RUnlock()
 
@@ -184,6 +191,9 @@ func (s *Supervisor) Overview() SystemOverview {
 		OpsPerSec:           opsPerSec,
 		Connections:         totalConns,
 		MemoryMB:            processLiveHeapMB(),
+		ManagedMemoryMB:     float64(managedMemBytes) / (1024 * 1024),
+		ManagedCPUPercent:   managedCPU,
+		ManagedProcesses:    managedProcs,
 		Goroutines:          runtime.NumGoroutine(),
 		UptimeSeconds:       int64(time.Since(s.startedAt).Seconds()),
 		ConfigPath:          s.cfgMgr.Path(),

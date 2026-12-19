@@ -48,12 +48,15 @@ type Service struct {
 	quiesced       bool
 	quiesceDone    chan struct{}
 
-	running      atomic.Bool
-	conns        atomic.Int64
-	totalOps     atomic.Int64
-	errorCount   atomic.Int64
-	opsPerSec    atomic.Uint64
-	storageBytes atomic.Int64
+	running       atomic.Bool
+	conns         atomic.Int64
+	totalOps      atomic.Int64
+	errorCount    atomic.Int64
+	opsPerSec     atomic.Uint64
+	storageBytes  atomic.Int64
+	memoryBytes   atomic.Int64
+	cpuHundredths atomic.Int64
+	procCount     atomic.Int32
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -297,6 +300,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.mu.Unlock()
 	s.setStartupProgress(nil)
 	s.running.Store(true)
+	s.refreshProcessResources()
 
 	s.wg.Add(1)
 	go s.metricsLoop(s.stopCh)
@@ -333,6 +337,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	s.wg.Wait()
 	s.closeTelemetryClient()
+	s.clearProcessResources()
 
 	return s.shutdownProcessLocked(ctx)
 }
@@ -357,6 +362,10 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	if s.snapMgr != nil {
 		activeSnap = s.snapMgr.ActiveSnapshotName()
 	}
+	var pid int
+	if s.proc != nil {
+		pid = s.proc.pid
+	}
 	s.mu.RUnlock()
 
 	var uptime int64
@@ -370,12 +379,16 @@ func (s *Service) Metrics() core.ServiceMetrics {
 		OpsPerSec:     math.Round(float64(s.opsPerSec.Load())) / 100,
 		ErrorCount:    s.errorCount.Load(),
 		StorageBytes:  s.storageBytes.Load(),
+		MemoryBytes:   s.memoryBytes.Load(),
+		CPUPercent:    math.Round(float64(s.cpuHundredths.Load())) / 100,
+		ProcessCount:  int(s.procCount.Load()),
 		UptimeSeconds: uptime,
 		Extra: map[string]any{
 			"version":         version,
 			"active_snapshot": activeSnap,
 			"runtime_source":  runtimeSource,
 			"database":        database,
+			"pid":             pid,
 		},
 	}
 }
@@ -573,6 +586,7 @@ func (s *Service) metricsLoop(stopCh <-chan struct{}) {
 			ticks++
 			if ticks%pgConnRefreshIntervalTicks == 0 {
 				s.refreshConnections()
+				s.refreshProcessResources()
 			}
 			if ticks%pgStorageRefreshIntervalTicks == 0 {
 				s.refreshStorageSize()

@@ -65,6 +65,9 @@ export interface ServiceMetrics {
   error_count: number;
   storage_bytes: number;
   item_count: number;
+  memory_bytes?: number;
+  cpu_percent?: number;
+  process_count?: number;
   uptime_seconds: number;
   extra?: Record<string, unknown>;
 }
@@ -97,6 +100,9 @@ export interface OverviewResponse {
   ops_per_sec: number;
   connections: number;
   memory_mb: number;
+  managed_memory_mb?: number;
+  managed_cpu_percent?: number;
+  managed_processes?: number;
 }
 
 export interface ProjectSummary {

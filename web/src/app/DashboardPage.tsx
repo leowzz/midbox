@@ -13,7 +13,8 @@ import {
   SegmentedTabs,
   StatusPill,
 } from "@/components/ui";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
 import { getEngineVisual } from "@/workbenches/theme";
 import { OtlpStoppedGuard, SelfMonitorDisabledGuard } from "./dashboard/GuardStates";
 import { LogInspectorDrawer, TraceInspectorDrawer } from "./dashboard/InspectorDrawers";
@@ -45,15 +46,18 @@ export function DashboardPage({
   onToast,
 }: DashboardPageProps) {
   const { t } = useI18n();
+  const rt = useScopedT(dashboardRuntimeMessages);
   const engineMetricTabs = useMemo<Array<{ id: EngineMetricKey; label: string }>>(
     () => [
       { id: "ops_per_sec", label: t("dashboard.metricOps") },
+      { id: "memory_bytes", label: rt("metric.memory") },
+      { id: "cpu_percent", label: rt("metric.cpu") },
       { id: "storage_bytes", label: t("dashboard.metricStorage") },
       { id: "items", label: t("dashboard.metricItems") },
       { id: "connections", label: t("dashboard.metricConnections") },
       { id: "errors_total", label: t("dashboard.metricErrors") },
     ],
-    [t],
+    [t, rt],
   );
   const timeWindowTabs = useMemo<Array<{ id: TimeWindowKey; label: string }>>(
     () => [
@@ -267,7 +271,7 @@ export function DashboardPage({
   }, [monitoredServices]);
 
   const engineChartSeries = useMemo<EngineChartSeries[]>(() => {
-    return monitoredServices.map((entry) => {
+    const all = monitoredServices.map((entry) => {
       const key = serviceEntryKey(entry);
       const vis = getEngineVisual(entry.service);
       const snap = serviceMap.get(entry.service);
@@ -275,6 +279,8 @@ export function DashboardPage({
       const label = multiProject && entry.project ? `${baseName} (${entry.project})` : baseName;
       const latestMap: Record<EngineMetricKey, number> = {
         ops_per_sec: entry.ops_per_sec,
+        memory_bytes: entry.memory_bytes ?? 0,
+        cpu_percent: entry.cpu_percent ?? 0,
         storage_bytes: entry.storage_bytes,
         items: entry.items,
         connections: entry.connections,
@@ -289,6 +295,10 @@ export function DashboardPage({
         points: entry.series?.[selectedMetric] ?? [],
       };
     });
+    if (selectedMetric === "memory_bytes" || selectedMetric === "cpu_percent") {
+      return all.filter((s) => s.points.length > 0 || s.latest > 0);
+    }
+    return all;
   }, [monitoredServices, multiProject, selectedMetric, serviceMap]);
 
   // Clear engine filter if that engine disappeared after namespace switch.
@@ -328,11 +338,32 @@ export function DashboardPage({
   const memSeries = data?.process?.["midbox.process.memory_mb"];
   const goroutineSeries = data?.process?.["midbox.process.goroutines"];
   const runningSeries = data?.process?.["midbox.services.running"];
+  const managedMemSeries = data?.process?.["midbox.managed.memory_mb"];
+  const managedCpuSeries = data?.process?.["midbox.managed.cpu_percent"];
+  const managedProcsSeries = data?.process?.["midbox.managed.processes"];
 
   const memLatest =
     memSeries && memSeries.points.length > 0 ? memSeries.latest : (overview?.memory_mb ?? 0);
   const goroutinesLatest =
     goroutineSeries && goroutineSeries.points.length > 0 ? Math.round(goroutineSeries.latest) : 0;
+  const managedMemBytes =
+    (data?.totals?.total_memory_bytes ?? 0) > 0
+      ? (data?.totals?.total_memory_bytes ?? 0)
+      : managedMemSeries && managedMemSeries.points.length > 0
+        ? managedMemSeries.latest * 1024 * 1024
+        : (overview?.managed_memory_mb ?? 0) * 1024 * 1024;
+  const managedCpuPct =
+    (data?.totals?.total_cpu_percent ?? 0) > 0
+      ? (data?.totals?.total_cpu_percent ?? 0)
+      : managedCpuSeries && managedCpuSeries.points.length > 0
+        ? managedCpuSeries.latest
+        : (overview?.managed_cpu_percent ?? 0);
+  const managedProcs =
+    (data?.totals?.total_processes ?? 0) > 0
+      ? (data?.totals?.total_processes ?? 0)
+      : managedProcsSeries && managedProcsSeries.points.length > 0
+        ? managedProcsSeries.latest
+        : (overview?.managed_processes ?? 0);
 
   const runningInNs = services.filter((s) => s.state === "running").length;
   const totalInNs = services.length || overview?.total_services || 0;
@@ -438,6 +469,9 @@ export function DashboardPage({
           goroutineSeries={goroutineSeries}
           runningSeries={runningSeries}
           memLatest={memLatest}
+          managedMemBytes={managedMemBytes}
+          managedCpuPct={managedCpuPct}
+          managedProcs={managedProcs}
           goroutinesLatest={goroutinesLatest}
           runningInNs={runningInNs}
           totalInNs={totalInNs}
@@ -481,6 +515,21 @@ export function DashboardPage({
               warming={isWarming}
               integer
             />
+
+            {managedMemSeries && managedMemSeries.points.length > 0 && (
+              <AreaTrendChart
+                title={`${rt("chart.managedMemory")} · ${rt("chart.managedMeta", {
+                  cpu: `${managedCpuPct.toFixed(1)}%`,
+                  procs: Math.round(managedProcs),
+                })}`}
+                points={managedMemSeries.points}
+                formatVal={(v) => `${v.toFixed(1)} MB`}
+                formatAxis={(v) => formatAxisValue(v, "mb")}
+                stroke="var(--engine-postgres)"
+                warming={isWarming}
+                zeroBaseline
+              />
+            )}
           </section>
 
           {/* Right: Per-Engine Metric Trends */}

@@ -4,19 +4,22 @@ import { formatBytes } from "@/api/client";
 import type { ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
 import { StatusDot } from "@/components/ui";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
 import { getEngineVisual } from "@/workbenches/theme";
 import type { DashboardServiceEntry, DashboardTotals } from "./types";
 import { formatRate, serviceEntryKey } from "./utils";
 
 const COLUMNS = [
-  { key: "service", labelKey: "dashboard.colService", align: "left" },
-  { key: "ops_per_sec", labelKey: "common.opsPerSec", align: "right" },
-  { key: "ops_total", labelKey: "dashboard.colTotalOps", align: "right" },
-  { key: "connections", labelKey: "common.connections", align: "right" },
-  { key: "errors_total", labelKey: "common.errors", align: "right" },
-  { key: "items", labelKey: "common.items", align: "right" },
-  { key: "storage_bytes", labelKey: "common.storage", align: "right" },
+  { key: "service", labelKey: "dashboard.colService", scoped: false, align: "left" },
+  { key: "ops_per_sec", labelKey: "common.opsPerSec", scoped: false, align: "right" },
+  { key: "ops_total", labelKey: "dashboard.colTotalOps", scoped: false, align: "right" },
+  { key: "connections", labelKey: "common.connections", scoped: false, align: "right" },
+  { key: "errors_total", labelKey: "common.errors", scoped: false, align: "right" },
+  { key: "items", labelKey: "common.items", scoped: false, align: "right" },
+  { key: "memory_bytes", labelKey: "col.memory", scoped: true, align: "right" },
+  { key: "cpu_percent", labelKey: "col.cpu", scoped: true, align: "right" },
+  { key: "storage_bytes", labelKey: "common.storage", scoped: false, align: "right" },
 ] as const;
 
 type TelemetrySortKey = (typeof COLUMNS)[number]["key"];
@@ -38,6 +41,7 @@ export function MiddlewareTelemetryTable({
   onOpenService: (type: string, tab?: string) => void;
 }) {
   const { t } = useI18n();
+  const rt = useScopedT(dashboardRuntimeMessages);
   const [sortKey, setSortKey] = useState<TelemetrySortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
 
@@ -128,7 +132,9 @@ export function MiddlewareTelemetryTable({
               <tr>
                 {COLUMNS.map((col) => {
                   const isActive = sortKey === col.key;
-                  const label = t(col.labelKey);
+                  const label = col.scoped
+                    ? rt(col.labelKey as keyof typeof dashboardRuntimeMessages.zh)
+                    : t(col.labelKey as Parameters<typeof t>[0]);
                   const ariaSort = isActive
                     ? sortDir === "desc"
                       ? "descending"
@@ -229,6 +235,37 @@ export function MiddlewareTelemetryTable({
                     } ${activeColCellBg("items")}`}
                   >
                     {Math.round(row.items).toLocaleString()}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 border-b border-line/70 text-right whitespace-nowrap ${
+                      (row.memory_bytes ?? 0) > 0 ? "text-ink font-medium" : "text-faint"
+                    } ${activeColCellBg("memory_bytes")}`}
+                  >
+                    {(row.memory_bytes ?? 0) > 0 ? (
+                      <span className="inline-flex items-center justify-end gap-1.5">
+                        <span>{formatBytes(row.memory_bytes ?? 0)}</span>
+                        {(row.processes ?? 0) > 0 && (
+                          <span className="text-[10px] px-1.5 py-[1px] rounded bg-subtle border border-line text-muted font-normal">
+                            {rt("table.procsShort", { count: Math.round(row.processes ?? 0) })}
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 border-b border-line/70 text-right whitespace-nowrap ${
+                      (row.cpu_percent ?? 0) > 0
+                        ? "text-ink font-medium"
+                        : (row.memory_bytes ?? 0) > 0 || (row.processes ?? 0) > 0
+                          ? "text-muted"
+                          : "text-faint"
+                    } ${activeColCellBg("cpu_percent")}`}
+                  >
+                    {(row.memory_bytes ?? 0) > 0 || (row.processes ?? 0) > 0 || (row.cpu_percent ?? 0) > 0
+                      ? `${(row.cpu_percent ?? 0).toFixed(1)}%`
+                      : "—"}
                   </td>
                   <td
                     className={`px-4 py-2.5 border-b border-line/70 text-right ${

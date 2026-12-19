@@ -225,6 +225,9 @@ func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryM
 		},
 	)
 
+	var managedMemBytes int64
+	var managedCPU float64
+	var managedProcs int
 	for i := range running {
 		m := samples[i].m
 		attrs := attrsList[i]
@@ -293,6 +296,80 @@ func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryM
 				TimeUnixNano:       now,
 				Value:              float64(m.ItemCount),
 				Attributes:         attrs,
+				ResourceAttributes: resAttrs,
+			},
+		)
+		if m.MemoryBytes > 0 || m.ProcessCount > 0 || m.CPUPercent > 0 {
+			managedMemBytes += m.MemoryBytes
+			managedCPU += m.CPUPercent
+			managedProcs += m.ProcessCount
+			metrics = append(metrics,
+				TelemetryMetric{
+					Name:               "midbox.service.memory_bytes",
+					Description:        "Resident set memory (RSS) of managed native runtime processes in bytes",
+					Unit:               "By",
+					Type:               "gauge",
+					Service:            "midbox",
+					TimeUnixNano:       now,
+					Value:              float64(m.MemoryBytes),
+					Attributes:         attrs,
+					ResourceAttributes: resAttrs,
+				},
+				TelemetryMetric{
+					Name:               "midbox.service.cpu_percent",
+					Description:        "Aggregate CPU utilization percentage of managed native runtime processes",
+					Unit:               "%",
+					Type:               "gauge",
+					Service:            "midbox",
+					TimeUnixNano:       now,
+					Value:              m.CPUPercent,
+					Attributes:         attrs,
+					ResourceAttributes: resAttrs,
+				},
+				TelemetryMetric{
+					Name:               "midbox.service.processes",
+					Description:        "Active OS process count belonging to managed native runtime instance",
+					Unit:               "1",
+					Type:               "gauge",
+					Service:            "midbox",
+					TimeUnixNano:       now,
+					Value:              float64(m.ProcessCount),
+					Attributes:         attrs,
+					ResourceAttributes: resAttrs,
+				},
+			)
+		}
+	}
+	if managedMemBytes > 0 || managedProcs > 0 || managedCPU > 0 {
+		metrics = append(metrics,
+			TelemetryMetric{
+				Name:               "midbox.managed.memory_mb",
+				Description:        "Total RSS memory of managed native runtime child processes in megabytes",
+				Unit:               "MB",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       now,
+				Value:              math.Round((float64(managedMemBytes)/(1024*1024))*100) / 100,
+				ResourceAttributes: resAttrs,
+			},
+			TelemetryMetric{
+				Name:               "midbox.managed.cpu_percent",
+				Description:        "Total CPU utilization percentage of managed native runtime child processes",
+				Unit:               "%",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       now,
+				Value:              math.Round(managedCPU*10) / 10,
+				ResourceAttributes: resAttrs,
+			},
+			TelemetryMetric{
+				Name:               "midbox.managed.processes",
+				Description:        "Total OS processes across managed native runtime instances",
+				Unit:               "1",
+				Type:               "gauge",
+				Service:            "midbox",
+				TimeUnixNano:       now,
+				Value:              float64(managedProcs),
 				ResourceAttributes: resAttrs,
 			},
 		)

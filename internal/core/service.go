@@ -86,6 +86,9 @@ type ServiceMetrics struct {
 	ErrorCount    int64          `json:"error_count"`
 	StorageBytes  int64          `json:"storage_bytes"`
 	ItemCount     int64          `json:"item_count"`
+	MemoryBytes   int64          `json:"memory_bytes,omitempty"`
+	CPUPercent    float64        `json:"cpu_percent,omitempty"`
+	ProcessCount  int            `json:"process_count,omitempty"`
 	UptimeSeconds int64          `json:"uptime_seconds"`
 	Extra         map[string]any `json:"extra,omitempty"`
 }

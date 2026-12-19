@@ -49,7 +49,7 @@ export function MultiEngineTrendChart({
 
   const width = Math.max(260, measuredWidth - 12);
   const height = 228;
-  const padL = metric === "storage_bytes" ? 60 : 44;
+  const padL = metric === "storage_bytes" || metric === "memory_bytes" ? 60 : 44;
   const padR = 12;
   const padT = 14;
   const padB = 24;
@@ -94,8 +94,10 @@ export function MultiEngineTrendChart({
       if (maxV % 2 !== 0) maxV += 1;
     }
   } else if (minV === maxV) {
-    if (metric === "storage_bytes") {
+    if (metric === "storage_bytes" || metric === "memory_bytes") {
       maxV = minV === 0 ? 1024 : maxV * 1.25;
+    } else if (metric === "cpu_percent") {
+      maxV = minV === 0 ? 5 : maxV * 1.25;
     } else {
       maxV = minV === 0 ? 2 : maxV * 1.25;
     }

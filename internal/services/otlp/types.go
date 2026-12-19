@@ -186,6 +186,9 @@ type SelfDashboardService struct {
 	ErrorsTotal  float64                         `json:"errors_total"`
 	StorageBytes float64                         `json:"storage_bytes"`
 	Items        float64                         `json:"items"`
+	MemoryBytes  float64                         `json:"memory_bytes,omitempty"`
+	CPUPercent   float64                         `json:"cpu_percent,omitempty"`
+	Processes    float64                         `json:"processes,omitempty"`
 	LastSeenNs   int64                           `json:"last_seen_ns,omitempty"`
 	Series       map[string][]SelfDashboardPoint `json:"series"`
 }
@@ -199,6 +202,9 @@ type SelfDashboardTotals struct {
 	TotalErrors       float64 `json:"total_errors"`
 	TotalStorageBytes float64 `json:"total_storage_bytes"`
 	TotalItems        float64 `json:"total_items"`
+	TotalMemoryBytes  float64 `json:"total_memory_bytes,omitempty"`
+	TotalCPUPercent   float64 `json:"total_cpu_percent,omitempty"`
+	TotalProcesses    float64 `json:"total_processes,omitempty"`
 	MidboxTraces      int     `json:"midbox_traces"`
 	MidboxLogs        int     `json:"midbox_logs"`
 }
