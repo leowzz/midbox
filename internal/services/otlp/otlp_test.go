@@ -2251,6 +2251,72 @@ func TestSelfDashboardFilteredSeriesMetricAndShortHistory(t *testing.T) {
 	}
 }
 
+func TestSelfDashboardCacheInvalidation(t *testing.T) {
+	st, err := OpenStoreWithRetention(t.TempDir(), false, 1000, 1000, 1000, DefaultRetention)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UnixNano()
+	st.AppendMetrics([]MetricRecord{
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: now - 10e9, Value: 4.1},
+	})
+
+	first := st.QuerySelfDashboardFiltered(true, 20, "127.0.0.1:4318", "", "all", 120, 15, 0, "ops_per_sec")
+	if got := len(first.Process["midbox.process.memory_mb"].Points); got != 1 {
+		t.Fatalf("expected 1 point initially, got %d", got)
+	}
+
+	// Repeated query with unchanged store state must hit cache (0 allocations).
+	allocs := testing.AllocsPerRun(50, func() {
+		res := st.QuerySelfDashboardFiltered(true, 20, "127.0.0.1:4318", "", "all", 120, 15, 0, "ops_per_sec")
+		if len(res.Process["midbox.process.memory_mb"].Points) != 1 {
+			t.Fatalf("unexpected cached point count")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs on cache hit, got %.1f", allocs)
+	}
+
+	// Metric write invalidates cache.
+	st.AppendMetrics([]MetricRecord{
+		{Name: "midbox.process.memory_mb", Unit: "MB", Type: "gauge", Service: "midbox", TimeUnixNano: now - 5e9, Value: 4.2},
+	})
+	afterMetric := st.QuerySelfDashboardFiltered(true, 20, "127.0.0.1:4318", "", "all", 120, 15, 0, "ops_per_sec")
+	if got := len(afterMetric.Process["midbox.process.memory_mb"].Points); got != 2 {
+		t.Fatalf("expected 2 points after AppendMetrics, got %d", got)
+	}
+
+	// Span and log writes invalidate cache.
+	st.AppendSpans([]SpanRecord{
+		{TraceID: "00000000000000000000000000000099", SpanID: "0000000000000099", Name: "op", Service: "midbox", StartTimeUnixNano: now - 4e9, EndTimeUnixNano: now - 3e9, StatusCode: "OK"},
+	})
+	st.AppendLogs([]LogRecord{
+		{TimeUnixNano: now - 3e9, SeverityNumber: 9, SeverityText: "INFO", Body: "started", Service: "midbox"},
+	})
+	afterTraceLog := st.QuerySelfDashboardFiltered(true, 20, "127.0.0.1:4318", "", "all", 120, 15, 0, "ops_per_sec")
+	if afterTraceLog.Totals.MidboxTraces != 1 || afterTraceLog.Totals.MidboxLogs != 1 {
+		t.Fatalf("expected trace=1 log=1 after writes, got %+v", afterTraceLog.Totals)
+	}
+
+	// Expiry invalidates cache.
+	st.ExpireBefore(now - 6e9)
+	afterExpire := st.QuerySelfDashboardFiltered(true, 20, "127.0.0.1:4318", "", "all", 120, 15, 0, "ops_per_sec")
+	if got := len(afterExpire.Process["midbox.process.memory_mb"].Points); got != 1 {
+		t.Fatalf("expected 1 point after ExpireBefore, got %d", got)
+	}
+
+	// Clear invalidates cache.
+	if err := st.Clear("all"); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	afterClear := st.QuerySelfDashboardFiltered(true, 20, "127.0.0.1:4318", "", "all", 120, 15, 0, "ops_per_sec")
+	if got := len(afterClear.Process["midbox.process.memory_mb"].Points); got != 0 || afterClear.Totals.MidboxTraces != 0 || afterClear.Totals.MidboxLogs != 0 {
+		t.Fatalf("expected empty dashboard after Clear, got points=%d totals=%+v", got, afterClear.Totals)
+	}
+}
+
 func BenchmarkSelfDashboard50k(b *testing.B) {
 	const capSize = 50_000
 	st, err := OpenStoreWithRetention(b.TempDir(), false, capSize, capSize, capSize, DefaultRetention)

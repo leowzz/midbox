@@ -87,6 +87,10 @@ type Store struct {
 	tracesWAL  walStream[SpanRecord]
 	metricsWAL walStream[metricPoint]
 	logsWAL    walStream[LogRecord]
+
+	dataVersion uint64
+	dashCacheMu sync.Mutex
+	dashCache   *selfDashboardCacheEntry
 }
 
 // OpenStore initializes the telemetry store with the default 7-day rolling retention
@@ -474,6 +478,7 @@ func (s *Store) Clear(signal string) error {
 	}
 
 	if sig == "all" || sig == "traces" {
+		s.dataVersion++
 		s.tracesWAL.compactGen++
 		if !waitCompactionLocked(s, &s.tracesWAL, true) {
 			return nil
@@ -493,6 +498,7 @@ func (s *Store) Clear(signal string) error {
 		}
 	}
 	if sig == "all" || sig == "metrics" {
+		s.dataVersion++
 		s.metricsWAL.compactGen++
 		if !waitCompactionLocked(s, &s.metricsWAL, true) {
 			return nil
@@ -515,6 +521,7 @@ func (s *Store) Clear(signal string) error {
 		}
 	}
 	if sig == "all" || sig == "logs" {
+		s.dataVersion++
 		s.logsWAL.compactGen++
 		if !waitCompactionLocked(s, &s.logsWAL, true) {
 			return nil
@@ -529,6 +536,9 @@ func (s *Store) Clear(signal string) error {
 			return err
 		}
 	}
+	s.dashCacheMu.Lock()
+	s.dashCache = nil
+	s.dashCacheMu.Unlock()
 	return nil
 }
 

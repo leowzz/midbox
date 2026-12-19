@@ -186,10 +186,17 @@ export function App() {
 
   useEffect(() => {
     void refreshAll();
-    const id = window.setInterval(() => {
-      void refreshAll();
-    }, 3000);
-    return () => window.clearInterval(id);
+    const poll = () => {
+      if (!document.hidden) {
+        void refreshAll();
+      }
+    };
+    const id = window.setInterval(poll, 3000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [refreshAll]);
 
   useEffect(() => {

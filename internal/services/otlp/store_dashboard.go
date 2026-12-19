@@ -8,6 +8,24 @@ import (
 	"time"
 )
 
+type selfDashboardCacheKey struct {
+	version           uint64
+	selfMonitor       bool
+	scrapeIntervalSec int
+	otlpAddr          string
+	projectFilter     string
+	window            string
+	limit             int
+	recentLimit       int
+	sinceNs           int64
+	seriesMetric      string
+}
+
+type selfDashboardCacheEntry struct {
+	key    selfDashboardCacheKey
+	result SelfDashboardResult
+}
+
 // QuerySelfDashboard aggregates all MidBox self-monitoring signals (process metrics,
 // per-service metric series, recent midbox traces, recent midbox logs, and totals) in one pass,
 // consistently filtered by sinceNs when > 0.
@@ -39,6 +57,26 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	cacheKey := selfDashboardCacheKey{
+		version:           s.dataVersion,
+		selfMonitor:       selfMonitor,
+		scrapeIntervalSec: scrapeIntervalSec,
+		otlpAddr:          otlpAddr,
+		projectFilter:     projectFilter,
+		window:            window,
+		limit:             limit,
+		recentLimit:       recentLimit,
+		sinceNs:           sinceNs,
+		seriesMetric:      seriesMetric,
+	}
+	s.dashCacheMu.Lock()
+	if s.dashCache != nil && s.dashCache.key == cacheKey {
+		cached := s.dashCache.result
+		s.dashCacheMu.Unlock()
+		return cached
+	}
+	s.dashCacheMu.Unlock()
 
 	retHours := 0
 	if s.retention > 0 {
@@ -340,7 +378,7 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 		}
 	}
 
-	return SelfDashboardResult{
+	result := SelfDashboardResult{
 		SelfMonitor:       selfMonitor,
 		ScrapeIntervalSec: scrapeIntervalSec,
 		RetentionHours:    retHours,
@@ -352,6 +390,15 @@ func (s *Store) QuerySelfDashboardFiltered(selfMonitor bool, scrapeIntervalSec i
 		RecentLogs:        recentLogs,
 		Totals:            totals,
 	}
+
+	s.dashCacheMu.Lock()
+	s.dashCache = &selfDashboardCacheEntry{
+		key:    cacheKey,
+		result: result,
+	}
+	s.dashCacheMu.Unlock()
+
+	return result
 }
 
 // collectSeriesTail returns up to the latest limit points of meta at or after sinceNs

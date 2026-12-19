@@ -21,6 +21,7 @@ func (s *Store) AppendSpans(spans []SpanRecord) {
 		s.walBuf = s.walBuf[:0]
 	}
 	batchLines := 0
+	mutated := false
 
 	for _, sp := range spans {
 		if sp.TraceID == "" {
@@ -33,6 +34,7 @@ func (s *Store) AppendSpans(spans []SpanRecord) {
 			normalizeSpanTimestamp(&sp, nowNs)
 		}
 		cs := s.addSpanMem(sp)
+		mutated = true
 		if persistNow {
 			mat := s.materializeSpanLocked(&cs)
 			if b, err := json.Marshal(mat); err == nil {
@@ -53,6 +55,9 @@ func (s *Store) AppendSpans(spans []SpanRecord) {
 		if cap(s.walBuf) > 1<<20 {
 			s.walBuf = nil
 		}
+	}
+	if mutated {
+		s.dataVersion++
 	}
 	s.maybeExpireLocked(nowNs)
 	if s.persist && !s.tracesWAL.compacting && s.tracesWAL.lines > s.maxSpans*2 {
@@ -174,6 +179,7 @@ func (s *Store) AppendMetrics(metrics []MetricRecord) {
 		s.walBuf = s.walBuf[:0]
 	}
 	batchLines := 0
+	mutated := false
 	var batchNewSeries map[uint32]struct{}
 
 	for _, m := range metrics {
@@ -187,6 +193,7 @@ func (s *Store) AppendMetrics(metrics []MetricRecord) {
 			normalizeMetricTimestamp(&m, nowNs)
 		}
 		pt := s.addMetricMem(m)
+		mutated = true
 		if persistNow {
 			if _, written := s.metricsWrittenSeries[pt.meta.ID]; !written {
 				if batchNewSeries == nil {
@@ -222,6 +229,9 @@ func (s *Store) AppendMetrics(metrics []MetricRecord) {
 		if cap(s.walBuf) > 1<<20 {
 			s.walBuf = nil
 		}
+	}
+	if mutated {
+		s.dataVersion++
 	}
 	s.maybeExpireLocked(nowNs)
 	if s.persist && !s.metricsWAL.compacting && s.metricsWAL.lines > s.maxMetrics*2 {
@@ -311,6 +321,7 @@ func (s *Store) AppendLogs(logs []LogRecord) {
 			s.walBuf = nil
 		}
 	}
+	s.dataVersion++
 	s.maybeExpireLocked(nowNs)
 	if s.persist && !s.logsWAL.compacting && s.logsWAL.lines > s.maxLogs*2 {
 		startAsyncCompactionLocked(s, &s.logsWAL, s.snapshotLogsLocked(), jsonWALCompactor[LogRecord]())
@@ -571,6 +582,9 @@ func (s *Store) expireBeforeLocked(cutoffUnixNano int64, triggerCompact bool) (e
 		s.logsLastTs = 0
 	}
 
+	if expiredSpans+expiredMetrics+expiredLogs > 0 {
+		s.dataVersion++
+	}
 	if triggerCompact && s.persist && !s.closed {
 		if expiredSpans > 0 && !s.tracesWAL.compacting && shouldCompactAfterExpiry(s.tracesWAL.lines, s.spans.Len()) {
 			startAsyncCompactionLocked(s, &s.tracesWAL, s.snapshotSpansLocked(), jsonWALCompactor[SpanRecord]())

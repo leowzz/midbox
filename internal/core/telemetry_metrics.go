@@ -5,9 +5,30 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	rtmetrics "runtime/metrics"
 	"sort"
 	"time"
 )
+
+// processLiveHeapMB returns the live Go heap size in megabytes without triggering
+// the STW pause of runtime.ReadMemStats. It prefers /gc/heap/live:bytes (live
+// objects marked by the most recent GC cycle, eliminating intra-GC sawtooth noise)
+// and falls back to /memory/classes/heap/objects:bytes before the first GC runs.
+func processLiveHeapMB() float64 {
+	var samples [2]rtmetrics.Sample
+	samples[0].Name = "/gc/heap/live:bytes"
+	samples[1].Name = "/memory/classes/heap/objects:bytes"
+	rtmetrics.Read(samples[:])
+
+	var live uint64
+	if samples[0].Value.Kind() == rtmetrics.KindUint64 {
+		live = samples[0].Value.Uint64()
+	}
+	if live == 0 && samples[1].Value.Kind() == rtmetrics.KindUint64 {
+		live = samples[1].Value.Uint64()
+	}
+	return float64(live) / (1024 * 1024)
+}
 
 // TelemetryActive reports whether MidBox self-monitoring telemetry collection is currently active.
 func (s *Supervisor) TelemetryActive() bool {
@@ -130,8 +151,7 @@ func (s *Supervisor) collectSelfMonitorMetrics() []TelemetryMetric {
 }
 
 func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryMetric {
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
+	memMB := processLiveHeapMB()
 
 	type runningEntry struct {
 		project string
@@ -175,12 +195,12 @@ func (s *Supervisor) collectSelfMonitorMetricsAt(nowTime time.Time) []TelemetryM
 	metrics = append(metrics,
 		TelemetryMetric{
 			Name:               "midbox.process.memory_mb",
-			Description:        "MidBox Go heap allocation in megabytes",
+			Description:        "MidBox live Go heap memory after last GC in megabytes",
 			Unit:               "MB",
 			Type:               "gauge",
 			Service:            "midbox",
 			TimeUnixNano:       now,
-			Value:              float64(mem.Alloc) / (1024 * 1024),
+			Value:              memMB,
 			ResourceAttributes: resAttrs,
 		},
 		TelemetryMetric{

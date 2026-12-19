@@ -119,6 +119,7 @@ export function AreaTrendChart({
   stroke = "var(--accent)",
   warming = false,
   integer = false,
+  zeroBaseline = false,
 }: {
   title: string;
   points: DashboardPoint[];
@@ -127,6 +128,7 @@ export function AreaTrendChart({
   stroke?: string;
   warming?: boolean;
   integer?: boolean;
+  zeroBaseline?: boolean;
 }) {
   const { t } = useI18n();
   const gradId = useId().replace(/:/g, "");
@@ -168,7 +170,17 @@ export function AreaTrendChart({
   const vals = points.map((p) => p.value);
   let minV = Math.min(...vals);
   let maxV = Math.max(...vals);
-  if (integer) {
+  if (zeroBaseline) {
+    minV = 0;
+    if (integer) {
+      maxV = Math.max(2, Math.ceil(maxV * 1.15));
+      if (maxV % 2 !== 0) {
+        maxV += 1;
+      }
+    } else {
+      maxV = maxV <= 0 ? 1 : maxV * 1.15;
+    }
+  } else if (integer) {
     if (minV === maxV) {
       const base = Math.round(minV);
       if (base <= 0) {

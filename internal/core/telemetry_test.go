@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -530,5 +531,15 @@ func TestSupervisorStartServiceInjectsLogger(t *testing.T) {
 	}
 	if found.ResourceAttributes["service.name"] != "midbox" || found.ResourceAttributes["service.version"] != "1.2.3" {
 		t.Fatalf("unexpected resource attrs: %v", found.ResourceAttributes)
+	}
+}
+
+func TestProcessLiveHeapMB(t *testing.T) {
+	if mb := processLiveHeapMB(); mb <= 0 {
+		t.Fatalf("expected processLiveHeapMB() > 0 before GC, got %v", mb)
+	}
+	runtime.GC()
+	if mb := processLiveHeapMB(); mb <= 0 {
+		t.Fatalf("expected processLiveHeapMB() > 0 after GC, got %v", mb)
 	}
 }

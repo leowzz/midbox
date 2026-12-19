@@ -161,15 +161,30 @@ export function DashboardPage({
     return clearWarmupTimer;
   }, [activeProject, otlpRunning, selfMonitorConfiguredOff, fetchDashboard, clearWarmupTimer]);
 
-  // 5-second live polling when active.
+  // 5-second live polling when active (paused while tab is hidden).
+  const selfMonitorDisabledByData = data?.self_monitor === false;
   useEffect(() => {
-    if (!autoRefresh || !otlpRunning || selfMonitorConfiguredOff) return;
-    if (data && data.self_monitor === false) return;
-    const id = window.setInterval(() => {
-      void fetchDashboard({ silent: true, allowWarmupRetry: false });
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [autoRefresh, data, fetchDashboard, otlpRunning, selfMonitorConfiguredOff]);
+    if (!autoRefresh || !otlpRunning || selfMonitorConfiguredOff || selfMonitorDisabledByData) {
+      return;
+    }
+    const poll = () => {
+      if (!document.hidden) {
+        void fetchDashboard({ silent: true, allowWarmupRetry: false });
+      }
+    };
+    const id = window.setInterval(poll, 5000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [
+    autoRefresh,
+    fetchDashboard,
+    otlpRunning,
+    selfMonitorConfiguredOff,
+    selfMonitorDisabledByData,
+  ]);
 
   const handleEnableAndStartOtlp = async () => {
     if (!otlp) {
@@ -454,6 +469,7 @@ export function DashboardPage({
               formatAxis={(v) => formatAxisValue(v, "mb")}
               stroke="var(--accent)"
               warming={isWarming}
+              zeroBaseline
             />
 
             <AreaTrendChart

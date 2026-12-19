@@ -131,8 +131,6 @@ func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
 // Overview returns aggregated telemetry across all running services.
 func (s *Supervisor) Overview() SystemOverview {
 	cfg := s.cfgMgr.Snapshot()
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
 
 	s.mu.RLock()
 	running := 0
@@ -158,7 +156,7 @@ func (s *Supervisor) Overview() SystemOverview {
 		TotalOps:            totalOps,
 		OpsPerSec:           opsPerSec,
 		Connections:         totalConns,
-		MemoryMB:            float64(mem.Alloc) / (1024 * 1024),
+		MemoryMB:            processLiveHeapMB(),
 		Goroutines:          runtime.NumGoroutine(),
 		UptimeSeconds:       int64(time.Since(s.startedAt).Seconds()),
 		ConfigPath:          s.cfgMgr.Path(),
