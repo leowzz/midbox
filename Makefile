@@ -1,6 +1,8 @@
 APP := midbox
 VERSION ?= $(shell cat VERSION)
-LDFLAGS := -s -w -X main.version=$(VERSION)
+COMMIT ?= $(shell sha=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); if [ "$$sha" != "unknown" ] && [ -n "$$(git status --porcelain 2>/dev/null)" ]; then echo "$$sha-dirty"; else echo "$$sha"; fi)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
 DEV_ADDR ?= 127.0.0.1:20480
 DEV_UI_PORT ?= 5173
 DEV_RACE ?= 1

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -1724,6 +1725,73 @@ func TestPositionalTargetsAndLeadingPIDE2E(t *testing.T) {
 	}
 	if processAlive(pidA2) {
 		t.Fatalf("pidA2 (%d) should have been stopped even when sibling target failed", pidA2)
+	}
+}
+
+func TestCLIVersionInfo(t *testing.T) {
+	// 1. Explicit ldflags take precedence over VCS build info.
+	bi := &debug.BuildInfo{
+		GoVersion: "go1.25.0",
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "abcdef1234567890"},
+			{Key: "vcs.time", Value: "2026-01-01T00:00:00Z"},
+			{Key: "vcs.modified", Value: "true"},
+		},
+	}
+	explicit := resolveVersionInfo("0.2.0", "1234567", "2026-12-19T10:00:00Z", bi)
+	if explicit.Version != "0.2.0" || explicit.Commit != "1234567" || explicit.BuildTime != "2026-12-19T10:00:00Z" || explicit.GoVersion != "go1.25.0" {
+		t.Fatalf("unexpected explicit versionInfo: %+v", explicit)
+	}
+	wantStr := "midbox v0.2.0 (commit: 1234567, built: 2026-12-19T10:00:00Z, go1.25.0 " + runtime.GOOS + "/" + runtime.GOARCH + ")"
+	if got := explicit.String(); got != wantStr {
+		t.Fatalf("versionInfo.String() = %q, want %q", got, wantStr)
+	}
+
+	// 2. Fallback to VCS build info when ldflags are unset.
+	fromVCS := resolveVersionInfo("0.2.0", "", "", bi)
+	if fromVCS.Commit != "abcdef1-dirty" || fromVCS.BuildTime != "2026-01-01T00:00:00Z" {
+		t.Fatalf("unexpected VCS fallback versionInfo: %+v", fromVCS)
+	}
+
+	// 3. Fallback to "unknown" when both ldflags and VCS info are absent.
+	fromEmpty := resolveVersionInfo("0.2.0", "", "", nil)
+	if fromEmpty.Commit != "unknown" || fromEmpty.BuildTime != "unknown" {
+		t.Fatalf("unexpected empty fallback versionInfo: %+v", fromEmpty)
+	}
+
+	// 4. CLI output for --version, --version --json, and help version.
+	origCommit, origBuildTime := commit, buildTime
+	commit = "deadbee"
+	buildTime = "2026-12-19T10:37:25Z"
+	defer func() {
+		commit = origCommit
+		buildTime = origBuildTime
+	}()
+
+	run := func(args ...string) (int, string, string) {
+		var outBuf, errBuf bytes.Buffer
+		code := runCLI(args, ioStreams{in: strings.NewReader(""), out: &outBuf, err: &errBuf})
+		return code, outBuf.String(), errBuf.String()
+	}
+
+	code, out, errOut := run("--version")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("--version failed: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(out, "midbox v"+version) || !strings.Contains(out, "commit: deadbee") || !strings.Contains(out, "built: 2026-12-19T10:37:25Z") {
+		t.Fatalf("unexpected --version output: %q", out)
+	}
+
+	code, out, errOut = run("--version", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("--version --json failed: code=%d err=%q", code, errOut)
+	}
+	var gotJSON versionInfo
+	if err := json.Unmarshal([]byte(out), &gotJSON); err != nil {
+		t.Fatalf("invalid version JSON: %v\n%s", err, out)
+	}
+	if gotJSON.Version != version || gotJSON.Commit != "deadbee" || gotJSON.BuildTime != "2026-12-19T10:37:25Z" || gotJSON.Platform != runtime.GOOS+"/"+runtime.GOARCH {
+		t.Fatalf("unexpected version JSON: %+v", gotJSON)
 	}
 }
 

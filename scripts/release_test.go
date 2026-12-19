@@ -237,7 +237,14 @@ func TestReleaseTool_PackageSingleFileBinaries(t *testing.T) {
 
 	writeFile("go.mod", "module example.com/fake-midbox\n\ngo 1.22\n")
 	writeFile("VERSION", "0.2.0\n")
-	writeFile("cmd/midbox/main.go", "package main\n\nimport \"fmt\"\n\nvar version = \"0.0.0\"\n\nfunc main() { fmt.Println(version) }\n")
+	writeFile("cmd/midbox/main.go", "package main\n\nimport \"fmt\"\n\nvar version = \"0.0.0\"\nvar commit = \"\"\nvar buildTime = \"\"\n\nfunc main() { fmt.Printf(\"%s|%s|%s\\n\", version, commit, buildTime) }\n")
+
+	runGit(t, repo, "init", "-b", "main")
+	runGit(t, repo, "config", "user.name", "Test Bot")
+	runGit(t, repo, "config", "user.email", "bot@example.com")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-m", "feat: initial commit")
+	wantCommit := runGit(t, repo, "rev-parse", "--short", "HEAD")
 
 	outDir := filepath.Join(t.TempDir(), "release-assets")
 	if out, err := runTool(t, bin, nil, "package", "--root", repo, "--version", "0.2.0", "--out", outDir); err != nil {
@@ -299,8 +306,9 @@ func TestReleaseTool_PackageSingleFileBinaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("exec %s: %v\n%s", hostAsset, err, out)
 		}
-		if strings.TrimSpace(string(out)) != "0.2.0" {
-			t.Fatalf("host binary printed %q, want 0.2.0", strings.TrimSpace(string(out)))
+		parts := strings.Split(strings.TrimSpace(string(out)), "|")
+		if len(parts) != 3 || parts[0] != "0.2.0" || parts[1] != wantCommit || !strings.HasSuffix(parts[2], "Z") {
+			t.Fatalf("host binary printed %q, want 0.2.0|%s|<RFC3339-UTC>", strings.TrimSpace(string(out)), wantCommit)
 		}
 	}
 }

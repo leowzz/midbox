@@ -142,7 +142,7 @@ func buildFullDescription() fullDescription {
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
 			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
 			{Name: "describe", Usage: "midbox describe [service] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
-			{Name: "version", Aliases: []string{"--version", "-v"}, Usage: "midbox version", Summary: "Print MidBox binary version"},
+			{Name: "version", Aliases: []string{"--version", "-v"}, Usage: "midbox version [--json]", Summary: "Print MidBox binary version and build metadata"},
 		},
 		Services: svcs,
 	}

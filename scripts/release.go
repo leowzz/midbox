@@ -827,6 +827,17 @@ func releaseBinaryName(version string, t buildTarget) string {
 	return name
 }
 
+func resolveBuildCommit(root string) string {
+	sha, err := runCmd(root, "git", "rev-parse", "--short", "HEAD")
+	if err != nil || sha == "" {
+		return "unknown"
+	}
+	if status, err := runCmd(root, "git", "status", "--porcelain"); err == nil && status != "" {
+		return sha + "-dirty"
+	}
+	return sha
+}
+
 func cmdPackage(args []string) error {
 	fs := flag.NewFlagSet("package", flag.ContinueOnError)
 	root := fs.String("root", ".", "Repository root")
@@ -857,7 +868,9 @@ func cmdPackage(args []string) error {
 		return err
 	}
 
-	ldflags := fmt.Sprintf("-s -w -X main.version=%s", *ver)
+	commitSHA := resolveBuildCommit(*root)
+	builtAt := time.Now().UTC().Format(time.RFC3339)
+	ldflags := fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s -X main.buildTime=%s", *ver, commitSHA, builtAt)
 	type checksumEntry struct {
 		name string
 		sum  string
