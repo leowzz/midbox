@@ -76,16 +76,22 @@ export const api = {
       { method: "POST" },
     ),
 
-  bulkServiceAction: (project: string, action: "start-all" | "stop-all") =>
+  bulkServiceAction: (
+    project: string,
+    action: "start-all" | "stop-all",
+    asyncMode = false,
+  ) =>
     request<{
       status: string;
       project: string;
       started?: string[];
+      starting?: string[];
       stopped?: string[];
       errors?: Record<string, string>;
-    }>(`/api/services/${action}?project=${encodeURIComponent(project)}`, {
-      method: "POST",
-    }),
+    }>(
+      `/api/services/${action}?project=${encodeURIComponent(project)}${asyncMode ? "&async=true" : ""}`,
+      { method: "POST" },
+    ),
 
   updateServiceConfig: (
     project: string,

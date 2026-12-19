@@ -233,6 +233,21 @@ func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStartAllServices(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
+	if isAsyncQuery(r) {
+		started, starting, errs, err := s.supervisor.StartAllServicesAsync(r.Context(), project)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ok",
+			"project":  project,
+			"started":  started,
+			"starting": starting,
+			"errors":   errs,
+		})
+		return
+	}
 	started, errs, err := s.supervisor.StartAllServices(r.Context(), project)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())

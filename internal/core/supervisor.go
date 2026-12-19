@@ -310,37 +310,81 @@ func (s *Supervisor) portCollisionLocked(self instanceKey, host string, port int
 	return nil
 }
 
-// StartAllServices starts every registered middleware in project that is not already running.
+// StartAllServices starts every registered middleware in project concurrently so a
+// slow-starting service (e.g. downloading a managed runtime) never blocks other services.
 func (s *Supervisor) StartAllServices(ctx context.Context, project string) ([]string, map[string]string, error) {
+	started, _, errs, err := s.startAllServices(ctx, project, false)
+	return started, errs, err
+}
+
+// StartAllServicesAsync starts all embedded services concurrently and launches
+// managed-runtime services asynchronously so bulk startup returns immediately
+// without blocking on runtime downloads.
+func (s *Supervisor) StartAllServicesAsync(ctx context.Context, project string) ([]string, []string, map[string]string, error) {
+	return s.startAllServices(ctx, project, true)
+}
+
+func (s *Supervisor) startAllServices(ctx context.Context, project string, asyncManaged bool) ([]string, []string, map[string]string, error) {
 	cfg := s.cfgMgr.Snapshot()
 	if project == "" {
 		project = cfg.ActiveProject
 	}
 	if _, ok := cfg.Projects[project]; !ok {
-		return nil, nil, fmt.Errorf("project %q does not exist", project)
+		return nil, nil, nil, fmt.Errorf("project %q does not exist", project)
 	}
 
 	metas := s.registry.List()
-	started := make([]string, 0, len(metas))
-	errs := make(map[string]string)
-	for _, m := range metas {
+	var (
+		resMu    sync.Mutex
+		wg       sync.WaitGroup
+		started  = make([]string, 0, len(metas))
+		starting = make([]string, 0)
+		errs     = make(map[string]string)
+	)
+
+	for _, meta := range metas {
+		m := meta
 		s.mu.RLock()
 		inst, exists := s.instances[instanceKey{project: project, service: m.Type}]
-		running := exists && inst.state == StateRunning
+		active := exists && (inst.state == StateRunning || (asyncManaged && inst.state == StateStarting))
 		s.mu.RUnlock()
-		if running {
+		if active {
 			continue
 		}
-		if err := s.StartService(ctx, project, m.Type); err != nil {
-			errs[m.Type] = err.Error()
-		} else {
-			started = append(started, m.Type)
+
+		if asyncManaged && m.ManagedRuntime {
+			alreadyRunning, err := s.StartServiceAsync(project, m.Type)
+			resMu.Lock()
+			if err != nil {
+				errs[m.Type] = err.Error()
+			} else if !alreadyRunning {
+				starting = append(starting, m.Type)
+			}
+			resMu.Unlock()
+			continue
 		}
+
+		wg.Add(1)
+		go func(svcType string) {
+			defer wg.Done()
+			err := s.StartService(ctx, project, svcType)
+			resMu.Lock()
+			if err != nil {
+				errs[svcType] = err.Error()
+			} else {
+				started = append(started, svcType)
+			}
+			resMu.Unlock()
+		}(m.Type)
 	}
-	return started, errs, nil
+	wg.Wait()
+	sort.Strings(started)
+	sort.Strings(starting)
+	return started, starting, errs, nil
 }
 
-// StopAllServices stops every running middleware in project and persists enabled=false.
+// StopAllServices stops every running or starting middleware in project concurrently
+// and persists enabled=false.
 func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]string, map[string]string, error) {
 	cfg := s.cfgMgr.Snapshot()
 	if project == "" {
@@ -351,22 +395,36 @@ func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]str
 	}
 
 	metas := s.registry.List()
-	stopped := make([]string, 0, len(metas))
-	errs := make(map[string]string)
-	for _, m := range metas {
+	var (
+		resMu   sync.Mutex
+		wg      sync.WaitGroup
+		stopped = make([]string, 0, len(metas))
+		errs    = make(map[string]string)
+	)
+	for _, meta := range metas {
+		m := meta
 		s.mu.RLock()
 		inst, exists := s.instances[instanceKey{project: project, service: m.Type}]
-		running := exists && (inst.state == StateRunning || inst.state == StateStarting)
+		active := exists && (inst.state == StateRunning || inst.state == StateStarting)
 		s.mu.RUnlock()
-		if !running {
+		if !active {
 			continue
 		}
-		if err := s.StopService(ctx, project, m.Type); err != nil {
-			errs[m.Type] = err.Error()
-		} else {
-			stopped = append(stopped, m.Type)
-		}
+		wg.Add(1)
+		go func(svcType string) {
+			defer wg.Done()
+			err := s.StopService(ctx, project, svcType)
+			resMu.Lock()
+			if err != nil {
+				errs[svcType] = err.Error()
+			} else {
+				stopped = append(stopped, svcType)
+			}
+			resMu.Unlock()
+		}(m.Type)
 	}
+	wg.Wait()
+	sort.Strings(stopped)
 	return stopped, errs, nil
 }
 

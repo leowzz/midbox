@@ -234,3 +234,98 @@ func TestSupervisorAsyncStartPauseCancelAndResume(t *testing.T) {
 		t.Fatalf("expected running without startup progress, got state=%s prog=%+v", snap.State, snap.StartupProgress)
 	}
 }
+
+type mockFastEmbeddedService struct {
+	svcType string
+	port    int
+	running atomic.Bool
+}
+
+func (m *mockFastEmbeddedService) Meta() ServiceMeta {
+	return ServiceMeta{
+		Type:        m.svcType,
+		DisplayName: m.svcType,
+		Category:    "cache",
+		Engine:      "Embedded",
+		Protocol:    "Fast",
+		DefaultHost: "127.0.0.1",
+		DefaultPort: m.port,
+	}
+}
+
+func (m *mockFastEmbeddedService) Start(_ context.Context, _ StartOptions) error {
+	m.running.Store(true)
+	return nil
+}
+
+func (m *mockFastEmbeddedService) Stop(_ context.Context) error {
+	m.running.Store(false)
+	return nil
+}
+
+func (m *mockFastEmbeddedService) Metrics() ServiceMetrics {
+	return ServiceMetrics{}
+}
+
+func TestStartAllServicesAsyncDoesNotBlockFastServicesAndAllowsStopAll(t *testing.T) {
+	tmp := t.TempDir()
+	cfgMgr, err := config.Load(filepath.Join(tmp, "midbox.json"))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	shared := &mockDownloadState{
+		totalBytes: 10000,
+		inStartCh:  make(chan struct{}, 2),
+	}
+	reg := NewRegistry()
+	// "mocknative" sorts before "zfast" — ensures slow managed service cannot block later services.
+	reg.Register(func() Service { return &mockManagedService{shared: shared} })
+	reg.Register(func() Service { return &mockFastEmbeddedService{svcType: "zfast", port: 16379} })
+
+	sup := NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	startAt := time.Now()
+	started, starting, errs, err := sup.StartAllServicesAsync(context.Background(), "default")
+	if err != nil {
+		t.Fatalf("StartAllServicesAsync: %v", err)
+	}
+	if time.Since(startAt) > time.Second {
+		t.Fatalf("StartAllServicesAsync blocked for %v; expected immediate return", time.Since(startAt))
+	}
+	if len(errs) != 0 {
+		t.Fatalf("unexpected start-all errors: %v", errs)
+	}
+	if len(started) != 1 || started[0] != "zfast" {
+		t.Fatalf("started = %v, want [zfast]", started)
+	}
+	if len(starting) != 1 || starting[0] != "mocknative" {
+		t.Fatalf("starting = %v, want [mocknative]", starting)
+	}
+
+	select {
+	case <-shared.inStartCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mocknative async start")
+	}
+
+	// StopAllServices must stop both the running fast service and the downloading managed service immediately.
+	stopped, stopErrs, err := sup.StopAllServices(context.Background(), "default")
+	if err != nil || len(stopErrs) != 0 {
+		t.Fatalf("StopAllServices = (%v, %v, %v)", stopped, stopErrs, err)
+	}
+	if len(stopped) != 2 {
+		t.Fatalf("expected 2 stopped services, got %v", stopped)
+	}
+
+	list, err := sup.ListServices("default")
+	if err != nil {
+		t.Fatalf("ListServices: %v", err)
+	}
+	for _, s := range list {
+		if s.State != StateStopped {
+			t.Fatalf("expected %s stopped after StopAll, got %s", s.Meta.Type, s.State)
+		}
+	}
+}

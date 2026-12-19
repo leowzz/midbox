@@ -39,11 +39,14 @@ export function OverviewPage({
 }: OverviewPageProps) {
   const { t } = useI18n();
   const runningInNs = services.filter((s) => s.state === "running").length;
+  const activeInNs = services.filter(
+    (s) => s.state === "running" || s.state === "starting",
+  ).length;
   const otherRunning = projects
     .filter((p) => p.name !== activeProject)
     .reduce((sum, p) => sum + (p.running_count || 0), 0);
-  const allRunning = services.length > 0 && runningInNs === services.length;
-  const noneRunning = runningInNs === 0;
+  const allRunning = services.length > 0 && activeInNs === services.length;
+  const noneRunning = activeInNs === 0;
   return (
     <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-[26px]">
       <div className="w-full max-w-[1120px] mx-auto flex flex-col gap-5">

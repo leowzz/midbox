@@ -321,10 +321,10 @@ export function App() {
     async (action: "start-all" | "stop-all") => {
       setBulkBusy(action);
       try {
-        const res = await api.bulkServiceAction(activeProject, action);
+        const res = await api.bulkServiceAction(activeProject, action, action === "start-all");
         const errEntries = Object.entries(res.errors ?? {});
         if (action === "start-all") {
-          const count = res.started?.length ?? 0;
+          const count = (res.started?.length ?? 0) + (res.starting?.length ?? 0);
           if (errEntries.length > 0) {
             const firstReason = errEntries[0][1];
             showToast(
