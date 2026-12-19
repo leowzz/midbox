@@ -41,9 +41,9 @@ func NewManager(cacheDir string) *Manager {
 	if dir == "" {
 		dir = DefaultCacheDir()
 	}
-	baseURL := strings.TrimSpace(os.Getenv("MIDBOX_RUNTIME_MAVEN_URL"))
+	baseURL := strings.TrimSpace(os.Getenv("MIDBOX_RUNTIME_BASE_URL"))
 	if baseURL == "" {
-		baseURL = DefaultMavenBaseURL
+		baseURL = DefaultRuntimeBaseURL
 	}
 	return &Manager{
 		cacheDir:     filepath.Clean(dir),
@@ -61,16 +61,30 @@ func (m *Manager) CacheDir() string {
 	return m.cacheDir
 }
 
-// SetBaseURL overrides the Maven repository base URL (useful for mirrors and tests).
+// SetBaseURL overrides the runtime download base URL (useful for mirrors and tests).
 func (m *Manager) SetBaseURL(baseURL string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
-		m.baseURL = DefaultMavenBaseURL
+		m.baseURL = DefaultRuntimeBaseURL
 		return
 	}
 	m.baseURL = trimmed
+}
+
+// ResolveDownloadInfo returns the resolved major version, full version, download URL,
+// and target install directory for the requested engine/version and optional custom URL.
+func (m *Manager) ResolveDownloadInfo(engine, version, customURL string) (major, fullVersion, downloadURL, targetDir string, err error) {
+	eng, err := validateEngine(engine)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	major, fullVersion, downloadURL, err = resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	return major, fullVersion, downloadURL, m.installDir(m.cacheDir, eng, major), nil
 }
 
 func (m *Manager) getBaseURL() string {
@@ -142,7 +156,7 @@ func (m *Manager) Resolve(ctx context.Context, spec Spec) (*Resolved, error) {
 
 	// 4. Optional auto-download.
 	if spec.AutoDownload {
-		return m.installToCache(ctx, cacheDir, engine, spec.Version, spec.OnProgress)
+		return m.installToCache(ctx, cacheDir, engine, spec.Version, spec.DownloadURL, spec.OnProgress)
 	}
 
 	return nil, fmt.Errorf("%w: %s %s not found in cache (%s) or system PATH", ErrNotFound, engine, cacheMajor, cacheDir)

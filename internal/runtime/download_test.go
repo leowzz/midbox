@@ -15,7 +15,7 @@ import (
 )
 
 func TestResumableDownloadPauseResumeAndProgress(t *testing.T) {
-	jar := buildMockZonkyJAR(t, "17.12.0")
+	jar := buildMockPostgresTarGZ(t, "17.12.0")
 	// Pad a realistic payload? buildFakePostgresJar is a valid zip/jar; make sure it's large enough
 	// to pause mid-stream cleanly by streaming in small chunks on the first request.
 	var requestCount atomic.Int32
@@ -166,7 +166,7 @@ func TestResumableDownloadPauseResumeAndProgress(t *testing.T) {
 }
 
 func TestResumableDownloadFallback200AndDiscard(t *testing.T) {
-	jar := buildMockZonkyJAR(t, "16.16.0")
+	jar := buildMockPostgresTarGZ(t, "16.16.0")
 
 	// Server ignores Range and always returns 200 OK.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +192,7 @@ func TestResumableDownloadFallback200AndDiscard(t *testing.T) {
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(partialArchivePath(parentDir, "darwin-arm64"), jar[:128], 0o644); err != nil {
+	if err := os.WriteFile(partialArchivePath(parentDir, "darwin-arm64", ".tar.gz"), jar[:128], 0o644); err != nil {
 		t.Fatalf("write partial: %v", err)
 	}
 	writePartialMeta(partialMetaPath(parentDir, "darwin-arm64"), partialMeta{
@@ -201,6 +201,7 @@ func TestResumableDownloadFallback200AndDiscard(t *testing.T) {
 		FullVersion:  fullVersion,
 		Platform:     "darwin-arm64",
 		URL:          downloadURL,
+		ArchiveExt:   ".tar.gz",
 		TotalBytes:   int64(len(jar)),
 	})
 
@@ -213,7 +214,7 @@ func TestResumableDownloadFallback200AndDiscard(t *testing.T) {
 	}
 
 	// Re-seed partial and verify 200 OK fallback installs cleanly without corrupting archive.
-	if err := os.WriteFile(partialArchivePath(parentDir, "darwin-arm64"), jar[:128], 0o644); err != nil {
+	if err := os.WriteFile(partialArchivePath(parentDir, "darwin-arm64", ".tar.gz"), jar[:128], 0o644); err != nil {
 		t.Fatalf("write partial: %v", err)
 	}
 	writePartialMeta(partialMetaPath(parentDir, "darwin-arm64"), partialMeta{
@@ -222,6 +223,7 @@ func TestResumableDownloadFallback200AndDiscard(t *testing.T) {
 		FullVersion:  fullVersion,
 		Platform:     "darwin-arm64",
 		URL:          downloadURL,
+		ArchiveExt:   ".tar.gz",
 		TotalBytes:   int64(len(jar)),
 	})
 
@@ -234,6 +236,39 @@ func TestResumableDownloadFallback200AndDiscard(t *testing.T) {
 		t.Fatalf("Resolve with 200 fallback failed: %v", err)
 	}
 	if res.Version != "16.16.0" || res.Source != SourceDownloaded {
+		t.Fatalf("unexpected resolved result: %+v", res)
+	}
+}
+
+func TestCustomDownloadURLDirectArchive(t *testing.T) {
+	jar := buildMockZonkyJAR(t, "17.12.0")
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Length", strconv.Itoa(len(jar)))
+		_, _ = w.Write(jar)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(t.TempDir())
+	mgr.goos = "darwin"
+	mgr.goarch = "arm64"
+	mgr.lookPath = func(string) (string, error) { return "", errors.New("not in path") }
+
+	customURL := srv.URL + "/my-mirror/pg17-custom.jar"
+	res, err := mgr.Resolve(context.Background(), Spec{
+		Engine:       "postgres",
+		Version:      "17",
+		DownloadURL:  customURL,
+		AutoDownload: true,
+	})
+	if err != nil {
+		t.Fatalf("Resolve with custom direct URL failed: %v", err)
+	}
+	if gotPath != "/my-mirror/pg17-custom.jar" {
+		t.Fatalf("requested path = %q, want /my-mirror/pg17-custom.jar", gotPath)
+	}
+	if res.Source != SourceDownloaded || res.Version != "17.12.0" {
 		t.Fatalf("unexpected resolved result: %+v", res)
 	}
 }

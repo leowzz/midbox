@@ -18,7 +18,7 @@ const (
 	SourceSystem     = "system"
 	SourceDownloaded = "downloaded"
 
-	DefaultMavenBaseURL = "https://repo1.maven.org/maven2"
+	DefaultRuntimeBaseURL = "https://github.com/theseus-rs/postgresql-binaries/releases/download"
 
 	metaFileName = "meta.json"
 )
@@ -80,6 +80,7 @@ type Spec struct {
 	Engine       string
 	Version      string
 	BinaryDir    string
+	DownloadURL  string
 	AutoDownload bool
 	CacheDir     string
 	OnProgress   func(ProgressEvent)

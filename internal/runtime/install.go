@@ -21,22 +21,22 @@ func (m *Manager) Install(ctx context.Context, engine, version string, progress 
 			}
 		}
 	}
-	return m.installToCache(ctx, m.cacheDir, engine, version, onProgress)
+	return m.installToCache(ctx, m.cacheDir, engine, version, "", onProgress)
 }
 
 // InstallWithProgress downloads (with HTTP Range resume support) and atomically installs
 // the requested engine version into the local cache while streaming rich ProgressEvents.
 func (m *Manager) InstallWithProgress(ctx context.Context, engine, version string, onProgress func(ProgressEvent)) (*Resolved, error) {
-	return m.installToCache(ctx, m.cacheDir, engine, version, onProgress)
+	return m.installToCache(ctx, m.cacheDir, engine, version, "", onProgress)
 }
 
-func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version string, onProgress func(ProgressEvent)) (*Resolved, error) {
+func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version, customURL string, onProgress func(ProgressEvent)) (*Resolved, error) {
 	eng, err := validateEngine(engine)
 	if err != nil {
 		return nil, err
 	}
 
-	major, fullVersion, downloadURL, err := postgresArtifactURL(m.getBaseURL(), m.goos, m.goarch, version)
+	major, fullVersion, downloadURL, err := resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
 	if err != nil {
 		return nil, err
 	}

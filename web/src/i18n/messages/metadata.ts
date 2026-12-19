@@ -269,6 +269,10 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "自定义二进制目录",
       description: "可选，显式指定本地包含 postgres 与 initdb 的 bin 目录路径。",
     },
+    "postgres.download_url": {
+      label: "自定义下载 URL",
+      description: "可选，填写归档直链（.tar.gz/.tar.xz/.zip/.jar）或 GitHub Releases 镜像前缀（留空默认从 GitHub Releases 下载）。",
+    },
     "postgres.auto_download": {
       label: "自动下载运行时",
       description: "当本机未命中缓存或系统 PATH 时，自动下载对应版本的 PostgreSQL 运行时。",
@@ -326,6 +330,10 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "postgres.binary_dir": {
       label: "Custom Binary Dir",
       description: "Optional explicit path to a local bin directory containing postgres and initdb.",
+    },
+    "postgres.download_url": {
+      label: "Custom Download URL",
+      description: "Optional direct archive URL (.tar.gz/.tar.xz/.zip/.jar) or GitHub Releases mirror prefix (defaults to GitHub Releases).",
     },
     "postgres.auto_download": {
       label: "Auto-download Runtime",

@@ -94,6 +94,16 @@ func compressGZ(t *testing.T, data []byte) []byte {
 	return buf.Bytes()
 }
 
+func buildMockPostgresTarGZ(t *testing.T, pgVersion string) []byte {
+	t.Helper()
+	return compressGZ(t, buildTarBytes(t, []tarTestEntry{
+		{Name: "bin/postgres", Typeflag: tar.TypeReg, Body: "#!/bin/sh\necho 'postgres (PostgreSQL) " + pgVersion + "'\n", Mode: 0o755},
+		{Name: "bin/initdb", Typeflag: tar.TypeReg, Body: "#!/bin/sh\necho 'initdb (PostgreSQL) " + pgVersion + "'\n", Mode: 0o755},
+		{Name: "lib/libpq.5.dylib", Typeflag: tar.TypeReg, Body: "fake-dylib", Mode: 0o644},
+		{Name: "lib/libpq.dylib", Typeflag: tar.TypeSymlink, Linkname: "libpq.5.dylib", Mode: 0o777},
+	}))
+}
+
 func buildMockZonkyJAR(t *testing.T, pgVersion string) []byte {
 	t.Helper()
 	pgScript := "#!/bin/sh\necho \"postgres (PostgreSQL) " + pgVersion + "\"\n"

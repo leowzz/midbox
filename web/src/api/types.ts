@@ -25,6 +25,8 @@ export interface StartupProgress {
   can_cancel?: boolean;
   can_resume?: boolean;
   can_retry?: boolean;
+  cache_dir?: string;
+  import_command?: string;
   error?: string;
   updated_at?: string;
 }

@@ -21,14 +21,18 @@ type partialMeta struct {
 	FullVersion  string    `json:"full_version,omitempty"`
 	Platform     string    `json:"platform"`
 	URL          string    `json:"url"`
+	ArchiveExt   string    `json:"archive_ext,omitempty"`
 	TotalBytes   int64     `json:"total_bytes"`
 	ETag         string    `json:"etag,omitempty"`
 	LastModified string    `json:"last_modified,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-func partialArchivePath(parentDir, platform string) string {
-	return filepath.Join(parentDir, ".partial-"+platform+".jar")
+func partialArchivePath(parentDir, platform, ext string) string {
+	if ext == "" {
+		ext = ".tar.gz"
+	}
+	return filepath.Join(parentDir, ".partial-"+platform+ext)
 }
 
 func partialMetaPath(parentDir, platform string) string {
@@ -38,22 +42,36 @@ func partialMetaPath(parentDir, platform string) string {
 // InspectPartial checks whether an incomplete resumable download exists on disk
 // for the requested engine/version in the manager's default cache directory.
 func (m *Manager) InspectPartial(engine, version string) (*PartialInfo, error) {
-	return m.inspectPartialInCache(m.cacheDir, engine, version)
+	return m.inspectPartialInCache(m.cacheDir, engine, version, "")
 }
 
-func (m *Manager) inspectPartialInCache(cacheDir, engine, version string) (*PartialInfo, error) {
+// InspectPartialWithURL checks whether an incomplete resumable download matching
+// the resolved download URL (including optional customURL override) exists on disk.
+func (m *Manager) InspectPartialWithURL(engine, version, customURL string) (*PartialInfo, error) {
+	return m.inspectPartialInCache(m.cacheDir, engine, version, customURL)
+}
+
+func (m *Manager) inspectPartialInCache(cacheDir, engine, version, customURL string) (*PartialInfo, error) {
 	eng, err := validateEngine(engine)
 	if err != nil {
 		return nil, err
 	}
-	major, fullVersion, downloadURL, err := postgresArtifactURL(m.getBaseURL(), m.goos, m.goarch, version)
+	major, fullVersion, downloadURL, err := resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
 	if err != nil {
 		return nil, err
 	}
 	parentDir := filepath.Join(cacheDir, eng, major)
-	partPath := partialArchivePath(parentDir, m.platformDirName())
 	metaPath := partialMetaPath(parentDir, m.platformDirName())
 
+	meta, err := readPartialMeta(metaPath)
+	if err != nil || meta == nil || meta.URL != downloadURL {
+		return nil, nil
+	}
+	ext := meta.ArchiveExt
+	if ext == "" {
+		ext = archiveExtOrDefault(downloadURL)
+	}
+	partPath := partialArchivePath(parentDir, m.platformDirName(), ext)
 	fi, err := os.Stat(partPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -62,11 +80,6 @@ func (m *Manager) inspectPartialInCache(cacheDir, engine, version string) (*Part
 		return nil, err
 	}
 	if fi.IsDir() || fi.Size() <= 0 {
-		return nil, nil
-	}
-
-	meta, err := readPartialMeta(metaPath)
-	if err != nil || meta == nil || meta.URL != downloadURL {
 		return nil, nil
 	}
 	if meta.FullVersion == "" {
@@ -97,7 +110,7 @@ func (m *Manager) discardPartialInCache(cacheDir, engine, version string) error 
 	if err != nil {
 		return err
 	}
-	major, _, _, err := postgresArtifactURL(m.getBaseURL(), m.goos, m.goarch, version)
+	major, _, _, err := resolvePostgresDownloadURL(m.getBaseURL(), "", m.goos, m.goarch, version)
 	if err != nil {
 		return err
 	}
@@ -112,8 +125,17 @@ func (m *Manager) discardPartialInCache(cacheDir, engine, version string) error 
 }
 
 func removePartialFiles(parentDir, platform string) {
-	_ = os.Remove(partialArchivePath(parentDir, platform))
-	_ = os.Remove(partialMetaPath(parentDir, platform))
+	prefix := ".partial-" + platform + "."
+	entries, err := os.ReadDir(parentDir)
+	if err != nil {
+		_ = os.Remove(partialMetaPath(parentDir, platform))
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.RemoveAll(filepath.Join(parentDir, entry.Name()))
+		}
+	}
 }
 
 func readPartialMeta(path string) (*partialMeta, error) {
@@ -143,7 +165,8 @@ func (m *Manager) downloadFileResumable(
 	onProgress func(ProgressEvent),
 ) (string, error) {
 	platform := m.platformDirName()
-	partPath := partialArchivePath(parentDir, platform)
+	archiveExt := archiveExtOrDefault(downloadURL)
+	partPath := partialArchivePath(parentDir, platform, archiveExt)
 	metaPath := partialMetaPath(parentDir, platform)
 
 	emit := func(ev ProgressEvent) {
@@ -287,6 +310,7 @@ func (m *Manager) downloadFileResumable(
 			FullVersion:  fullVersion,
 			Platform:     platform,
 			URL:          downloadURL,
+			ArchiveExt:   archiveExt,
 			TotalBytes:   totalBytes,
 			ETag:         strings.TrimSpace(resp.Header.Get("ETag")),
 			LastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),

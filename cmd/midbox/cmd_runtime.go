@@ -44,7 +44,7 @@ func printRuntimeHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove|compact> [engine] [flags]
 
 Manage local managed native runtimes (e.g. PostgreSQL 18/17/16) directly on disk.
-Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR).
+Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR, MIDBOX_RUNTIME_BASE_URL).
 
 Subcommands:
   list [engine] [--cache-dir <dir>] [--json]
@@ -52,9 +52,9 @@ Subcommands:
   status [engine] [--version 18] [--cache-dir <dir>] [--json]
                                     Check whether a runtime is available in cache or system PATH
   install [engine] [--version 18] [--cache-dir <dir>] [--json]
-                                    Download and cache a managed native runtime
+                                    Download and cache a managed native runtime (default: GitHub Releases)
   import [engine] --from <archive|dir> [--version 18] [--cache-dir <dir>] [--json]
-                                    Import a local .jar/.zip/.tar.xz/.tar.gz archive or bin directory
+                                    Import a local .tar.gz/.tar.xz/.zip/.jar archive or bin directory
   remove [engine] --version <ver> [--cache-dir <dir>] [--json]
                                     Remove a cached runtime version from disk
   compact [engine] [--cache-dir <dir>] [--json]
@@ -64,7 +64,7 @@ Examples:
   midbox runtime list
   midbox runtime status postgres --version 18 --json
   midbox runtime install postgres --version 18
-  midbox runtime import postgres --version 17 --from ./embedded-postgres-17.jar
+  midbox runtime import postgres --version 17 --from ~/Downloads/postgresql-17.12.0-aarch64-apple-darwin.tar.gz
   midbox runtime remove postgres --version 16
   midbox runtime compact
 `)

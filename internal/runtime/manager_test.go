@@ -78,27 +78,39 @@ func TestPostgresCatalogURLsAndVersionParsing(t *testing.T) {
 		goos, goarch, req string
 		wantMajor         string
 		wantFull          string
-		wantSuffix        string
+		wantTarget        string
 	}{
-		{"darwin", "arm64", "18", "18", "18.7.0", "darwin-arm64v8"},
-		{"darwin", "amd64", "17", "17", "17.12.0", "darwin-amd64"},
-		{"linux", "amd64", "16", "16", "16.16.0", "linux-amd64"},
-		{"linux", "arm64", "", "18", "18.7.0", "linux-arm64v8"},
-		{"windows", "amd64", "18.6.0", "18", "18.6.0", "windows-amd64"},
+		{"darwin", "arm64", "18", "18", "18.7.0", "aarch64-apple-darwin"},
+		{"darwin", "amd64", "17", "17", "17.12.0", "x86_64-apple-darwin"},
+		{"linux", "amd64", "16", "16", "16.16.0", "x86_64-unknown-linux-gnu"},
+		{"linux", "arm64", "", "18", "18.7.0", "aarch64-unknown-linux-gnu"},
+		{"windows", "amd64", "18.6.0", "18", "18.6.0", "x86_64-pc-windows-msvc"},
+		{"windows", "arm64", "17", "17", "17.12.0", "aarch64-pc-windows-msvc"},
 	}
 
 	for _, tc := range cases {
-		major, full, url, err := postgresArtifactURL("https://example.test/m2", tc.goos, tc.goarch, tc.req)
+		major, full, url, err := postgresArtifactURL("https://example.test/releases", tc.goos, tc.goarch, tc.req)
 		if err != nil {
 			t.Fatalf("postgresArtifactURL(%s/%s, %q) err = %v", tc.goos, tc.goarch, tc.req, err)
 		}
 		if major != tc.wantMajor || full != tc.wantFull {
 			t.Fatalf("got (%s, %s), want (%s, %s)", major, full, tc.wantMajor, tc.wantFull)
 		}
-		wantURL := "https://example.test/m2/io/zonky/test/postgres/embedded-postgres-binaries-" + tc.wantSuffix + "/" + tc.wantFull + "/embedded-postgres-binaries-" + tc.wantSuffix + "-" + tc.wantFull + ".jar"
+		wantURL := "https://example.test/releases/" + tc.wantFull + "/postgresql-" + tc.wantFull + "-" + tc.wantTarget + ".tar.gz"
 		if url != wantURL {
 			t.Fatalf("url = %q, want %q", url, wantURL)
 		}
+	}
+
+	// Custom direct archive URL, template URL, and mirror prefix URL.
+	if _, _, u, err := resolvePostgresDownloadURL("", "https://cdn.example.com/custom-pg17.tar.gz?token=abc", "darwin", "arm64", "17"); err != nil || u != "https://cdn.example.com/custom-pg17.tar.gz?token=abc" {
+		t.Fatalf("direct custom URL = (%q, %v)", u, err)
+	}
+	if _, _, u, err := resolvePostgresDownloadURL("", "https://cdn.example.com/pg/{major}/postgresql-{version}-{target}.tar.xz", "darwin", "arm64", "17"); err != nil || u != "https://cdn.example.com/pg/17/postgresql-17.12.0-aarch64-apple-darwin.tar.xz" {
+		t.Fatalf("template custom URL = (%q, %v)", u, err)
+	}
+	if _, _, u, err := resolvePostgresDownloadURL("", "https://mirror.example.com/gh/releases/download/", "darwin", "arm64", "16"); err != nil || u != "https://mirror.example.com/gh/releases/download/16.16.0/postgresql-16.16.0-aarch64-apple-darwin.tar.gz" {
+		t.Fatalf("mirror prefix URL = (%q, %v)", u, err)
 	}
 
 	if _, _, _, err := postgresArtifactURL("", "freebsd", "amd64", "18"); !errors.Is(err, ErrUnsupportedPlatform) {
@@ -130,18 +142,18 @@ func TestPostgresCatalogURLsAndVersionParsing(t *testing.T) {
 }
 
 func TestInstallDownloadCacheStatusListRemove(t *testing.T) {
-	jar18 := buildMockZonkyJAR(t, "18.7.0")
-	jar16 := buildMockZonkyJAR(t, "16.16.0")
+	jar18 := buildMockPostgresTarGZ(t, "18.7.0")
+	jar16 := buildMockPostgresTarGZ(t, "16.16.0")
 
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		switch r.URL.Path {
-		case "/io/zonky/test/postgres/embedded-postgres-binaries-darwin-arm64v8/18.7.0/embedded-postgres-binaries-darwin-arm64v8-18.7.0.jar":
-			w.Header().Set("Content-Type", "application/java-archive")
+		case "/18.7.0/postgresql-18.7.0-aarch64-apple-darwin.tar.gz":
+			w.Header().Set("Content-Type", "application/gzip")
 			_, _ = w.Write(jar18)
-		case "/io/zonky/test/postgres/embedded-postgres-binaries-darwin-arm64v8/16.16.0/embedded-postgres-binaries-darwin-arm64v8-16.16.0.jar":
-			w.Header().Set("Content-Type", "application/java-archive")
+		case "/16.16.0/postgresql-16.16.0-aarch64-apple-darwin.tar.gz":
+			w.Header().Set("Content-Type", "application/gzip")
 			_, _ = w.Write(jar16)
 		default:
 			http.NotFound(w, r)
@@ -311,9 +323,9 @@ func TestResolvePriorityAndSystemDetection(t *testing.T) {
 
 	// Spec.CacheDir override works independently of Manager.CacheDir.
 	altCache := t.TempDir()
-	jar18 := buildMockZonkyJAR(t, "18.7.0")
+	tgz18 := buildMockPostgresTarGZ(t, "18.7.0")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(jar18)
+		_, _ = w.Write(tgz18)
 	}))
 	defer srv.Close()
 	mgr.SetBaseURL(srv.URL)
@@ -409,12 +421,12 @@ func TestImportArchiveFormats(t *testing.T) {
 }
 
 func TestConcurrentInstallSingleDownload(t *testing.T) {
-	jar18 := buildMockZonkyJAR(t, "18.7.0")
+	tgz18 := buildMockPostgresTarGZ(t, "18.7.0")
 	var downloads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		downloads.Add(1)
 		time.Sleep(40 * time.Millisecond)
-		_, _ = w.Write(jar18)
+		_, _ = w.Write(tgz18)
 	}))
 	defer srv.Close()
 

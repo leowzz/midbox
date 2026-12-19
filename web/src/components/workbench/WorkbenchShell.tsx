@@ -298,6 +298,7 @@ export function WorkbenchShell({
                 service={service}
                 variant="panel"
                 onCopy={onCopy}
+                onConfigure={() => onConfigure(service)}
                 onStartupControl={onStartupControl}
               />
             )}
@@ -323,6 +324,7 @@ export function WorkbenchShell({
                 service={service}
                 variant="banner"
                 onCopy={onCopy}
+                onConfigure={() => onConfigure(service)}
                 onStartupControl={onStartupControl}
               />
             )}

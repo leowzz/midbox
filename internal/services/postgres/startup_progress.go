@@ -1,6 +1,10 @@
 package postgres
 
 import (
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/leo/midbox/internal/core"
@@ -67,8 +71,6 @@ func (s *Service) markStartupFailed(version string, err error) {
 		s.setStartupProgress(nil)
 		return
 	}
-	// If we had download context (e.g. URL / partial bytes), retain an error snapshot
-	// so the console can still display the failed source URL and offer Retry / Cancel.
 	if prev != nil && prev.URL != "" {
 		cp := *prev
 		cp.Phase = "error"
@@ -86,6 +88,35 @@ func (s *Service) markStartupFailed(version string, err error) {
 	s.setStartupProgress(nil)
 }
 
+func archiveFilenameFromURL(rawURL, major string) string {
+	if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && parsed.Path != "" {
+		if base := path.Base(parsed.Path); base != "" && base != "/" && base != "." {
+			return base
+		}
+	}
+	return fmt.Sprintf("postgresql-%s.tar.gz", major)
+}
+
+func enrichStartupGuidance(prog *core.StartupProgress, rtMgr *pgRuntime.Manager, version, customURL string) {
+	if prog == nil || rtMgr == nil {
+		return
+	}
+	major, _, resolvedURL, targetDir, err := rtMgr.ResolveDownloadInfo("postgres", version, customURL)
+	if err != nil {
+		return
+	}
+	if prog.URL == "" {
+		prog.URL = resolvedURL
+	}
+	if prog.CacheDir == "" {
+		prog.CacheDir = targetDir
+	}
+	if prog.ImportCommand == "" {
+		fileName := archiveFilenameFromURL(prog.URL, major)
+		prog.ImportCommand = fmt.Sprintf("midbox runtime import postgres --version %s --from ~/Downloads/%s", major, fileName)
+	}
+}
+
 // StartupProgress implements core.StartupProgressProvider.
 // It returns active download/init progress while starting, or persisted paused/partial
 // download progress from disk when stopped.
@@ -94,7 +125,15 @@ func (s *Service) StartupProgress(_ string, opts map[string]any) *core.StartupPr
 		return nil
 	}
 	targetVersion := optString(opts, "version", defaultPGVersion)
+	customURL := strings.TrimSpace(optString(opts, "download_url", ""))
 	targetMajor := majorVersionToken(targetVersion)
+
+	s.mu.RLock()
+	rtMgr := s.runtimeMgr
+	s.mu.RUnlock()
+	if rtMgr == nil {
+		rtMgr = pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
+	}
 
 	s.startupMu.RLock()
 	live := s.startupProg
@@ -106,18 +145,12 @@ func (s *Service) StartupProgress(_ string, opts map[string]any) *core.StartupPr
 	s.startupMu.RUnlock()
 
 	if liveCopy != nil && (targetMajor == "" || majorVersionToken(liveCopy.Version) == "" || majorVersionToken(liveCopy.Version) == targetMajor) {
+		enrichStartupGuidance(liveCopy, rtMgr, targetVersion, customURL)
 		return liveCopy
 	}
 
 	// Check for an incomplete resumable archive persisted on disk (e.g. paused or interrupted).
-	s.mu.RLock()
-	rtMgr := s.runtimeMgr
-	s.mu.RUnlock()
-	if rtMgr == nil {
-		rtMgr = pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
-	}
-
-	partial, err := rtMgr.InspectPartial("postgres", targetVersion)
+	partial, err := rtMgr.InspectPartialWithURL("postgres", targetVersion, customURL)
 	if err != nil || partial == nil || partial.DownloadedBytes <= 0 {
 		return nil
 	}
@@ -125,7 +158,7 @@ func (s *Service) StartupProgress(_ string, opts map[string]any) *core.StartupPr
 	if ver == "" {
 		ver = partial.MajorVersion
 	}
-	return &core.StartupProgress{
+	prog := &core.StartupProgress{
 		Phase:           "paused",
 		URL:             partial.URL,
 		Version:         ver,
@@ -137,6 +170,8 @@ func (s *Service) StartupProgress(_ string, opts map[string]any) *core.StartupPr
 		CanCancel:       true,
 		UpdatedAt:       partial.UpdatedAt,
 	}
+	enrichStartupGuidance(prog, rtMgr, targetVersion, customURL)
+	return prog
 }
 
 // DiscardStartupCache implements core.StartupCacheDiscarder.

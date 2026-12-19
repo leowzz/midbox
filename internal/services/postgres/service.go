@@ -40,6 +40,7 @@ type Service struct {
 	database       string
 	username       string
 	binaryDir      string
+	downloadURL    string
 	autoDownload   bool
 	sharedBuffers  string
 	maxConnections int
@@ -115,6 +116,13 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Optional local directory containing postgres and initdb binaries.",
 			},
 			{
+				Key:         "download_url",
+				Label:       "Custom Download URL",
+				Type:        "string",
+				Default:     "",
+				Description: "Optional custom archive URL (.tar.gz/.tar.xz/.zip/.jar) or GitHub Releases mirror base URL.",
+			},
+			{
 				Key:         "auto_download",
 				Label:       "Auto Download Runtime",
 				Type:        "bool",
@@ -161,6 +169,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	database := optString(opts.Options, "database", defaultPGDatabase)
 	username := optString(opts.Options, "username", defaultPGUsername)
 	binaryDir := strings.TrimSpace(optString(opts.Options, "binary_dir", ""))
+	downloadURL := strings.TrimSpace(optString(opts.Options, "download_url", ""))
 	autoDownload := optBool(opts.Options, "auto_download", true)
 	sharedBuffers := optString(opts.Options, "shared_buffers", defaultPGSharedBuffers)
 	maxConnections := optInt(opts.Options, "max_connections", defaultPGMaxConnections)
@@ -181,6 +190,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		Engine:       "postgres",
 		Version:      version,
 		BinaryDir:    binaryDir,
+		DownloadURL:  downloadURL,
 		AutoDownload: autoDownload,
 		CacheDir:     rtMgr.CacheDir(),
 		OnProgress:   s.onRuntimeProgress,
@@ -229,6 +239,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.database = database
 	s.username = username
 	s.binaryDir = binaryDir
+	s.downloadURL = downloadURL
 	s.autoDownload = autoDownload
 	s.sharedBuffers = sharedBuffers
 	s.maxConnections = maxConnections

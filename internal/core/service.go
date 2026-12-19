@@ -72,6 +72,8 @@ type StartupProgress struct {
 	CanCancel        bool      `json:"can_cancel,omitempty"`
 	CanResume        bool      `json:"can_resume,omitempty"`
 	CanRetry         bool      `json:"can_retry,omitempty"`
+	CacheDir         string    `json:"cache_dir,omitempty"`
+	ImportCommand    string    `json:"import_command,omitempty"`
 	Error            string    `json:"error,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }

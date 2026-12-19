@@ -2,7 +2,11 @@ import { useState } from "react";
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  ExternalLink,
+  FolderOpen,
   Gauge,
   Globe,
   Loader2,
@@ -10,6 +14,8 @@ import {
   Pause,
   Play,
   RotateCw,
+  SlidersHorizontal,
+  Terminal,
   X,
 } from "lucide-react";
 import { formatBytes, formatEta, formatSpeed } from "@/api/client";
@@ -22,6 +28,7 @@ export interface StartupProgressCardProps {
   service: ServiceSnapshot;
   variant?: "panel" | "banner" | "mini";
   onCopy: (text: string) => void;
+  onConfigure?: () => void;
   onStartupControl?: (type: string, action: StartupAction) => Promise<void>;
 }
 
@@ -66,10 +73,12 @@ export function StartupProgressCard({
   service,
   variant = "panel",
   onCopy,
+  onConfigure,
   onStartupControl,
 }: StartupProgressCardProps) {
   const wt = useScopedT(startupMessages);
   const [busyAction, setBusyAction] = useState<StartupAction | null>(null);
+  const [manualToggle, setManualToggle] = useState<boolean | null>(null);
   const prog = getEffectiveProgress(service);
 
   if (!prog) return null;
@@ -406,19 +415,37 @@ export function StartupProgressCard({
           <div className="flex items-center gap-2 min-w-0 text-[11.5px] font-mono">
             <Globe className="w-3.5 h-3.5 text-faint shrink-0" />
             <span className="text-faint shrink-0 font-sans">{wt("label.sourceUrl")}</span>
-            <span className="text-ink break-all line-clamp-2 select-all" title={prog.url}>
+            <a
+              href={prog.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-ink hover:underline break-all line-clamp-2"
+              title={prog.url}
+            >
               {prog.url}
-            </span>
+            </a>
           </div>
-          <IconButton
-            subtle
-            className="!w-6 !h-6 shrink-0"
-            onClick={() => onCopy(prog.url!)}
-            title={wt("action.copyUrl")}
-            aria-label={wt("action.copyUrl")}
-          >
-            <Copy className="w-3 h-3" />
-          </IconButton>
+          <div className="flex items-center gap-1 shrink-0">
+            <a
+              href={prog.url}
+              target="_blank"
+              rel="noreferrer"
+              title={wt("action.openUrl")}
+              aria-label={wt("action.openUrl")}
+              className="inline-flex items-center justify-center w-6 h-6 rounded-[6px] text-muted hover:text-ink hover:bg-hover transition-colors"
+            >
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <IconButton
+              subtle
+              className="!w-6 !h-6 shrink-0"
+              onClick={() => onCopy(prog.url!)}
+              title={wt("action.copyUrl")}
+              aria-label={wt("action.copyUrl")}
+            >
+              <Copy className="w-3 h-3" />
+            </IconButton>
+          </div>
         </div>
       )}
 
@@ -428,6 +455,87 @@ export function StartupProgressCard({
       {isError && prog.downloaded_bytes > 0 && (
         <p className="m-0 text-[12px] text-muted">{wt("hint.errorResume")}</p>
       )}
+
+      {(prog.import_command || prog.cache_dir || onConfigure) && (() => {
+        const manualOpen = manualToggle ?? (isError || isPaused);
+        return (
+          <div className="rounded-[8px] border border-line bg-surface/70 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setManualToggle(!manualOpen)}
+              className="w-full px-3 py-2 flex items-center justify-between gap-2 text-[12px] font-medium text-muted hover:text-ink hover:bg-hover/60 transition-colors cursor-pointer bg-transparent border-0 text-left"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                {manualOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{wt("manual.toggle")}</span>
+              </span>
+              {onConfigure && (
+                <span className="text-[11px] text-faint font-normal">
+                  {wt("manual.configureUrl")}
+                </span>
+              )}
+            </button>
+
+            {manualOpen && (
+              <div className="px-3 pb-3 pt-1 border-t border-line/70 flex flex-col gap-2 text-[11.5px] text-muted">
+                <p className="m-0 leading-relaxed">{wt("manual.stepDownload")}</p>
+                {prog.import_command && (
+                  <>
+                    <p className="m-0 leading-relaxed">{wt("manual.stepImport")}</p>
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] bg-code border border-line font-mono text-[11px] text-ink min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Terminal className="w-3 h-3 text-faint shrink-0" />
+                        <code className="truncate select-all" title={prog.import_command}>
+                          {prog.import_command}
+                        </code>
+                      </div>
+                      <IconButton
+                        subtle
+                        className="!w-6 !h-6 shrink-0"
+                        onClick={() => onCopy(prog.import_command!)}
+                        title={wt("manual.copyCmd")}
+                        aria-label={wt("manual.copyCmd")}
+                      >
+                        <Copy className="w-3 h-3" />
+                      </IconButton>
+                    </div>
+                  </>
+                )}
+                <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                  {prog.cache_dir && (
+                    <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-mono text-faint">
+                      <FolderOpen className="w-3 h-3 shrink-0" />
+                      <span className="font-sans shrink-0">{wt("manual.cacheDirLabel")}:</span>
+                      <span className="truncate text-muted select-all" title={prog.cache_dir}>
+                        {prog.cache_dir}
+                      </span>
+                      <IconButton
+                        subtle
+                        className="!w-5 !h-5 shrink-0"
+                        onClick={() => onCopy(prog.cache_dir!)}
+                        title={wt("manual.copyPath")}
+                        aria-label={wt("manual.copyPath")}
+                      >
+                        <Copy className="w-2.5 h-2.5" />
+                      </IconButton>
+                    </div>
+                  )}
+                  {onConfigure && (
+                    <Button size="xs" onClick={onConfigure} className="ml-auto shrink-0">
+                      <SlidersHorizontal className="w-3 h-3" />
+                      <span>{wt("manual.configureUrl")}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
