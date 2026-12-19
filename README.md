@@ -134,6 +134,18 @@ eval "$(./dist/midbox env --format export)"
 
 ---
 
+## 把通知重投保存为回归测试
+
+从 Webhook 详情确认“处理已成功，但响应丢失”的假设，或直接打开「回归场景」。内置测试使用合成事件，独立启动临时 Redis 和 SMTP 捕获器，不复制请求内容，不切换活动命名空间。
+
+```bash
+midbox plan --out retry.json
+midbox run retry.json --strategy always --out before.json   # 故意复现重复发信，退出码 3
+midbox replay before.json --strategy dedupe --compare before.json --out after.json
+```
+
+比较时既要看到同一事件的邮件从两封降到一封，也要确认两条不同事件各发一封。[回归场景指南](docs/scenarios.md) 包含受信应用接入、原生 Redis 验证、MCP 权限和常驻前的检查边界。
+
 ## 目录结构
 
 ```text

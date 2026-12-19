@@ -1,3 +1,4 @@
+import { consoleUrl } from "./base";
 import type {
   CatalogResponse,
   OverviewResponse,
@@ -7,8 +8,8 @@ import type {
   StartupAction,
 } from "./types";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(consoleUrl(path), {
     headers: { "Content-Type": "application/json" },
     ...init,
   });

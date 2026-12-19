@@ -3,7 +3,8 @@ import { Moon, Search, Sun } from "lucide-react";
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { MidBoxLogo } from "@/components/MidBoxLogo";
 import { IconButton, StatusDot } from "@/components/ui";
-import { useI18n } from "@/i18n";
+import { useI18n, useScopedT } from "@/i18n";
+import { scenarioNavMessages } from "@/i18n/messages/scenarioNav";
 import { getEngineVisual } from "@/workbenches/theme";
 import { groupSidebarServices } from "./serviceGroups";
 
@@ -75,6 +76,7 @@ export function MobileNav({
   onSelectView: (view: string) => void;
 }) {
   const { t } = useI18n();
+  const st = useScopedT(scenarioNavMessages);
   const orderedServices = useMemo(
     () => groupSidebarServices(services).flatMap((g) => g.services),
     [services],
@@ -109,6 +111,17 @@ export function MobileNav({
       >
         {selfMonitorLive && <StatusDot state="running" />}
         <span>{t("nav.dashboard")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => onSelectView("scenarios")}
+        className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
+          activeView === "scenarios"
+            ? "bg-hover text-ink font-semibold"
+            : "bg-transparent text-muted font-medium"
+        }`}
+      >
+        {st("nav")}
       </button>
       {orderedServices.map((s) => (
         <button

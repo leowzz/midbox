@@ -116,6 +116,11 @@ func (s *Supervisor) ConfigSnapshot() config.Config {
 	return s.cfgMgr.Snapshot()
 }
 
+// ProjectGeneration never falls back to the active project.
+func (s *Supervisor) ProjectGeneration(name string) (string, bool) {
+	return s.cfgMgr.ProjectGeneration(name)
+}
+
 // StartEnabled starts all services marked enabled across configured namespaces,
 // prioritizing the active namespace first so it wins any overlapping ports.
 func (s *Supervisor) StartEnabled(ctx context.Context) {

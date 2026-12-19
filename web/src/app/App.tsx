@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
 import type {
   OrphanedProjectData,
@@ -10,6 +10,7 @@ import type {
 import { Toast } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { namespaceDataMessages } from "@/i18n/messages/namespaceData";
+import { scenarioNavMessages } from "@/i18n/messages/scenarioNav";
 import { resolveWorkbench } from "@/workbenches/registry";
 import { CatalogPage } from "./CatalogPage";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
@@ -18,47 +19,9 @@ import { NamespaceManagerDrawer, NewWorkspaceModal, ServiceConfigDrawer } from "
 import { MobileBar, MobileNav } from "./MobileNav";
 import { OverviewPage } from "./OverviewPage";
 import { Sidebar } from "./Sidebar";
+import { useConsoleRoute } from "./useConsoleRoute";
 
-interface RouteState {
-  view: string;
-  tab?: string;
-}
-
-function parseRouteFromLocation(): RouteState {
-  const rawPath = window.location.pathname.replace(/\/+$/, "") || "/";
-  const params = new URLSearchParams(window.location.search);
-  const tab = params.get("tab") || undefined;
-
-  if (rawPath === "/" || rawPath === "/overview") {
-    return { view: "overview" };
-  }
-  if (rawPath === "/dashboard") {
-    return { view: "dashboard", tab };
-  }
-  if (rawPath === "/catalog") {
-    return { view: "catalog" };
-  }
-  const svcMatch = rawPath.match(/^\/services\/([^/]+)$/);
-  if (svcMatch) {
-    return { view: decodeURIComponent(svcMatch[1]), tab };
-  }
-  return { view: "overview" };
-}
-
-function formatRouteUrl(route: RouteState): string {
-  if (route.view === "overview") return "/";
-  if (route.view === "dashboard") {
-    return route.tab && route.tab !== "overview"
-      ? `/dashboard?tab=${encodeURIComponent(route.tab)}`
-      : "/dashboard";
-  }
-  if (route.view === "catalog") return "/catalog";
-  const base = `/services/${encodeURIComponent(route.view)}`;
-  if (route.tab) {
-    return `${base}?tab=${encodeURIComponent(route.tab)}`;
-  }
-  return base;
-}
+const ScenariosPage = lazy(() => import("./scenarios/ScenariosPage"));
 
 function readInitialTheme(): "light" | "dark" {
   try {
@@ -79,45 +42,12 @@ function readInitialSidebarCollapsed(): boolean {
 export function App() {
   const { locale, toggleLocale, t } = useI18n();
   const dt = useScopedT(namespaceDataMessages);
+  const st = useScopedT(scenarioNavMessages);
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
-  const [route, setRoute] = useState<RouteState>(parseRouteFromLocation);
+  const { route, navigate, openView, followActivatedProject } = useConsoleRoute();
   const view = route.view;
   const workbenchTab = route.tab;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
-
-  const navigate = useCallback((nextView: string, tab?: string, replace = false) => {
-    const next: RouteState =
-      nextView === "overview" || nextView === "catalog"
-        ? { view: nextView }
-        : { view: nextView, tab };
-    const nextUrl = formatRouteUrl(next);
-    const currentUrl = window.location.pathname + window.location.search;
-    if (replace) {
-      window.history.replaceState(next, "", nextUrl);
-    } else if (nextUrl !== currentUrl) {
-      window.history.pushState(next, "", nextUrl);
-    }
-    setRoute(next);
-  }, []);
-
-  const openView = useCallback(
-    (nextView: string, tab?: string) => {
-      navigate(nextView, tab, false);
-    },
-    [navigate],
-  );
-
-  // Sync browser Back / Forward (popstate) and ensure initial history entry carries state.
-  useEffect(() => {
-    const initial = parseRouteFromLocation();
-    window.history.replaceState(initial, "", formatRouteUrl(initial));
-
-    const onPopState = () => {
-      setRoute(parseRouteFromLocation());
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [activeProject, setActiveProject] = useState<string>("default");
@@ -183,15 +113,30 @@ export function App() {
     setSidebarCollapsed((c) => !c);
   }, []);
 
+  const refreshSeq = useRef(0);
+  const applied = useRef({ projects: 0, services: 0, active: "" });
   const refreshAll = useCallback(async () => {
+    const seq = ++refreshSeq.current;
+    const last = applied.current;
     try {
       const [ov, projRes] = await Promise.all([api.overview(), api.listProjects()]);
+      if (seq < last.projects) return;
+      last.projects = seq;
+      // Never pair a new namespace with snapshots from its predecessor.
+      if (last.active !== projRes.active) {
+        last.active = projRes.active;
+        last.services = seq;
+        setServices([]);
+      }
       setOverview(ov);
       setActiveProject(projRes.active);
       setProjects(projRes.projects || []);
       const svcRes = await api.listServices(projRes.active);
+      if (seq < last.services) return;
+      last.services = seq;
       setServices(svcRes.services || []);
     } catch (err) {
+      if (seq < last.projects) return;
       showToast(err instanceof Error ? err.message : String(err), true);
     }
   }, [showToast]);
@@ -236,12 +181,13 @@ export function App() {
       try {
         await api.activateProject(name);
         await refreshAll();
+        followActivatedProject();
         showToast(t("app.namespaceSwitched", { name }));
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [refreshAll, showToast, t],
+    [followActivatedProject, refreshAll, showToast, t],
   );
 
   const handleCreateProject = useCallback(
@@ -255,12 +201,13 @@ export function App() {
         });
         showToast(t("app.namespaceCreated", { name }));
         await refreshAll();
+        followActivatedProject();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         throw err;
       }
     },
-    [refreshAll, showToast, t],
+    [followActivatedProject, refreshAll, showToast, t],
   );
 
   const handleUpdateProject = useCallback(
@@ -455,6 +402,13 @@ export function App() {
         run: () => openView("dashboard"),
       },
       {
+        id: "v-scenarios",
+        label: st("go"),
+        hint: t("palette.hintView"),
+        keywords: "scenario regression webhook retry replay 回归场景 重试 去重 重放",
+        run: () => openView("scenarios"),
+      },
+      {
         id: "v-catalog",
         label: t("palette.goCatalog"),
         hint: t("palette.hintView"),
@@ -575,6 +529,7 @@ export function App() {
     refreshAll,
     services,
     sidebarCollapsed,
+    st,
     t,
     toggleLocale,
     toggleSidebar,
@@ -599,6 +554,7 @@ export function App() {
       services.length > 0 &&
       view !== "overview" &&
       view !== "dashboard" &&
+      view !== "scenarios" &&
       view !== "catalog" &&
       !activeService
     ) {
@@ -612,14 +568,18 @@ export function App() {
       document.title = t("title.overview", { project: activeProject });
     } else if (view === "dashboard") {
       document.title = t("title.dashboard");
+    } else if (view === "scenarios") {
+      document.title = st("title");
     } else if (view === "catalog") {
       document.title = t("title.catalog");
     } else if (activeService) {
       document.title = t("title.service", { name: activeService.meta.display_name });
     }
-  }, [view, activeProject, activeService, t, locale]);
+  }, [view, activeProject, activeService, t, st, locale]);
 
   const ActiveWorkbench = activeService ? resolveWorkbench(activeService) : null;
+  const scenarioProject = route.project ?? (overview && activeProject);
+  const missingProject = !!overview && !!route.project && !existingProjectNames.includes(route.project);
 
   return (
     <div className="flex flex-col md:flex-row h-screen overflow-hidden">
@@ -690,6 +650,18 @@ export function App() {
           />
         )}
 
+        {view === "scenarios" && (
+          <Suspense fallback={<div className="m-auto text-muted">{st("loading")}</div>}>
+            <ScenariosPage
+              key={JSON.stringify([scenarioProject, route.fromWebhook, missingProject])}
+              project={scenarioProject}
+              pinned={route.project !== undefined}
+              fromWebhook={!!route.fromWebhook}
+              onFollow={() => navigate("scenarios", undefined, true)}
+            />
+          </Suspense>
+        )}
+
         {view === "catalog" && (
           <CatalogPage
             onError={(msg) => showToast(msg, true)}
@@ -706,7 +678,7 @@ export function App() {
             }
           >
             <ActiveWorkbench
-              key={activeService.meta.type}
+              key={activeProject + "/" + activeService.meta.type}
               project={activeProject}
               service={activeService}
               initialTab={workbenchTab}

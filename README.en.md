@@ -132,6 +132,18 @@ eval "$(./dist/midbox env --format export)"
 
 ---
 
+## Save notification retries as regression tests
+
+Open Scenarios, or select a Webhook event and confirm the lost acknowledgement hypothesis. The test uses synthetic events, a temporary Redis and an SMTP catcher. It leaves the selected namespace and its services untouched.
+
+```bash
+midbox plan --out retry.json
+midbox run retry.json --strategy always --out before.json   # Expected failure, exit 3
+midbox replay before.json --strategy dedupe --compare before.json --out after.json
+```
+
+The retry should generate one email instead of two. The control must still send one email per distinct event. See the [scenario guide](docs/scenarios.md#replay-a-notification-failure) for application tests, native Redis, MCP permissions and deployment limits.
+
 ## Project Layout
 
 ```text

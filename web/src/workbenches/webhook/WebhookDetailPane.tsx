@@ -12,9 +12,11 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  TestTubeDiagonal,
   Trash2,
 } from "lucide-react";
 import { formatBytes } from "@/api/client";
+import { webhookScenarioUrl } from "@/app/useConsoleRoute";
 import { Button, IconButton } from "@/components/ui";
 import { JsonCodeBlock, KeyValueTable } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
@@ -35,6 +37,7 @@ import {
 } from "./utils";
 
 interface WebhookDetailHeaderProps {
+  project: string;
   detail: WebhookRequestDetail | null;
   targets: WebhookTarget[];
   baseUrl: string;
@@ -47,6 +50,7 @@ interface WebhookDetailHeaderProps {
 }
 
 export function WebhookDetailHeader({
+  project,
   detail,
   targets,
   baseUrl,
@@ -117,6 +121,15 @@ export function WebhookDetailHeader({
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
+        <a
+          href={webhookScenarioUrl(project)}
+          aria-label={wt("btn.saveScenario")}
+          title={wt("btn.saveScenario")}
+          className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[5px] text-[11.5px] font-medium text-muted no-underline hover:bg-hover hover:text-ink"
+        >
+          <TestTubeDiagonal className="w-3 h-3" />
+          <span className="hidden xl:inline">{wt("btn.saveScenario")}</span>
+        </a>
         <Button size="xs" variant="subtle" onClick={() => onCopyCurl(buildCurlCommand(detail, baseUrl))}>
           <Copy className="w-3 h-3" />
           <span>{wt("btn.copyCurl")}</span>

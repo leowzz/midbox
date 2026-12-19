@@ -46,7 +46,7 @@ func cmdDescribe(args []string, streams ioStreams) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprint(streams.out, `Usage: midbox describe [service] [--json]
+		_, _ = fmt.Fprint(streams.out, `Usage: midbox describe [service|scenario] [--json]
 
 Offline self-discovery command for humans and AI Agents.
 Outputs CLI commands, environment variables, registered middlewares, options, and Inspector actions.
@@ -60,9 +60,12 @@ Flags:
 		return usageError("%v", err)
 	}
 	if len(pos) > 1 {
-		return usageError("usage: midbox describe [service] [--json]")
+		return usageError("usage: midbox describe [service|scenario] [--json]")
 	}
 
+	if len(pos) == 1 && pos[0] == "scenario" {
+		return describeScenario(streams.out, *jsonOut)
+	}
 	desc := buildFullDescription()
 	if len(pos) == 1 {
 		target := strings.ToLower(strings.TrimSpace(pos[0]))
@@ -119,8 +122,10 @@ func buildFullDescription() fullDescription {
 			"0": "success",
 			"1": "runtime, API, or unhealthy error",
 			"2": "usage or argument error",
+			"3": "scenario assertions failed (report on stdout)",
+			"4": "unsupported capabilities or unverified engine",
 		},
-		Commands: []cliCommandDesc{
+		Commands: append([]cliCommandDesc{
 			{Name: "serve", Usage: "midbox serve [--config ...] [--addr ...] [--data ...] [--ns ...] [--enable a,b] [--no-autostart] [--debug]", Summary: "Run MidBox control plane in the foreground"},
 			{Name: "up", Usage: "midbox up [--enable a,b] [--ns ...] [--addr ...] [--wait 10s] [--log-file ...] [--pid-file ...] [--json]", Summary: "Start MidBox as a background daemon and wait until healthy (idempotent if already running)"},
 			{Name: "down", Usage: "midbox down [target...] [-i <sel>|--pid <pid>|-a|--all] [--pid-file ...] [--config ...] [--data ...] [--timeout 10s] [--force] [--json]", Summary: "Gracefully stop the local MidBox daemon, one or more positional targets, a targeted instance (-i/--pid), or all instances (--all)"},
@@ -142,9 +147,9 @@ func buildFullDescription() fullDescription {
 			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
 			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
-			{Name: "describe", Usage: "midbox describe [service] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
+			{Name: "describe", Usage: "midbox describe [service|scenario] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
 			{Name: "version", Aliases: []string{"--version", "-v"}, Usage: "midbox version [--json]", Summary: "Print MidBox binary version and build metadata"},
-		},
+		}, scenarioCommands...),
 		Services: svcs,
 	}
 }

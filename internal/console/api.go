@@ -50,6 +50,7 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 
 	// Control plane API
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	registerScenarios(mux, sup)
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("GET /api/tls/ca.crt", s.handleTLSCACert)
@@ -461,13 +462,11 @@ func spaHandler(fsys fs.FS, noStore bool) http.Handler {
 			clean = "index.html"
 		}
 
-		if info, err := fs.Stat(fsys, clean); err == nil && !info.IsDir() {
+		if info, err := fs.Stat(fsys, clean); clean != "index.html" && err == nil && !info.IsDir() {
 			if noStore {
 				w.Header().Set("Cache-Control", "no-store")
 			} else if strings.HasPrefix(clean, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if clean == "index.html" {
-				w.Header().Set("Cache-Control", "no-cache")
 			}
 			fileServer.ServeHTTP(w, r)
 			return
@@ -487,12 +486,17 @@ func spaHandler(fsys fs.FS, noStore bool) http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		_, _ = w.Write(indexBytes)
+		w.Header().Add("Vary", "X-Forwarded-Prefix")
+		_, _ = w.Write(mountedIndex(indexBytes, r.Header.Get("X-Forwarded-Prefix")))
 	})
 }
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/scenarios" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
@@ -526,7 +530,7 @@ func shouldTraceConsoleRequest(method, p string) bool {
 	// never floods OTLP self-monitoring traces or WAL storage.
 	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
 		switch p {
-		case "/api/health", "/api/overview", "/api/services", "/api/projects", "/api/catalog", "/api/events":
+		case "/api/health", "/api/overview", "/api/services", "/api/projects", "/api/catalog", "/api/events", "/api/scenarios":
 			return false
 		}
 	}
@@ -561,7 +565,7 @@ func (s *Server) withTelemetry(next http.Handler) http.Handler {
 			"http.route":       r.URL.Path,
 			"http.status_code": rec.status,
 		}
-		if r.URL.RawQuery != "" {
+		if r.URL.RawQuery != "" && r.URL.Path != "/api/scenarios" {
 			attrs["url.query"] = r.URL.RawQuery
 		}
 		s.supervisor.EmitTelemetrySpan(core.TelemetrySpan{

@@ -264,6 +264,7 @@ export default function WebhookWorkbench({
             defaultLeftWidth={360}
             detailHeader={
               <WebhookDetailHeader
+                project={project}
                 detail={st.detail}
                 targets={st.targets}
                 baseUrl={baseUrl}
