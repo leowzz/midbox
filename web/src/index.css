@@ -259,33 +259,6 @@
   animation: drawer-slide-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.nav-glow-ok {
-  color: var(--green);
-  text-shadow: 0 0 6px rgba(34, 197, 94, 0.42);
-}
-
-[data-theme="dark"] .nav-glow-ok {
-  text-shadow: 0 0 8px rgba(74, 222, 128, 0.48);
-}
-
-.nav-glow-warn {
-  color: var(--amber);
-  text-shadow: 0 0 6px rgba(245, 158, 11, 0.42);
-}
-
-[data-theme="dark"] .nav-glow-warn {
-  text-shadow: 0 0 8px rgba(251, 191, 36, 0.48);
-}
-
-.nav-glow-err {
-  color: var(--red);
-  text-shadow: 0 0 6px rgba(239, 68, 68, 0.42);
-}
-
-[data-theme="dark"] .nav-glow-err {
-  text-shadow: 0 0 8px rgba(248, 113, 113, 0.52);
-}
-
 /* Subtle custom scrollbars for high-density data surfaces */
 * {
   scrollbar-width: thin;
