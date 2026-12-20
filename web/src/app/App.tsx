@@ -19,8 +19,11 @@ import { NamespaceManagerDrawer, NewWorkspaceModal, ServiceConfigDrawer } from "
 import { MobileBar, MobileNav } from "./MobileNav";
 import { OverviewPage } from "./OverviewPage";
 import { Sidebar } from "./Sidebar";
+import { bulkCommands, useBulkActions } from "./useBulkActions";
+import { useOverviewControls } from "./overview/useOverviewControls";
 import { useConsoleRoute } from "./useConsoleRoute";
 
+const DeploymentChecks = lazy(() => import("./DeploymentChecks"));
 const ScenariosPage = lazy(() => import("./scenarios/ScenariosPage"));
 
 function readInitialTheme(): "light" | "dark" {
@@ -40,17 +43,18 @@ function readInitialSidebarCollapsed(): boolean {
 }
 
 export function App() {
-  const { locale, toggleLocale, t } = useI18n();
+  const { locale, toggleLocale, t, statusLabel } = useI18n();
   const dt = useScopedT(namespaceDataMessages);
   const st = useScopedT(scenarioNavMessages);
   const [theme, setTheme] = useState<"light" | "dark">(readInitialTheme);
   const { route, navigate, openView, followActivatedProject } = useConsoleRoute();
   const view = route.view;
+  const navView = view === "scenarios" ? "webhook" : view;
   const workbenchTab = route.tab;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
-  const [activeProject, setActiveProject] = useState<string>("default");
+  const [activeProject, setActiveProject] = useState("");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [services, setServices] = useState<ServiceSnapshot[]>([]);
 
@@ -58,7 +62,9 @@ export function App() {
   const [newProjOpen, setNewProjOpen] = useState(false);
   const [nsManagerOpen, setNsManagerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [bulkBusy, setBulkBusy] = useState<"start-all" | "stop-all" | null>(null);
+  const [serviceLoad, setServiceLoad] = useState<"loading" | "ready" | "failed">("loading");
+  const [stopRevision, setStopRevision] = useState("");
+  const [checksOpen, setChecksOpen] = useState(false);
 
   const [toastState, setToastState] = useState<{ msg: string | null; isError: boolean }>({
     msg: null,
@@ -90,7 +96,7 @@ export function App() {
         await navigator.clipboard.writeText(text);
         showToast(compactLabel);
       } catch {
-        showToast(compactLabel);
+        showToast(t("common.copyFailed"), true);
       }
     },
     [showToast, t],
@@ -126,20 +132,31 @@ export function App() {
       if (last.active !== projRes.active) {
         last.active = projRes.active;
         last.services = seq;
+        setServiceLoad("loading");
+        setStopRevision("");
+        setConfigTarget(null);
         setServices([]);
       }
+      if (ov.active_project !== projRes.active) throw new Error(t("app.refreshFailed"));
       setOverview(ov);
       setActiveProject(projRes.active);
       setProjects(projRes.projects || []);
       const svcRes = await api.listServices(projRes.active);
       if (seq < last.services) return;
       last.services = seq;
-      setServices(svcRes.services || []);
+      if (svcRes.project !== projRes.active || !Array.isArray(svcRes.services)) {
+        throw new Error(t("app.refreshFailed"));
+      }
+      setServices(svcRes.services);
+      setStopRevision(svcRes.stop_revision || "");
+      setServiceLoad("ready");
     } catch (err) {
-      if (seq < last.projects) return;
+      if (seq < last.projects || seq < last.services) return;
+      last.services = seq;
+      setServiceLoad("failed");
       showToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [showToast]);
+  }, [showToast, t]);
 
   const hasStartingService = useMemo(
     () => services.some((s) => s.state === "starting"),
@@ -164,7 +181,9 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.repeat) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (!paletteOpen && document.querySelector('[role="dialog"]')) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
@@ -174,7 +193,7 @@ export function App() {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [paletteOpen]);
 
   const handleActivateProject = useCallback(
     async (name: string) => {
@@ -309,44 +328,11 @@ export function App() {
     [activeProject, refreshAll, showToast],
   );
 
-  const handleBulkServiceAction = useCallback(
-    async (action: "start-all" | "stop-all") => {
-      setBulkBusy(action);
-      try {
-        const res = await api.bulkServiceAction(activeProject, action, action === "start-all");
-        const errEntries = Object.entries(res.errors ?? {});
-        if (action === "start-all") {
-          const count = (res.started?.length ?? 0) + (res.starting?.length ?? 0);
-          if (errEntries.length > 0) {
-            const firstReason = errEntries[0][1];
-            showToast(
-              t("app.bulkStartedPartial", {
-                count,
-                failed: errEntries.length,
-                names: errEntries.map(([k]) => k).join(", "),
-                reason: firstReason,
-              }),
-              true,
-            );
-          } else {
-            showToast(count > 0 ? t("app.bulkStarted", { count }) : t("app.bulkAlreadyRunning"));
-          }
-        } else {
-          const count = res.stopped?.length ?? 0;
-          if (errEntries.length > 0) {
-            showToast(t("app.bulkStoppedPartial", { count, failed: errEntries.length }), true);
-          } else {
-            showToast(count > 0 ? t("app.bulkStopped", { count }) : t("app.bulkNoneRunning"));
-          }
-        }
-        await refreshAll();
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), true);
-      } finally {
-        setBulkBusy(null);
-      }
-    },
-    [activeProject, refreshAll, showToast, t],
+  const { filter, setFilter, pending, act } = useOverviewControls(
+    activeProject, view === "overview", handleServiceAction, handleStartupControl,
+  );
+  const { bulkBusy, canStartAll, canStopAll, handleBulkServiceAction, confirmation } = useBulkActions(
+    activeProject, services, serviceLoad === "ready", stopRevision, filter, pending.size, refreshAll, showToast,
   );
 
   const handleSaveConfig = useCallback(
@@ -402,13 +388,6 @@ export function App() {
         run: () => openView("dashboard"),
       },
       {
-        id: "v-scenarios",
-        label: st("go"),
-        hint: t("palette.hintView"),
-        keywords: "scenario regression webhook retry replay 回归场景 重试 去重 重放",
-        run: () => openView("scenarios"),
-      },
-      {
         id: "v-catalog",
         label: t("palette.goCatalog"),
         hint: t("palette.hintView"),
@@ -429,20 +408,7 @@ export function App() {
         keywords: "refresh metrics 刷新 指标",
         run: () => void refreshAll(),
       },
-      {
-        id: "a-start-all",
-        label: t("palette.startAll", { project: activeProject }),
-        hint: t("palette.hintBulk"),
-        keywords: "start all services 启动 全部",
-        run: () => void handleBulkServiceAction("start-all"),
-      },
-      {
-        id: "a-stop-all",
-        label: t("palette.stopAll", { project: activeProject }),
-        hint: t("palette.hintBulk"),
-        keywords: "stop all services 停止 全部",
-        run: () => void handleBulkServiceAction("stop-all"),
-      },
+      ...bulkCommands(t, activeProject, canStartAll, canStopAll, handleBulkServiceAction),
       {
         id: "a-manage-ns",
         label: t("palette.manageNamespaces"),
@@ -478,8 +444,8 @@ export function App() {
       items.push({
         id: `open-${s.meta.type}`,
         label: t("palette.openWorkbench", { name: s.meta.display_name }),
-        hint: t("palette.hintService"),
-        keywords: `${s.meta.type} ${s.meta.display_name} workbench 打开 工作台`,
+        hint: `${statusLabel(s.state)} · :${s.port}`,
+        keywords: `${s.meta.type} ${s.meta.display_name} ${s.host}:${s.port} workbench 打开 工作台`,
         run: () => openView(s.meta.type),
       });
       items.push({
@@ -494,18 +460,27 @@ export function App() {
         label: running
           ? t("palette.stopService", { name: s.meta.display_name })
           : t("palette.startService", { name: s.meta.display_name }),
+        disabled: serviceLoad !== "ready" || !!bulkBusy || pending.has(s.meta.type) || s.state === "starting",
         hint: `:${s.port}`,
         keywords: `${s.meta.type} start stop 启动 停止`,
-        run: () => void handleServiceAction(s.meta.type, running ? "stop" : "start"),
+        run: () => void act(s.meta.type, running ? "stop" : "start"),
       });
       items.push({
         id: `cfg-${s.meta.type}`,
         label: t("palette.configureService", { name: s.meta.display_name }),
+        disabled: serviceLoad !== "ready",
         hint: t("palette.hintDrawer"),
         keywords: `${s.meta.type} configure config 配置`,
         run: () => setConfigTarget(s),
       });
     }
+
+    // Searchable as an example, never promoted to a top-level destination.
+    items.push({
+      id: "webhook-notification-retry", label: st("go"), hint: st("hint"), searchOnly: true,
+      keywords: "webhook scenario regression example retry replay 重试 回归 去重 合成 重放",
+      run: () => openView("webhook", "examples"),
+    });
 
     for (const p of projects) {
       if (p.name !== activeProject) {
@@ -523,7 +498,13 @@ export function App() {
     activeProject,
     handleActivateProject,
     handleBulkServiceAction,
-    handleServiceAction,
+    bulkBusy,
+    serviceLoad,
+    statusLabel,
+    canStartAll,
+    canStopAll,
+    pending,
+    act,
     openView,
     projects,
     refreshAll,
@@ -578,14 +559,14 @@ export function App() {
   }, [view, activeProject, activeService, t, st, locale]);
 
   const ActiveWorkbench = activeService ? resolveWorkbench(activeService) : null;
-  const scenarioProject = route.project ?? (overview && activeProject);
-  const missingProject = !!overview && !!route.project && !existingProjectNames.includes(route.project);
+  const scenarioProject = !overview ? null : route.project === undefined ? activeProject
+    : existingProjectNames.includes(route.project) ? route.project : "";
 
   return (
-    <div className="flex flex-col md:flex-row h-screen overflow-hidden">
+    <div className="flex flex-col md:flex-row h-dvh overflow-hidden">
       <Sidebar
         version={overview?.version || "0.1.0"}
-        activeView={view}
+        activeView={navView}
         activeTab={workbenchTab}
         activeProject={activeProject}
         projects={projects}
@@ -623,14 +604,21 @@ export function App() {
             activeProject={activeProject}
             projects={projects}
             services={services}
-            onRefresh={() => void refreshAll()}
+            serviceLoad={serviceLoad}
+            onRefresh={refreshAll}
+            onReadiness={() => setChecksOpen(true)}
             onCopy={(t) => void copyText(t)}
             onOpenWorkbench={openView}
             onManageNamespaces={() => setNsManagerOpen(true)}
             onConfigure={setConfigTarget}
-            onServiceAction={(t, a) => void handleServiceAction(t, a)}
-            onStartupControl={handleStartupControl}
-            onBulkAction={(a) => void handleBulkServiceAction(a)}
+            filter={filter}
+            onFilter={setFilter}
+            pending={pending}
+            canStartAll={canStartAll}
+            canStopAll={canStopAll}
+            onServiceAction={act}
+            onStartupControl={act}
+            onBulkAction={handleBulkServiceAction}
             bulkBusy={bulkBusy}
           />
         )}
@@ -653,18 +641,18 @@ export function App() {
         {view === "scenarios" && (
           <Suspense fallback={<div className="m-auto text-muted">{st("loading")}</div>}>
             <ScenariosPage
-              key={JSON.stringify([scenarioProject, route.fromWebhook, missingProject])}
+              key={JSON.stringify([scenarioProject, route.project, route.fromWebhook])}
+              activeProject={activeProject}
               project={scenarioProject}
               pinned={route.project !== undefined}
               fromWebhook={!!route.fromWebhook}
-              onFollow={() => navigate("scenarios", undefined, true)}
+              onFollow={followActivatedProject}
             />
           </Suspense>
         )}
 
         {view === "catalog" && (
           <CatalogPage
-            onError={(msg) => showToast(msg, true)}
             onOpenService={(type) => openView(type)}
           />
         )}
@@ -694,7 +682,14 @@ export function App() {
         )}
       </main>
 
-      <MobileNav activeView={view} services={services} onSelectView={(v) => openView(v)} />
+      <MobileNav activeView={navView} services={services} onSelectView={(v) => openView(v)} />
+
+      {checksOpen && (
+        <Suspense fallback={<Toast message={t("app.loadingChecks")} isError={false} />}>
+          <DeploymentChecks onClose={() => setChecksOpen(false)} />
+        </Suspense>
+      )}
+      {confirmation}
 
       <ServiceConfigDrawer
         service={configTarget}

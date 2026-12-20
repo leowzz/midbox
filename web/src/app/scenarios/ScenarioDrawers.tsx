@@ -1,42 +1,12 @@
-import { useState } from "react";
-import { Check, Copy, Download } from "lucide-react";
-import { Button, IconButton, SlideDrawer } from "@/components/ui";
+import { CopyCommand as Command } from "@/components/CopyCommand";
+import { Download } from "lucide-react";
+import { Button, SlideDrawer } from "@/components/ui";
 import { JsonCodeBlock } from "@/components/workbench";
 import { useScopedT } from "@/i18n";
-import { scenarioMessages, type ScenarioKey } from "@/i18n/messages/scenarios";
-import { downloadJson, ownsOneOfEach, reportName, type Plan, type Report, type Spec } from "./model";
+import { scenarioMessages } from "@/i18n/messages/scenarios";
+import { downloadJson, ownsOneOfEach, reportName, type Report, type Spec } from "./model";
 
-export type Drawer = "input" | "cli" | "gates" | "timeline";
-
-export function GateList({ plan, expanded = false }: { plan: Plan; expanded?: boolean }) {
-  const t = useScopedT(scenarioMessages);
-  return (
-    <div className="divide-y divide-line">
-      {plan.gates.map((gate) => (
-        <div key={gate.service} className="py-2.5">
-          <div className="flex items-center justify-between gap-2 text-[12.5px]">
-            <span className="font-medium text-ink">{t(gate.service)}</span>
-            <span className={gate.status === "blocked" ? "text-err" : "text-muted"}>
-              {t(gate.status)}
-            </span>
-          </div>
-          {expanded && (
-            <ul className="m-0 mt-2 list-disc pl-4 text-[12px] leading-6 text-muted">
-              {gate.required.map((need) => <li key={need}>{t(need as ScenarioKey)}</li>)}
-            </ul>
-          )}
-          {expanded && gate.service === "telemetry" && (
-            <div className="pb-2">
-              <p className="mt-2 mb-0 text-[12px] leading-5 text-muted">{t("homeTelemetryHint")}</p>
-              <Command title={t("homePlan")} command="midbox home plan --config home.json --json" />
-              <Command title={t("homeStatus")} command="midbox home status --observer home-observer.json --json" />
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
+export type Drawer = "input" | "cli" | "timeline";
 
 export function ExportSpec({ spec }: { spec: Spec }) {
   const t = useScopedT(scenarioMessages);
@@ -55,35 +25,6 @@ export function ExportReport({ report }: { report: Report }) {
       <Download className="size-3.5" />
       {t("report")}
     </Button>
-  );
-}
-
-function Command({ title, command }: { title: string; command: string }) {
-  const t = useScopedT(scenarioMessages);
-  const [status, setStatus] = useState<"copy" | "copied" | "cliCopyFailed">("copy");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setStatus("copied");
-    } catch {
-      setStatus("cliCopyFailed");
-    }
-  }
-  return (
-    <div className="mt-5">
-      <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-ink">{title}</h3>
-      <div className="flex items-start gap-2 rounded-[7px] border border-line bg-subtle p-2.5">
-        <code className="flex-1 min-w-0 text-ink text-[12px] leading-5 [overflow-wrap:anywhere] select-all">
-          {command}
-        </code>
-        <IconButton subtle title={t(status)} aria-label={t(status)} onClick={() => void copy()}>
-          {status === "copied" ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
-        </IconButton>
-      </div>
-      <div role="status" className={status === "cliCopyFailed" ? "text-err mt-1 text-xs" : "sr-only"}>
-        {status !== "copy" && t(status)}
-      </div>
-    </div>
   );
 }
 
@@ -138,9 +79,8 @@ function Timeline({ report }: { report: Report }) {
   );
 }
 
-export function ScenarioDrawer({ drawer, plan, spec, report, onClose }: {
+export function ScenarioDrawer({ drawer, spec, report, onClose }: {
   drawer: Drawer;
-  plan: Plan;
   spec: Spec;
   report?: Report;
   onClose: () => void;
@@ -179,13 +119,6 @@ export function ScenarioDrawer({ drawer, plan, spec, report, onClose }: {
             title={t("cliFix")}
             command="midbox replay baseline.json --strategy dedupe --compare baseline.json --json"
           />
-          <Command title={t("cliPlan")} command="midbox plan export-notify-retry --target home --json" />
-        </>
-      )}
-      {drawer === "gates" && (
-        <>
-          <p className="m-0 mb-3 text-[12.5px] leading-5 text-muted">{t("homeNote")}</p>
-          <GateList plan={plan} expanded />
         </>
       )}
       {drawer === "timeline" && report && <Timeline report={report} />}

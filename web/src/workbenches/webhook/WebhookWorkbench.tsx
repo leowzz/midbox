@@ -118,11 +118,17 @@ export default function WebhookWorkbench({
           { id: "requests", label: wt("tab.requests"), badge: running ? st.totalCount : undefined },
           { id: "targets", label: wt("tab.targets"), badge: running ? st.targets.length : undefined },
           { id: "rules", label: wt("tab.rules"), badge: running ? st.rules.length : undefined },
+          { id: "examples", label: wt("tab.retryExample") },
           { id: "quickstart", label: t("common.quickStart") },
         ]}
         activeTab={activeTab}
         onTabChange={(id) => {
-          const next = id as WebhookTab;
+          // The isolated example is available even when the catcher is stopped.
+          if (id === "examples") {
+            onTabNavigate?.("examples");
+            return;
+          }
+          const next = resolveTab(id);
           setActiveTab(next);
           onTabNavigate?.(next);
         }}

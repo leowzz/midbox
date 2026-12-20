@@ -51,6 +51,7 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	// Control plane API
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	registerScenarios(mux, sup)
+	mux.HandleFunc("GET /api/home/readiness", homeReadiness)
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("GET /api/tls/ca.crt", s.handleTLSCACert)
@@ -241,14 +242,16 @@ func (s *Server) handleDeleteOrphanedProjectData(w http.ResponseWriter, r *http.
 
 func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
+	gen, _ := s.supervisor.ProjectGeneration(project)
 	list, err := s.supervisor.ListServices(project)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"project":  project,
-		"services": list,
+		"project":       project,
+		"services":      list,
+		"stop_revision": core.StopRevision(project, gen, list),
 	})
 }
 
@@ -284,7 +287,16 @@ func (s *Server) handleStartAllServices(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleStopAllServices(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
-	stopped, errs, err := s.supervisor.StopAllServices(r.Context(), project)
+	revision := r.Header.Get("Midbox-Stop-Revision")
+	if values := r.Header.Values("Midbox-Stop-Revision"); len(values) > 1 || (len(values) == 1 && revision == "") {
+		writeErr(w, http.StatusBadRequest, "invalid stop revision")
+		return
+	}
+	stopped, errs, err := s.supervisor.StopAllServicesIfCurrent(r.Context(), project, revision)
+	if err == core.ErrStopScopeChanged {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
@@ -493,7 +505,7 @@ func spaHandler(fsys fs.FS, noStore bool) http.Handler {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/scenarios" {
+		if r.URL.Path == "/api/scenarios" || r.URL.Path == "/api/home/readiness" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -530,7 +542,7 @@ func shouldTraceConsoleRequest(method, p string) bool {
 	// never floods OTLP self-monitoring traces or WAL storage.
 	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
 		switch p {
-		case "/api/health", "/api/overview", "/api/services", "/api/projects", "/api/catalog", "/api/events", "/api/scenarios":
+		case "/api/health", "/api/overview", "/api/services", "/api/projects", "/api/catalog", "/api/events", "/api/scenarios", "/api/home/readiness":
 			return false
 		}
 	}

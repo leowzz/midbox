@@ -132,9 +132,13 @@ eval "$(./dist/midbox env --format export)"
 
 ---
 
-## Save notification retries as regression tests
+## Find a service in Overview
 
-Open Scenarios, or select a Webhook event and confirm the lost acknowledgement hypothesis. The test uses synthetic events, a temporary Redis and an SMTP catcher. It leaves the selected namespace and its services untouched.
+Choose a namespace and search by name, group, address or port. Start a service, copy its address or select the name to open its workbench. Clear filters before using bulk actions. Stop all lists the affected services and disables their automatic startup after confirmation. Open **Deployment checks** to see the requirements for each workload. Check the running receiver with [`midbox home status`](docs/home.md).
+
+## Test notification retries in Webhook
+
+Open **Webhook → Retry example** even when the service is stopped. When entering from a captured request, first confirm the lost acknowledgement hypothesis. The test uses synthetic events, a temporary Redis and an SMTP catcher. It leaves the selected namespace and its services untouched.
 
 ```bash
 midbox plan --out retry.json

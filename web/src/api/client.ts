@@ -8,6 +8,12 @@ import type {
   StartupAction,
 } from "./types";
 
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(consoleUrl(path), {
     headers: { "Content-Type": "application/json" },
@@ -15,7 +21,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+    throw new ApiError(res.status, (data as { error?: string }).error || `HTTP ${res.status}`);
   }
   return data as T;
 }
@@ -89,6 +95,7 @@ export const api = {
     project: string,
     action: "start-all" | "stop-all",
     asyncMode = false,
+    revision?: string,
   ) =>
     request<{
       status: string;
@@ -99,7 +106,7 @@ export const api = {
       errors?: Record<string, string>;
     }>(
       `/api/services/${action}?project=${encodeURIComponent(project)}${asyncMode ? "&async=true" : ""}`,
-      { method: "POST" },
+      { method: "POST", ...(revision && { headers: { "Midbox-Stop-Revision": revision } }) },
     ),
 
   updateServiceConfig: (

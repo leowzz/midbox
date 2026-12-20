@@ -95,6 +95,7 @@ type ServiceMetrics struct {
 
 // ServiceSnapshot combines static metadata, runtime state, config, and live metrics for API/UI consumption.
 type ServiceSnapshot struct {
+	instanceID      string           // process-local identity, including starts still in progress
 	Project         string           `json:"project"`
 	Meta            ServiceMeta      `json:"meta"`
 	Enabled         bool             `json:"enabled"`

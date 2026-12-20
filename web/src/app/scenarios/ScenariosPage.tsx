@@ -1,13 +1,13 @@
 import { useCallback, useState } from "react";
 import {
-  AlertCircle, ArrowRight, ClipboardList, FileJson, Inbox, LoaderCircle, MailCheck,
+  AlertCircle, ArrowLeft, ArrowRight, ChevronRight, FileJson, Inbox, LoaderCircle, MailCheck,
   Pin, Play, RefreshCw, Repeat2, Terminal, Unplug,
 } from "lucide-react";
 import { consoleUrl } from "@/api/base";
 import { Button, IconButton } from "@/components/ui";
 import { useScopedT } from "@/i18n";
 import { scenarioMessages } from "@/i18n/messages/scenarios";
-import { ExportSpec, GateList, ScenarioDrawer, type Drawer } from "./ScenarioDrawers";
+import { ExportSpec, ScenarioDrawer, type Drawer } from "./ScenarioDrawers";
 import { RunEvidence, RunHistory } from "./RunEvidence";
 import { useScenarios } from "./useScenarios";
 
@@ -22,7 +22,7 @@ function DeliveryFlow() {
   return (
     <ol className="my-5 flex list-none p-0">
       {steps.map(({ Icon, label }, index) => (
-        <li key={label} className="relative flex flex-1 flex-col items-center gap-2 text-center">
+        <li key={label} className="relative flex min-w-0 flex-1 flex-col items-center gap-2 text-center">
           <span className={`grid size-9 place-items-center rounded-[10px] ${
             index === 2 ? "bg-warn-soft text-warn" : "bg-subtle border border-line text-muted"
           }`}>
@@ -33,14 +33,14 @@ function DeliveryFlow() {
               <ArrowRight className="absolute right-[-3px] -top-[6px] size-[13px] text-faint" />
             </span>
           )}
-          <span className="text-[11.5px] font-medium leading-4">{label}</span>
+          <span className="text-[11.5px] font-medium leading-4 [overflow-wrap:anywhere]">{label}</span>
         </li>
       ))}
     </ol>
   );
 }
 
-function WebhookHypothesis({ onConfirm }: { onConfirm: () => void }) {
+function WebhookHypothesis({ backLabel, onConfirm }: { backLabel: string; onConfirm: () => void }) {
   const t = useScopedT(scenarioMessages);
   return (
     <section className="max-w-[660px] mx-auto rounded-[12px] border border-line bg-surface shadow-xs p-5">
@@ -50,8 +50,8 @@ function WebhookHypothesis({ onConfirm }: { onConfirm: () => void }) {
       <p className="text-[13px] leading-6">{t("hypothesis")}</p>
       <p className="text-[12.5px] leading-5 text-muted">{t("privacy")}</p>
       <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
-        <a className="text-muted text-[12.5px] hover:text-ink" href={consoleUrl("/services/webhook")}>
-          {t("cancel")}
+        <a className="text-muted text-[12.5px] hover:text-ink [overflow-wrap:anywhere]" href={consoleUrl("/services/webhook")}>
+          {backLabel}
         </a>
         <Button variant="primary" onClick={onConfirm}>
           {t("confirm")} <ArrowRight className="size-3.5" />
@@ -63,12 +63,13 @@ function WebhookHypothesis({ onConfirm }: { onConfirm: () => void }) {
 
 interface Props {
   project: string | null;
+  activeProject: string;
   pinned: boolean;
   fromWebhook: boolean;
   onFollow: () => void;
 }
 
-export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }: Props) {
+export default function ScenariosPage({ project, activeProject, pinned, fromWebhook, onFollow }: Props) {
   const t = useScopedT(scenarioMessages);
   const [confirmed, setConfirmed] = useState(!fromWebhook);
   const [drawer, setDrawer] = useState<Drawer | null>(null);
@@ -80,6 +81,9 @@ export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }
   const { data, running, failure, refresh, run } = useScenarios(project ?? "", confirmed, clearDetails);
   const selected = data?.runs.find((report) => report.id === selectedId) ?? data?.runs[0];
   const showDraft = !confirmed && !!project;
+  const backLabel = pinned && activeProject && activeProject !== project
+    ? t("backToActive", { project: activeProject })
+    : t("cancel");
 
   function reload() {
     clearDetails();
@@ -88,10 +92,17 @@ export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }
 
   return (
     <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-6">
-      <div className="@container mx-auto flex w-full max-w-[1240px] flex-col gap-5 text-ink">
+      <div className="@container mx-auto flex w-full max-w-[1120px] flex-col gap-4 text-ink">
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
-            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em]">{t("title")}</h1>
+          <nav aria-label={t("location")} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <a href={consoleUrl("/services/webhook")}
+              className="inline-flex items-center gap-1.5 text-[12.5px] text-muted no-underline hover:text-ink [overflow-wrap:anywhere]">
+              <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" /> {backLabel}
+            </a>
+            <ChevronRight className="size-3.5 text-faint" aria-hidden="true" />
+            <h1 aria-current="page" className="m-0 text-[18px] font-semibold tracking-[-0.02em]">{t("title")}</h1>
+          </nav>
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {project && (
               <span className="inline-flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
                 {pinned && <Pin className="size-3 shrink-0" />}
@@ -100,19 +111,19 @@ export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }
               </span>
             )}
             {pinned && <Button size="xs" variant="subtle" onClick={onFollow}>{t("follow")}</Button>}
+            {data && (
+              <div className="flex items-center gap-2">
+                <Button size="sm" disabled={!!running} onClick={() => setDrawer("cli")}>
+                  <Terminal className="size-3.5" /> CLI
+                </Button>
+                <IconButton subtle disabled={!!running} title={t("refresh")} aria-label={t("refresh")} onClick={reload}>
+                  <RefreshCw className="size-3.5" />
+                </IconButton>
+              </div>
+            )}
           </div>
-          {data && (
-            <div className="flex items-center gap-2">
-              <Button size="sm" onClick={() => setDrawer("cli")}>
-                <Terminal className="size-3.5" /> CLI
-              </Button>
-              <IconButton subtle title={t("refresh")} aria-label={t("refresh")} onClick={reload}>
-                <RefreshCw className="size-3.5" />
-              </IconButton>
-            </div>
-          )}
         </header>
-        {showDraft && <WebhookHypothesis onConfirm={() => setConfirmed(true)} />}
+        {showDraft && <WebhookHypothesis backLabel={backLabel} onConfirm={() => setConfirmed(true)} />}
         {(project === "" || failure) && (
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-surface p-4">
             <AlertCircle className="size-4 text-err" />
@@ -129,8 +140,8 @@ export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }
           </div>
         )}
         {data && (
-          <div className="grid items-start gap-5 @min-[850px]:grid-cols-[minmax(0,1fr)_280px]">
-            <div className="min-w-0 flex flex-col gap-5">
+          <div className="grid items-start gap-4 @min-[850px]:grid-cols-[minmax(0,1fr)_270px]">
+            <div className="min-w-0 flex flex-col gap-4">
               <section className="rounded-[12px] border border-line bg-surface shadow-xs">
                 <div className="p-4 @min-[580px]:p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -140,7 +151,7 @@ export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }
                         {t("synthetic")}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <Button size="sm" variant="subtle" onClick={() => setDrawer("input")}>
                         <FileJson className="size-3.5" /> {t("viewSpec")}
                       </Button>
@@ -184,25 +195,14 @@ export default function ScenariosPage({ project, pinned, fromWebhook, onFollow }
                 )}
               </div>
             </div>
-            <aside className="grid gap-5 @min-[580px]:grid-cols-2 @min-[850px]:grid-cols-1">
-              <RunHistory runs={data.runs} selected={selected} onSelect={setSelectedId} />
-              <section className="rounded-[12px] border border-line bg-surface shadow-xs p-4">
-                <h2 className="m-0 flex items-center gap-2 text-[13px] font-semibold">
-                  <ClipboardList className="size-3.5 text-muted" /> {t("home")}
-                </h2>
-                <p className="my-2 text-[12px] leading-5 text-muted">{t("homeNote")}</p>
-                <GateList plan={data.plan} />
-                <Button className="mt-2 w-full" size="sm" onClick={() => setDrawer("gates")}>
-                  {t("gates")} <ArrowRight className="size-3.5" />
-                </Button>
-              </section>
+            <aside className="min-w-0">
+              <RunHistory runs={data.runs} selected={selected} disabled={!!running} onSelect={setSelectedId} />
             </aside>
           </div>
         )}
         {data && drawer && (
           <ScenarioDrawer
             drawer={drawer}
-            plan={data.plan}
             spec={data.spec}
             report={selected}
             onClose={() => setDrawer(null)}

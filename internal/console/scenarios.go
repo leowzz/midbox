@@ -39,6 +39,16 @@ func registerScenarios(mux *http.ServeMux, sup *core.Supervisor) {
 	mux.Handle("POST /api/scenarios", http.NewCrossOriginProtection().Handler(http.HandlerFunc(api.execute)))
 }
 
+// The checklist must also work in an empty development workspace. It has no
+// access to runtime credentials, observations, captured requests or reports.
+func homeReadiness(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		writeErr(w, http.StatusBadRequest, "unexpected query parameters")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"gates": scenario.HomeRequirements()})
+}
+
 // A namespace name can be reused. A stale tab may not submit work to the
 // replacement workspace, and its old results must not reappear there.
 func (a *scenarioAPI) scope(w http.ResponseWriter, r *http.Request) (string, string, bool) {

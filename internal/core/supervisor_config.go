@@ -151,7 +151,21 @@ func (s *Supervisor) updateServiceConfig(ctx context.Context, project, serviceTy
 }
 
 func (s *Supervisor) setEnabled(project, serviceType string, enabled bool) error {
+	return s.setEnabledIfCurrent(project, serviceType, enabled, nil)
+}
+
+func (s *Supervisor) setEnabledIfCurrent(project, serviceType string, enabled bool, expected *managedInstance) error {
 	return s.cfgMgr.Update(func(c *config.Config) error {
+		// The old service may have been replaced while waiting for Stop or
+		// startup cancellation. Never write its preference over the new start.
+		if expected != nil {
+			s.mu.RLock()
+			current := s.instances[instanceKey{project: project, service: serviceType}]
+			s.mu.RUnlock()
+			if current != expected {
+				return ErrStopScopeChanged
+			}
+		}
 		p, ok := c.Projects[project]
 		if !ok {
 			return nil

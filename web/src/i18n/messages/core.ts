@@ -3,6 +3,9 @@ import type { LocaleMessages } from "../index";
 const zh = {
   // Common actions & labels
   "common.copy": "复制",
+  "app.refreshFailed": "命名空间已变化，请刷新服务列表",
+  "app.loadingChecks": "正在打开部署检查…",
+  "common.copyFailed": "复制失败，请检查剪贴板权限",
   "common.copied": "已复制到剪贴板",
   "common.copiedItem": "已复制 {item}",
   "common.copyAddr": "复制 {addr}",
@@ -101,7 +104,7 @@ const zh = {
   "nav.groupDbCache": "数据库与缓存",
   "nav.groupSearchStorage": "搜索与对象存储",
   "nav.groupMessaging": "消息与事件",
-  "nav.groupObsMail": "观测与邮件",
+  "nav.groupObsMail": "观测与集成",
   "nav.platform": "平台",
   "nav.catalog": "引擎目录",
   "nav.catalogShort": "目录",
@@ -124,7 +127,7 @@ const zh = {
   "nav.brandTitle": "midbox v{version} · 总览",
 
   // Command Palette
-  "palette.placeholder": "跳转到视图、命名空间或快捷操作...",
+  "palette.placeholder": "搜索服务、端口、命名空间或操作…",
   "palette.empty": "没有匹配的命令。",
   "palette.hintView": "视图",
   "palette.hintAction": "操作",
@@ -371,6 +374,9 @@ export type CoreMessageKey = keyof typeof zh;
 const en: Record<CoreMessageKey, string> = {
   // Common actions & labels
   "common.copy": "Copy",
+  "app.refreshFailed": "The namespace changed. Refresh the service list.",
+  "app.loadingChecks": "Opening deployment checks…",
+  "common.copyFailed": "Copy failed. Check clipboard permissions.",
   "common.copied": "Copied to clipboard",
   "common.copiedItem": "Copied {item}",
   "common.copyAddr": "Copy {addr}",
@@ -469,7 +475,7 @@ const en: Record<CoreMessageKey, string> = {
   "nav.groupDbCache": "Databases & Cache",
   "nav.groupSearchStorage": "Search & Storage",
   "nav.groupMessaging": "Messaging",
-  "nav.groupObsMail": "Observability & Mail",
+  "nav.groupObsMail": "Observability & Integrations",
   "nav.platform": "Platform",
   "nav.catalog": "Engine Catalog",
   "nav.catalogShort": "Catalog",
@@ -492,7 +498,7 @@ const en: Record<CoreMessageKey, string> = {
   "nav.brandTitle": "midbox v{version} · Overview",
 
   // Command Palette
-  "palette.placeholder": "Jump to view, namespace, or action...",
+  "palette.placeholder": "Find a service, port, namespace or action…",
   "palette.empty": "No matching commands.",
   "palette.hintView": "View",
   "palette.hintAction": "Action",

@@ -4,7 +4,7 @@
 
 ## 第一次重跑
 
-在 Webhook 详情中选择一条请求，点「保存为回归测试」，确认是否要模拟“已完成写入和发信，调用方没收到成功响应”。这是一项人工选择的假设。原请求、收件人、请求头、正文和目标地址均不复制。也可以直接打开「回归场景」，无需先接收 Webhook。
+在 Webhook 详情中选择一条请求，点「查看合成重试示例」，确认是否要模拟“已完成写入和发信，调用方没收到成功响应”。这是一项人工选择的假设。原请求、收件人、请求头、正文和目标地址均不复制。也可以打开「Webhook → 重试示例」，无需启动服务或接收请求。
 
 | 用例 | 投递顺序 | 每次都发信 | 按事件去重 |
 | --- | --- | --- | --- |
@@ -34,13 +34,13 @@ midbox describe scenario --json
 ## 复核和保留
 
 - 在 Unix 上用 `midbox verify retry.json --redis-binary /usr/bin/redis-server --out native.json` 复核 Redis 语义。仅传入可信的绝对路径。每次使用独立临时目录和私有 Unix socket，关闭 TCP、AOF 和快照。重放时再次传入相同版本的 Redis。引擎不可用时报告未验证。
-- Web 仅运行内置处理器。每个现存命名空间最多可见最近 8 份报告，进程最多保留 64 份。重启、删除或重建后需使用已下载文件。工作台支持显式的 `/scenarios?project=default` 链接，不会切换活动空间。
+- Web 仅运行内置处理器。每个现存命名空间最多可见最近 8 份报告，进程最多保留 64 份。重启、删除或重建后需使用已下载文件。示例链接 `/services/webhook/examples/notification-retry?project=default` 固定查看指定空间，保留旧 `/scenarios` 书签。省略 `project` 则跟随活动空间。空值、重复值和不存在的空间都会阻止运行。
 - `midbox mcp` 通过标准输入输出提供只读计划。显式加 `--allow-run` 后才可运行示例、用本次会话最近 8 个运行 ID 重放。没有任意路径、命令、URL、原生执行或部署工具。
 - `plan --target home` 的 supported 和退出码只描述本地用例能否运行。telemetry、cache、callback、data 的常驻检查分别列出访问控制、配额、恢复和审计等缺口。任何一项未验证都不能据此放行。示例无法证明写入与发信之间崩溃时不会漏发，也未覆盖外部投递、并发事务与异机恢复。
 
 ## Replay a notification failure
 
-From Webhook details, confirm a lost acknowledgement as a hypothesis, or start from Scenarios. The test always uses a synthetic fixture. It discards the first successful HTTP response after the handler has acted, then delivers E17 again. A second, independent environment delivers E17 and E18. Each event must have exactly one completion key and one captured email. SMTP envelope ownership and Redis keys are checked after every delivery, even when the totals look right.
+Open **Webhook → Retry example**, even with Webhook stopped, or choose **View synthetic retry example** from a request and confirm the lost acknowledgement hypothesis. The test always uses a synthetic fixture. It discards the first successful HTTP response after the handler has acted, then delivers E17 again. A second, independent environment delivers E17 and E18. Each event must have exactly one completion key and one captured email. SMTP envelope ownership and Redis keys are checked after every delivery, even when the totals look right.
 
 Run the commands above in a fresh directory. Expect exit 3 for `always` and 0 for `dedupe`. Exit 1 indicates an execution or I/O error, 2 invalid input and 4 unavailable capabilities or verification. Use `--out` to create new files only. Replay accepts compatible reference reports. The input fingerprint covers the versioned spec, excluding the strategy under comparison. It does not authenticate a report. Version 1 allows one synthetic test, bounded JSON (32 KiB), a positive TTL up to 20 minutes, and no external destinations.
 
@@ -52,5 +52,5 @@ On Unix, `midbox verify retry.json --redis-binary /usr/bin/redis-server --out na
 
 - `midbox mcp` exposes only `midbox_plan` over stdio. With `--allow-run`, use `midbox_run` with strategy `always`, then `midbox_replay` with its `runId` and strategy `dedupe`. Only the eight most recent runs in this session are addressable. Tools take no files, native executables or network destinations.
 - Use `GET /api/scenarios?project=default` to obtain the exact spec, generation, plan and recent reports. A HEAD request returns the current `Midbox-Generation` header. POST the received generation and spec with a strategy as same-origin JSON to the same URL. An HTTP 200 may include a failed assertion. Refresh on a 409 and back off on a 429. At most two HTTP runs execute at once, each limited to 15 seconds.
-- Reports live only in memory, up to eight visible per namespace and 64 total. Export reports before restarting or replacing a namespace. A pinned link such as `/scenarios?project=default` leaves the active project unchanged.
+- Reports live only in memory, up to eight visible per namespace and 64 total. Export reports before restarting or replacing a namespace. Pin a namespace with `/services/webhook/examples/notification-retry?project=default` or omit `project` to follow the active one. Old `/scenarios` links still work. Empty, duplicate or unknown project names block execution.
 - Keep the control plane on a trusted interface. To mount below a path, have a trusted reverse proxy authenticate access, strip the path and set `X-Forwarded-Prefix` (for example `/tools/midbox`). Forward browser history paths and API calls consistently. Direct root paths still work without the header.

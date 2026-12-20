@@ -16,9 +16,10 @@ function Outcome({ passed }: { passed: boolean }) {
   );
 }
 
-export function RunHistory({ runs, selected, onSelect }: {
+export function RunHistory({ runs, selected, disabled, onSelect }: {
   runs: Report[];
   selected?: Report;
+  disabled: boolean;
   onSelect: (id: string) => void;
 }) {
   const { locale } = useI18n();
@@ -29,7 +30,7 @@ export function RunHistory({ runs, selected, onSelect }: {
         <History className="size-3.5 text-muted" /> {t("history")}
       </h2>
       {runs.length === 0 && <p className="m-0 px-4 pb-3 text-[12px] text-muted">{t("empty")}</p>}
-      <div className="max-h-[285px] overflow-y-auto">
+      <div>
         {runs.map((run) => {
           const date = new Date(run.startedAt);
           const active = run.id === selected?.id;
@@ -38,8 +39,9 @@ export function RunHistory({ runs, selected, onSelect }: {
               key={run.id}
               type="button"
               aria-pressed={active}
+              disabled={disabled}
               onClick={() => onSelect(run.id)}
-              className={`flex w-full flex-col gap-1 px-4 py-2.5 text-left cursor-pointer border-0 border-l-2 transition-colors hover:bg-hover ${
+              className={`flex w-full flex-col gap-1 px-4 py-2.5 text-left cursor-pointer disabled:cursor-wait disabled:opacity-60 border-0 border-l-2 transition-colors enabled:hover:bg-hover ${
                 active ? "border-accent bg-hover" : "border-transparent bg-transparent"
               }`}
             >
@@ -171,7 +173,9 @@ export function RunEvidence({ report, runs, onTimeline }: {
           {" · "}{t(report.source)}{" · "}{t(report.engine)} {report.engineVersion}
           {" · "}<span className="tnum">{report.durationMs} ms</span>
         </p>
-        <Assertions report={report} other={other} />
+        <div className="overflow-x-auto">
+          <Assertions report={report} other={other} />
+        </div>
         <p className="mt-2 mb-0 text-[11.5px] leading-5 text-muted">
           {other
             ? <>{t("compared")} <code title={other.id}>{other.id.slice(0, 8)}</code> · {t("compareNote")}</>

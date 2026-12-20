@@ -16,7 +16,6 @@ import {
   ScrollText,
   Search,
   Sun,
-  TestTubeDiagonal,
 } from "lucide-react";
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { EngineLogo } from "@/components/EngineLogo";
@@ -24,7 +23,6 @@ import { MidBoxLogo } from "@/components/MidBoxLogo";
 import { IconButton } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
-import { scenarioNavMessages } from "@/i18n/messages/scenarioNav";
 import { getEngineVisual } from "@/workbenches/theme";
 import { resolveDashboardTab, type DashboardTab } from "./dashboard/types";
 import { groupSidebarServices } from "./serviceGroups";
@@ -79,7 +77,6 @@ export function Sidebar({
 }: SidebarProps) {
   const { locale, t, statusLabel } = useI18n();
   const rt = useScopedT(dashboardRuntimeMessages);
-  const st = useScopedT(scenarioNavMessages);
   const currentDashTab = resolveDashboardTab(activeTab);
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const { collapsedGroups, toggleGroup } = useCollapsedServiceGroups();
@@ -233,16 +230,6 @@ export function Sidebar({
             />
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectView("scenarios")}
-            title={st("nav")}
-            aria-label={st("nav")}
-            className={railBtnCls(activeView === "scenarios")}
-          >
-            <TestTubeDiagonal className="w-[15px] h-[15px]" />
-          </button>
-
           {serviceGroups.map((group) => (
             <div
               key={group.id}
@@ -257,11 +244,12 @@ export function Sidebar({
                     ? "bg-ok-dot"
                     : s.state === "error"
                       ? "bg-err"
-                      : "bg-line-strong";
+                      : s.state === "starting" ? "bg-warn" : "bg-line-strong";
                 return (
                   <button
                     key={s.meta.type}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => onSelectView(s.meta.type)}
                     title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
                     aria-label={s.meta.display_name}
@@ -436,16 +424,6 @@ export function Sidebar({
               })}
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => onSelectView("scenarios")}
-            className={navBtnCls(activeView === "scenarios")}
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <TestTubeDiagonal className="w-[15px] h-[15px] shrink-0 opacity-80" />
-              <span>{st("nav")}</span>
-            </span>
-          </button>
         </div>
 
         {serviceGroups.map((group, groupIdx) => {
@@ -497,6 +475,7 @@ export function Sidebar({
                       <button
                         key={s.meta.type}
                         type="button"
+                        aria-current={active ? "page" : undefined}
                         onClick={() => onSelectView(s.meta.type)}
                         title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
                         className={svcBtnCls(active)}

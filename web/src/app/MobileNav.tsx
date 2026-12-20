@@ -1,10 +1,9 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Moon, Search, Sun } from "lucide-react";
 import type { ProjectSummary, ServiceSnapshot } from "@/api/types";
 import { MidBoxLogo } from "@/components/MidBoxLogo";
 import { IconButton, StatusDot } from "@/components/ui";
-import { useI18n, useScopedT } from "@/i18n";
-import { scenarioNavMessages } from "@/i18n/messages/scenarioNav";
+import { useI18n } from "@/i18n";
 import { getEngineVisual } from "@/workbenches/theme";
 import { groupSidebarServices } from "./serviceGroups";
 
@@ -27,17 +26,17 @@ export function MobileBar({
 }) {
   const { locale, t } = useI18n();
   return (
-    <div className="flex md:hidden items-center justify-between px-4 py-2.5 bg-sidebar border-b border-line gap-2.5 shrink-0">
+    <div className="flex md:hidden items-center justify-between px-2 min-[380px]:px-4 py-2.5 bg-sidebar border-b border-line gap-2.5 shrink-0">
       <div className="flex items-center gap-2">
         <MidBoxLogo size={22} />
-        <span className="font-semibold text-[14px] tracking-[-0.02em]">midbox</span>
+        <span className="hidden min-[380px]:inline font-semibold text-[14px] tracking-[-0.02em]">midbox</span>
       </div>
       <div className="flex items-center gap-1.5">
         <select
           aria-label={t("nav.namespace")}
           value={activeProject}
           onChange={(e) => onSelectProject(e.target.value)}
-          className="field-input w-[116px] h-[29px] !py-0 !px-2 text-[12px]"
+          className="field-input w-[110px] min-[420px]:w-[134px] h-[29px] !py-0 !px-2 text-[12px]"
         >
           {projects.map((p) => (
             <option key={p.name} value={p.name}>
@@ -75,8 +74,8 @@ export function MobileNav({
   services: ServiceSnapshot[];
   onSelectView: (view: string) => void;
 }) {
-  const { t } = useI18n();
-  const st = useScopedT(scenarioNavMessages);
+  const { t, statusLabel } = useI18n();
+  const rail = useRef<HTMLElement>(null);
   const orderedServices = useMemo(
     () => groupSidebarServices(services).flatMap((g) => g.services),
     [services],
@@ -87,10 +86,16 @@ export function MobileNav({
     otlpSvc.options?.self_monitor !== false &&
     otlpSvc.metrics?.extra?.self_monitor !== false;
 
+  // Re-center only on navigation or initial service discovery, not on polls.
+  useEffect(() => {
+    rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [activeView, services.length]);
+
   return (
-    <nav className="flex md:hidden items-center gap-1 px-2.5 py-1.5 bg-surface border-t border-line overflow-x-auto shrink-0">
+    <nav ref={rail} aria-label={t("nav.main")} className="flex md:hidden items-center gap-1 px-2.5 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))] bg-surface border-t border-line overflow-x-auto shrink-0">
       <button
         type="button"
+        aria-current={activeView === "overview" ? "page" : undefined}
         onClick={() => onSelectView("overview")}
         className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
           activeView === "overview"
@@ -102,6 +107,7 @@ export function MobileNav({
       </button>
       <button
         type="button"
+        aria-current={activeView === "dashboard" ? "page" : undefined}
         onClick={() => onSelectView("dashboard")}
         className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
           activeView === "dashboard"
@@ -112,21 +118,12 @@ export function MobileNav({
         {selfMonitorLive && <StatusDot state="running" />}
         <span>{t("nav.dashboard")}</span>
       </button>
-      <button
-        type="button"
-        onClick={() => onSelectView("scenarios")}
-        className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
-          activeView === "scenarios"
-            ? "bg-hover text-ink font-semibold"
-            : "bg-transparent text-muted font-medium"
-        }`}
-      >
-        {st("nav")}
-      </button>
       {orderedServices.map((s) => (
         <button
           key={s.meta.type}
           type="button"
+          aria-current={activeView === s.meta.type ? "page" : undefined}
+          aria-label={`${s.meta.display_name} · ${statusLabel(s.state)} · :${s.port}`}
           onClick={() => onSelectView(s.meta.type)}
           className={`inline-flex items-center gap-1.5 py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
             activeView === s.meta.type
@@ -140,6 +137,7 @@ export function MobileNav({
       ))}
       <button
         type="button"
+        aria-current={activeView === "catalog" ? "page" : undefined}
         onClick={() => onSelectView("catalog")}
         className={`py-2 px-3 rounded-[7px] text-[12.5px] whitespace-nowrap cursor-pointer border-0 shrink-0 ${
           activeView === "catalog"

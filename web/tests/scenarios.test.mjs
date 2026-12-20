@@ -20,14 +20,17 @@ after(() => server.close());
 const prefix = "/tools/midbox";
 globalThis.document = { querySelector: () => ({ content: prefix + "/" }) };
 globalThis.window = { location: { pathname: prefix + "/scenarios", search: "?project=alpha" } };
-const { parseRouteFromLocation, formatRouteUrl, webhookScenarioUrl } =
+const { parseRouteFromLocation, formatRouteUrl, webhookScenarioUrl, unpinExample } =
   await server.ssrLoadModule("/src/app/useConsoleRoute.ts");
 const { scenarioRequests, watchGeneration } = await server.ssrLoadModule("/src/app/scenarios/requests.ts");
 const { comparisonFor } = await server.ssrLoadModule("/src/app/scenarios/model.ts");
 const { I18nProvider } = await server.ssrLoadModule("/src/i18n/index.tsx");
-const { RunEvidence } = await server.ssrLoadModule("/src/app/scenarios/RunEvidence.tsx");
+const { RunEvidence, RunHistory } = await server.ssrLoadModule("/src/app/scenarios/RunEvidence.tsx");
 const { ScenarioDrawer } = await server.ssrLoadModule("/src/app/scenarios/ScenarioDrawers.tsx");
 const { default: ScenariosPage } = await server.ssrLoadModule("/src/app/scenarios/ScenariosPage.tsx");
+const { default: WebhookWorkbench } = await server.ssrLoadModule("/src/workbenches/webhook/WebhookWorkbench.tsx");
+const { WebhookDetailHeader } = await server.ssrLoadModule("/src/workbenches/webhook/WebhookDetailPane.tsx");
+const examplePath = prefix + "/services/webhook/examples/notification-retry";
 
 const report = {
   id: "a".repeat(32),
@@ -60,14 +63,26 @@ const state = {
 test("the proxy prefix survives direct links, back/forward and service tabs", () => {
   const current = parseRouteFromLocation();
   assert.equal(current.project, "alpha");
-  assert.equal(formatRouteUrl(current), prefix + "/scenarios?project=alpha");
-  assert.equal(webhookScenarioUrl("team A"), prefix + "/scenarios?project=team+A&from=webhook");
-  window.location.search = "?project=";
-  assert.equal(parseRouteFromLocation().project, "");
-  window.location.search = "?project=alpha&project=beta";
-  assert.equal(parseRouteFromLocation().project, "");
-  window.location.search = "";
-  assert.equal(parseRouteFromLocation().project, undefined);
+  assert.equal(formatRouteUrl(current), examplePath + "?project=alpha");
+  assert.equal(webhookScenarioUrl("team A"), examplePath + "?project=team+A&from=webhook");
+  for (const pathname of [prefix + "/scenarios", examplePath, examplePath + "/"]) {
+    window.location = { pathname, search: "?project=team+A&from=webhook" };
+    const detail = parseRouteFromLocation();
+    assert.equal(detail.project, "team A");
+    assert.equal(detail.fromWebhook, true);
+    assert.equal(formatRouteUrl(detail), webhookScenarioUrl("team A"));
+    assert.equal(formatRouteUrl(unpinExample(detail)), examplePath + "?from=webhook");
+    window.location.search = "?project=";
+    assert.equal(parseRouteFromLocation().project, "");
+    window.location.search = "?project=alpha&project=beta";
+    assert.equal(parseRouteFromLocation().project, "");
+    assert.equal(formatRouteUrl(parseRouteFromLocation()), examplePath + "?project=");
+    window.location.search = "";
+    assert.equal(parseRouteFromLocation().project, undefined);
+    assert.equal(formatRouteUrl(parseRouteFromLocation()), examplePath);
+  }
+  window.location = { pathname: prefix + "/services/webhook", search: "?tab=examples&project=alpha&project=beta" };
+  assert.equal(formatRouteUrl(parseRouteFromLocation()), examplePath + "?project=");
   window.location = { pathname: prefix + "/services/redis/", search: "?tab=runtime" };
   assert.equal(formatRouteUrl(parseRouteFromLocation()), prefix + "/services/redis?tab=runtime");
   assert.equal(formatRouteUrl({ view: "overview" }), prefix + "/");
@@ -198,13 +213,60 @@ test("the visible page checks identity, drops stale runs and cancels work on rec
   assert.equal(visibility, undefined);
 });
 
-test("Webhook entry asks for the hypothesis before revealing any run actions", () => {
-  const html = renderToStaticMarkup(h(I18nProvider, null, h(ScenariosPage, {
-    project: "alpha", pinned: true, fromWebhook: true,
+test("Webhook exposes its retry example with no captured requests, even while stopped", () => {
+  for (const state of ["stopped", "running"]) {
+    const html = renderToStaticMarkup(h(I18nProvider, null, h(WebhookWorkbench, {
+      project: "alpha",
+      service: { project: "alpha", state, meta: { type: "webhook", display_name: "Webhook" }, host: "127.0.0.1", port: 9789 },
+      onTabNavigate() {},
+    })));
+    assert.match(html, /role="tab"[^>]*><span>重试示例<\/span>/);
+    assert.doesNotMatch(html, /保存为回归测试|运行原始策略/);
+  }
+});
+
+test("request detail links to the synthetic hypothesis without transferring request data", () => {
+  const html = renderToStaticMarkup(h(I18nProvider, null, h(WebhookDetailHeader, {
+    project: "team A", targets: [], baseUrl: "http://127.0.0.1:9789",
+    detail: {
+      method: "POST", path: "/secret", raw_query: "s=private", status_code: 200,
+      headers: { Test: "sensitive" }, body: "confidential",
+    },
   })));
-  assert.match(html, /用此假设创建测试|Use this hypothesis/);
+  const entry = html.match(/<a [^>]+>/)?.[0];
+  assert.equal(entry?.match(/href="([^"]+)"/)?.[1].replaceAll("&amp;", "&"), webhookScenarioUrl("team A"));
+  assert.match(entry, /查看合成重试示例/);
+  assert.doesNotMatch(entry, /secret|private|sensitive|confidential/);
+});
+
+test("Webhook entry asks for the hypothesis and identifies the active destination of the return link", () => {
+  const html = renderToStaticMarkup(h(I18nProvider, null, h(ScenariosPage, {
+    project: "alpha", activeProject: "beta", pinned: true, fromWebhook: true,
+  })));
+  assert.match(html, /用此假设打开示例|Open example with this hypothesis/);
   assert.match(html, /合成事件|synthetic events/);
-  assert.doesNotMatch(html, /运行原始策略|Run without deduplication/);
+  assert.match(html, /aria-current="page".*通知重试示例/);
+  assert.match(html, /返回活动空间 beta 的 Webhook/);
+  assert.match(html, /<code[^>]*>alpha<\/code>/);
+  assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), Array(2).fill(prefix + "/services/webhook"));
+  assert.doesNotMatch(html, /运行原始策略|Run without deduplication|常驻检查/);
+});
+
+test("an invalid pinned namespace does not offer a run or a hypothesis", () => {
+  const html = renderToStaticMarkup(h(I18nProvider, null, h(ScenariosPage, {
+    project: "", activeProject: "beta", pinned: true, fromWebhook: true,
+  })));
+  assert.match(html, /role="alert"/);
+  assert.doesNotMatch(html, /用此假设打开示例|运行原始策略|运行去重策略/);
+});
+
+test("the CLI drawer keeps replay commands and excludes unrelated home deployment checks", () => {
+  const html = renderToStaticMarkup(h(I18nProvider, null, h(ScenarioDrawer, {
+    drawer: "cli", spec: state.spec, report,
+  })));
+  assert.match(html, /midbox run export-notify-retry/);
+  assert.match(html, /midbox replay baseline.json --strategy dedupe/);
+  assert.doesNotMatch(html, /--target home|midbox home|常驻检查/);
 });
 
 test("a failed reference run includes observed counts, scope and unverified behavior", () => {
@@ -214,6 +276,18 @@ test("a failed reference run includes observed counts, scope and unverified beha
   assert.match(html, /未运行你的应用|Your application was not tested/);
   assert.match(html, /崩溃恢复|Crash recovery/);
   assert.match(html, /导出报告|Export report/);
+});
+
+test("history cannot change the selected evidence while a new run is pending", () => {
+  const selected = { ...report, startedAt: "2026-01-01T00:00:00Z" };
+  for (const disabled of [true, false]) {
+    const html = renderToStaticMarkup(h(I18nProvider, null, h(RunHistory, {
+      runs: [selected], selected, disabled,
+    })));
+    const entry = html.match(/<button [^>]*aria-pressed="true"[^>]*>/)?.[0];
+    assert.ok(entry);
+    assert.equal(entry.includes("disabled="), disabled);
+  }
 });
 
 test("correct totals cannot conceal emails assigned to the wrong event", () => {

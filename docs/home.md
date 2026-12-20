@@ -1,5 +1,7 @@
 # 独立常驻短期遥测
 
+控制台的「总览 → 常驻部署检查」按短期遥测、可重建缓存、回调和持久数据列出准入要求。展开时才会请求 `GET /api/home/readiness`，只返回静态清单。切换开发命名空间不会切换常驻进程。要查实际存储和指标的最后上报时间，请使用下方的只读观察命令。
+
 [English](#home-telemetry)
 
 适用于只需最近一段时间数值趋势、可以从来源重新采样的单机服务。常驻进程和开发控制台分别启动，不能在工作台里把现有命名空间直接升级为常驻服务。开发实例停止、重建或执行 `midbox down --all` 时，独立接收器应继续工作。
@@ -85,6 +87,8 @@ midbox describe home --json
 用系统服务管理生命周期、启动重试、CPU、内存、任务和文件描述符。可先采用 96 MiB 内存和四分之一核预算做压力测试。建议用独立进程监控观察通道本身、sampledAt、每条 series 的 lastAcceptedAt、storageHealthy、checkpointAt、checkpointFailures、重启与拒绝增量。以 30 秒采样为例，任意一项 90 秒未到达即应告警。状态命令执行成功仅表示获得有效状态。生产前还需独立验证告警送达、主机恢复与业务可接受的中断时长。
 
 ## Home telemetry
+
+**Overview → Deployment checks** fetches the static workload requirements from `GET /api/home/readiness` when opened. Choosing another development namespace leaves the receiver unchanged. Use the read-only observer below to check storage health and the latest samples.
 
 Use this opt-in foreground process for disposable numeric aggregates on a trusted host. The Unix setup and Python sender above are runnable from the repository root with midbox on PATH. Each token is a different 32-byte random secret stored as lowercase hex. Protect the two files separately (0400 or 0600) and use an exclusive state directory (0700). Resolve relative paths from each JSON file. Do not expose plaintext loopback traffic to an untrusted network. Only the observer needs the read token. Start `midbox mcp --home-observer home-observer.json` to grant a client the parameterless, read-only `midbox_home_status` tool. CLI status returns full history.
 

@@ -93,7 +93,7 @@ export function WebhookDetailHeader({
     : wt("btn.replay");
 
   return (
-    <div className="flex items-center justify-between gap-2 w-full min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-2 w-full min-w-0">
       <div className="flex items-center gap-2 min-w-0">
         <span
           className={`text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded-[5px] shrink-0 ${methodBadgeClass(detail.method)}`}
@@ -120,15 +120,15 @@ export function WebhookDetailHeader({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         <a
           href={webhookScenarioUrl(project)}
-          aria-label={wt("btn.saveScenario")}
-          title={wt("btn.saveScenario")}
+          aria-label={wt("btn.retryExample")}
+          title={wt("btn.retryExample")}
           className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[5px] text-[11.5px] font-medium text-muted no-underline hover:bg-hover hover:text-ink"
         >
           <TestTubeDiagonal className="w-3 h-3" />
-          <span className="hidden xl:inline">{wt("btn.saveScenario")}</span>
+          <span className="hidden xl:inline">{wt("btn.retryExample")}</span>
         </a>
         <Button size="xs" variant="subtle" onClick={() => onCopyCurl(buildCurlCommand(detail, baseUrl))}>
           <Copy className="w-3 h-3" />

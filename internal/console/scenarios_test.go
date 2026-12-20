@@ -134,6 +134,45 @@ func TestScenarioConsole(t *testing.T) {
 	}
 }
 
+func TestStopAllConfirmation(t *testing.T) {
+	_, h := fixtureServer(t)
+	var snapshot struct {
+		Revision string `json:"stop_revision"`
+	}
+	res := request(t, h, "/api/services?project=default", nil, "")
+	if err := json.Unmarshal(res.Body.Bytes(), &snapshot); err != nil || snapshot.Revision == "" {
+		t.Fatal(err, res.Body.String())
+	}
+	var other struct {
+		Revision string `json:"stop_revision"`
+	}
+	res = request(t, h, "/api/services?project=other", nil, "")
+	if err := json.Unmarshal(res.Body.Bytes(), &other); err != nil || other.Revision == "" {
+		t.Fatal(err, res.Body.String())
+	}
+	for _, tc := range []struct {
+		project, revision string
+		code              int
+	}{
+		{"default", snapshot.Revision, http.StatusOK},
+		{"other", snapshot.Revision, http.StatusConflict},
+		{"other", other.Revision, http.StatusConflict},
+		{"default", "stale", http.StatusConflict},
+		{"default", "", http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest("POST", "/api/services/stop-all?project="+tc.project, nil)
+		req.Header.Set("Midbox-Stop-Revision", tc.revision)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Error(tc.project, w.Code, w.Body.String())
+		}
+	}
+	if r := request(t, h, "/api/services/stop-all?project=other", "{}", ""); r.Code != http.StatusOK {
+		t.Fatal("legacy client", r.Code)
+	}
+}
+
 func TestRunBoundAndGenerationChange(t *testing.T) {
 	sup, _ := fixtureServer(t)
 	gen, _ := sup.ProjectGeneration("other")
@@ -177,6 +216,7 @@ func TestMountedConsoleIndex(t *testing.T) {
 	h := spaHandler(fsys, false)
 	for _, test := range []struct{ path, prefix, contains string }{
 		{"/", "", index}, {"/", "/tools/box/", `src="/tools/box/assets/app.js"`},
+		{"/services/webhook/examples/notification-retry?project=other", "/box", `content="/box"`},
 		{"/scenarios?project=other", "/box", `content="/box"`},
 		{"/dashboard", "/box", `href="/box/favicon.svg"`},
 		{"/assets/app.js", "/box", "fetch('/api/projects')"},
@@ -189,5 +229,29 @@ func TestMountedConsoleIndex(t *testing.T) {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), test.contains) {
 			t.Errorf("%+v got %s", test, rec.Body)
 		}
+	}
+}
+
+func TestHomeReadinessIsPolicyOnly(t *testing.T) {
+	_, h := fixtureServer(t)
+	const path = "/api/home/readiness"
+	r := request(t, h, path, nil, "https://example.org")
+	if r.Code != http.StatusOK || r.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal(r.Code, r.Header())
+	}
+	var fields map[string]json.RawMessage
+	var gates []scenario.Gate
+	if json.Unmarshal(r.Body.Bytes(), &fields) != nil || len(fields) != 1 ||
+		json.Unmarshal(fields["gates"], &gates) != nil || len(gates) != 4 {
+		t.Fatal(r.Body.String())
+	}
+	for i, key := range []string{"telemetry", "cache", "callback", "data"} {
+		if gates[i].Service != key || len(gates[i].Required) == 0 || (gates[i].Status == "blocked") != (i >= 2) {
+			t.Fatal(gates[i])
+		}
+	}
+	if request(t, h, path+"?project=other", nil, "").Code != http.StatusBadRequest ||
+		request(t, h, path, "{}", "").Code < 400 {
+		t.Fatal("policy must be read-only and independent of the active workspace")
 	}
 }

@@ -57,12 +57,18 @@ func PlanFor(s Spec, target string) (Plan, error) {
 	sort.Strings(p.Gaps)
 	p.Supported = len(p.Gaps) == 0
 	if target == "home" {
-		p.Gates = []Gate{
-			{"telemetry", "unverified", []string{"access_control", "retention_and_quota", "redaction", "drop_alerts", "restart"}},
-			{"cache", "unverified", []string{"authentication", "resource_limits", "cold_rebuild"}},
-			{"callback", "blocked", []string{"persist_before_ack", "idempotent_delivery", "retry_budget", "audited_replay"}},
-			{"data", "blocked", []string{"native_identity", "durable_writes", "offsite_backup", "restore_drill", "recovery_objectives"}},
-		}
+		p.Gates = HomeRequirements()
 	}
 	return p, nil
+}
+
+// HomeRequirements returns a fresh copy of the operating requirements. These
+// are policy, independent of any example run or local receiver configuration.
+func HomeRequirements() []Gate {
+	return []Gate{
+		{"telemetry", "unverified", []string{"access_control", "retention_and_quota", "redaction", "drop_alerts", "restart"}},
+		{"cache", "unverified", []string{"authentication", "resource_limits", "cold_rebuild"}},
+		{"callback", "blocked", []string{"persist_before_ack", "idempotent_delivery", "retry_budget", "audited_replay"}},
+		{"data", "blocked", []string{"native_identity", "durable_writes", "offsite_backup", "restore_drill", "recovery_objectives"}},
+	}
 }

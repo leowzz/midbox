@@ -1,279 +1,180 @@
-import { FolderCog, Loader2, Play, RefreshCw, Rocket, RotateCw, SlidersHorizontal, Square } from "lucide-react";
-import { formatBytes } from "@/api/client";
-import type { OverviewResponse, ProjectSummary, ServiceSnapshot, StartupAction } from "@/api/types";
-import { EngineLogo } from "@/components/EngineLogo";
-import { AddrChip, Button, IconButton, StatusPill } from "@/components/ui";
-import { StartupProgressCard } from "@/components/workbench";
-import { useI18n } from "@/i18n";
+import { useState } from "react";
+import { AlertTriangle, ClipboardCheck, FolderCog, Loader2, Play, RefreshCw, Square } from "lucide-react";
+import type { OverviewResponse, ProjectSummary, ServiceSnapshot } from "@/api/types";
+import { Button, IconButton } from "@/components/ui";
+import { useI18n, useScopedT } from "@/i18n";
+import { overviewMessages } from "@/i18n/messages/overview";
+import { ListNotice, ServiceFilter } from "./overview/ServiceFilter";
+import { ServiceRows, type PendingAction, type ServiceActions } from "./overview/ServiceRows";
+import { serviceGroups, states, type StatusFilter } from "./overview/filters";
+import { allServices, isFiltered, type OverviewFilter } from "./overview/useOverviewControls";
 
-interface OverviewPageProps {
+interface OverviewPageProps extends ServiceActions {
   overview: OverviewResponse | null;
   activeProject: string;
   projects: ProjectSummary[];
   services: ServiceSnapshot[];
-  onRefresh: () => void;
-  onCopy: (text: string) => void;
-  onOpenWorkbench: (type: string, tab?: string) => void;
+  serviceLoad: "loading" | "ready" | "failed";
+  onRefresh: () => Promise<void>;
+  onReadiness: () => void;
   onManageNamespaces: () => void;
-  onConfigure: (svc: ServiceSnapshot) => void;
-  onServiceAction: (type: string, action: "start" | "stop" | "restart") => void;
-  onStartupControl?: (type: string, action: StartupAction) => Promise<void>;
   onBulkAction: (action: "start-all" | "stop-all") => void;
   bulkBusy?: "start-all" | "stop-all" | null;
+  canStartAll: boolean;
+  canStopAll: boolean;
+  filter: OverviewFilter;
+  onFilter: (filter: OverviewFilter) => void;
+  pending: ReadonlyMap<string, PendingAction>;
 }
 
-export function OverviewPage({
-  overview,
-  activeProject,
-  projects,
-  services,
-  onRefresh,
-  onCopy,
-  onOpenWorkbench,
-  onManageNamespaces,
-  onConfigure,
-  onServiceAction,
-  onStartupControl,
-  onBulkAction,
-  bulkBusy = null,
+export function OverviewPage(props: OverviewPageProps) {
+  // A refresh indicator belongs to a single namespace.
+  return <NamespaceOverview key={props.activeProject} {...props} />;
+}
+
+function NamespaceOverview({
+  activeProject, projects, overview, services, serviceLoad, bulkBusy, onRefresh, onManageNamespaces,
+  filter, onFilter, pending, canStartAll, canStopAll,
+  onReadiness, onBulkAction, onServiceAction, onStartupControl, onConfigure, onCopy, onOpenWorkbench,
 }: OverviewPageProps) {
-  const { t } = useI18n();
-  const runningInNs = services.filter((s) => s.state === "running").length;
-  const activeInNs = services.filter(
-    (s) => s.state === "running" || s.state === "starting",
-  ).length;
-  const otherRunning = projects
-    .filter((p) => p.name !== activeProject)
-    .reduce((sum, p) => sum + (p.running_count || 0), 0);
-  const allRunning = services.length > 0 && activeInNs === services.length;
-  const noneRunning = activeInNs === 0;
+  const { t, statusLabel } = useI18n();
+  const ot = useScopedT(overviewMessages);
+  const { query, status } = filter;
+  const [refreshing, setRefreshing] = useState(false);
+  const groups = serviceGroups(services, status, query, t);
+  const filtered = isFiltered(filter);
+  const loading = serviceLoad === "loading";
+  const failed = serviceLoad === "failed";
+  const current = overview?.active_project === activeProject ? overview : null;
+  const count = (state: StatusFilter) => services.filter((s) => state === "all" || s.state === state).length;
+
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function reset() {
+    onFilter(allServices);
+  }
+
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-4 md:px-8 md:py-[26px]">
-      <div className="w-full max-w-[1120px] mx-auto flex flex-col gap-5">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em]">
-              {t("overview.title")}
-            </h1>
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 md:px-7 md:py-6">
+      <div className="@container mx-auto flex max-w-[1200px] flex-col gap-4 text-ink">
+        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex min-w-0 max-w-full items-center gap-2.5">
+            <h1 className="m-0 shrink-0 text-xl font-semibold tracking-tight">{t("nav.overview")}</h1>
             <button
-              type="button"
-              onClick={onManageNamespaces}
-              title={
-                overview?.namespace_config_path
-                  ? t("overview.manageNsWithPath", { path: overview.namespace_config_path })
-                  : t("nav.manageNamespaces")
-              }
-              className="inline-flex items-center gap-1.5 text-[11.5px] font-mono px-2.5 py-0.5 rounded-full bg-surface border border-line text-muted hover:text-ink hover:border-line-strong shadow-xs cursor-pointer transition-colors"
+              type="button" disabled={!activeProject} onClick={onManageNamespaces}
+              title={current?.namespace_config_path
+                ? t("overview.manageNsWithPath", { path: current.namespace_config_path })
+                : t("nav.manageNamespaces")}
+              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-1 text-xs shadow-xs hover:border-line-strong"
             >
-              <FolderCog className="w-3 h-3" />
-              <span>ns:{activeProject}</span>
+              <FolderCog className="size-3.5 shrink-0 text-muted" />
+              <span className="sr-only">{t("nav.manageNamespaces")} </span>
+              <span className="truncate font-mono">{activeProject || "—"}</span>
             </button>
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button
-              variant="primary"
-              disabled={bulkBusy !== null || allRunning || services.length === 0}
-              onClick={() => onBulkAction("start-all")}
-              title={t("overview.startAllTitle", { project: activeProject })}
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{bulkBusy === "start-all" ? t("overview.startingAll") : t("overview.startAll")}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button variant="subtle" size="sm" onClick={onReadiness}>
+              <ClipboardCheck className="size-3.5" />{ot("checks")}
             </Button>
-            <Button
-              variant="danger"
-              disabled={bulkBusy !== null || noneRunning}
-              onClick={() => onBulkAction("stop-all")}
-              title={t("overview.stopAllTitle", { project: activeProject })}
-            >
-              <Square className="w-3 h-3 fill-current" />
-              <span>{bulkBusy === "stop-all" ? t("overview.stoppingAll") : t("overview.stopAll")}</span>
+            <IconButton onClick={() => void refresh()} disabled={loading || refreshing} aria-label={t("common.refresh")} title={t("common.refresh")}>
+              <RefreshCw className={refreshing ? "size-3.5 motion-safe:animate-spin" : "size-3.5"} />
+            </IconButton>
+            <Button disabled={!canStartAll} onClick={() => onBulkAction("start-all")}
+              title={t("overview.startAllTitle", { project: activeProject })}>
+              {bulkBusy === "start-all" ? <Loader2 className="size-3.5 motion-safe:animate-spin" /> : <Play className="size-3 fill-current" />}
+              {t(bulkBusy === "start-all" ? "overview.startingAll" : "overview.startAll")}
             </Button>
-            <Button onClick={onRefresh}>
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>{t("common.refresh")}</span>
+            <Button disabled={!canStopAll} onClick={() => onBulkAction("stop-all")}
+              className="enabled:hover:text-err" title={t("overview.stopAllTitle", { project: activeProject })}>
+              {bulkBusy === "stop-all" ? <Loader2 className="size-3.5 motion-safe:animate-spin" /> : <Square className="size-3" />}
+              {t(bulkBusy === "stop-all" ? "overview.stoppingAll" : "overview.stopAll")}
             </Button>
           </div>
-        </div>
+        </header>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tnum">
-          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">{t("overview.running")}</span>
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
-                {services.length > 0 ? `${runningInNs} / ${services.length}` : overview ? `${overview.running_count} / ${overview.total_services}` : "0 / 0"}
-              </strong>
-              {otherRunning > 0 && (
-                <button
-                  type="button"
-                  onClick={onManageNamespaces}
-                  className="text-[11px] font-mono text-muted hover:text-ink underline decoration-dotted bg-transparent border-0 p-0 cursor-pointer"
-                  title={t("overview.otherRunningTitle")}
-                >
-                  {t("overview.otherRunning", { count: otherRunning })}
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">{t("common.throughput")}</span>
-            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono flex items-baseline gap-1.5">
-              <span>{overview ? Math.round(overview.ops_per_sec).toLocaleString() : "0"}</span>
-              <span className="text-[11.5px] font-normal text-muted">ops/s</span>
-            </strong>
-          </div>
-          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">{t("common.connections")}</span>
-            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
-              {overview ? overview.connections : 0}
-            </strong>
-          </div>
-          <div className="bg-surface border border-line rounded-[10px] px-4 py-3.5 shadow-xs flex flex-col gap-1">
-            <span className="text-[11.5px] text-muted font-medium">
-              {t("overview.processMemory")}
-            </span>
-            <strong className="text-[20px] font-semibold tracking-[-0.025em] font-mono">
-              {overview ? `${overview.memory_mb.toFixed(1)} MB` : "0 MB"}
-            </strong>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-3.5">
-          {services.map((s) => {
-            const running = s.state === "running";
-            const addr = `${s.host}:${s.port}`;
-            return (
-              <div
-                key={s.meta.type}
-                className="bg-surface border border-line rounded-[12px] p-[18px] flex flex-col gap-3.5 shadow-sm transition-all hover:border-line-strong hover:shadow-md"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => onOpenWorkbench(s.meta.type)}
-                    className="flex items-center gap-3 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer group"
-                  >
-                    <div className="w-9 h-9 rounded-[9px] bg-subtle border border-line grid place-items-center shrink-0 text-ink group-hover:border-line-strong transition-colors">
-                      <EngineLogo type={s.meta.type} size={22} />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-[15px] font-semibold tracking-[-0.015em] text-ink truncate">
-                        {s.meta.display_name}
-                      </div>
-                      <div className="text-[12px] text-muted mt-0.5 truncate">
-                        {s.meta.protocol} · {s.meta.engine}
-                      </div>
-                    </div>
-                  </button>
-                  <StatusPill state={s.state} />
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5 bg-subtle border border-line rounded-[8px] px-3 py-2.5 tnum">
-                  <div>
-                    <div className="text-[11px] text-faint">{t("common.items")}</div>
-                    <div className="text-[13.5px] font-semibold font-mono mt-0.5">
-                      {running ? s.metrics.item_count.toLocaleString() : "—"}
-                    </div>
+        {loading ? <ListNotice text={ot("loading")} loading /> : (
+          <>
+            {failed && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn">
+                <AlertTriangle aria-hidden="true" className="size-4" />
+                <span className="flex-[1_1_14rem]">{ot("failed")}{services.length > 0 && " · " + ot("stale")}</span>
+                <Button size="sm" disabled={refreshing} onClick={() => void refresh()}>{ot("retry")}</Button>
+              </div>
+            )}
+            {!failed && <Summary overview={current} running={count("running")} total={services.length}
+              others={projects.filter((p) => p.name !== activeProject).reduce((n, p) => n + p.running_count, 0)}
+              onManage={onManageNamespaces} />}
+            {!services.length ? !failed && <ListNotice text={ot("empty")} /> : (
+              <>
+                <ServiceFilter<StatusFilter>
+                  query={query} onQuery={(query) => onFilter({ ...filter, query })} label={ot("search")} statusLabel={ot("states")}
+                  options={[
+                    { id: "all", label: t("common.all"), count: services.length },
+                    ...states.map((id) => ({ id, label: statusLabel(id), count: count(id) })),
+                  ]}
+                  selected={status} onSelect={(status) => onFilter({ ...filter, status })}
+                />
+                {filtered && groups.length > 0 && (
+                  <div className="-my-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                    {ot("filterNote")}<Button variant="subtle" size="xs" onClick={reset}>{ot("reset")}</Button>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-faint">{t("common.opsPerSec")}</div>
-                    <div className="text-[13.5px] font-semibold font-mono mt-0.5">
-                      {running ? Math.round(s.metrics.ops_per_sec).toLocaleString() : "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-faint">{t("common.storage")}</div>
-                    <div className="text-[13.5px] font-semibold font-mono mt-0.5">
-                      {formatBytes(s.metrics.storage_bytes)}
-                    </div>
-                  </div>
-                </div>
-
-                {!running && (s.state === "starting" || Boolean(s.startup_progress)) && (
-                  <StartupProgressCard
-                    service={s}
-                    variant="mini"
-                    onCopy={onCopy}
-                    onStartupControl={onStartupControl}
+                )}
+                {!groups.length ? <ListNotice text={ot("noResults")} clear={reset} /> : (
+                  <ServiceRows
+                    groups={groups} stale={failed} locked={Boolean(bulkBusy)} pending={pending}
+                    onCopy={onCopy} onConfigure={onConfigure} onOpenWorkbench={onOpenWorkbench}
+                    onServiceAction={onServiceAction} onStartupControl={onStartupControl}
                   />
                 )}
-
-                {s.last_error && (
-                  <div className="text-[12px] text-err bg-err-soft px-2.5 py-2 rounded-[7px] font-mono break-words flex items-center justify-between gap-2">
-                    <span className="min-w-0 leading-snug">{s.last_error}</span>
-                    {/already in use|port/i.test(s.last_error) && (
-                      <Button
-                        size="xs"
-                        onClick={() => onConfigure(s)}
-                        className="shrink-0 font-sans"
-                      >
-                        {t("common.changePort")}
-                      </Button>
-                    )}
-                  </div>
-                )}
-
-                <div className="mt-auto pt-0.5 flex items-center justify-between gap-2 flex-wrap">
-                  <AddrChip addr={addr} onCopy={onCopy} />
-                  <div className="flex items-center gap-1.5 ml-auto">
-                    <IconButton
-                      subtle
-                      onClick={() => onConfigure(s)}
-                      title={t("common.configure")}
-                      aria-label={t("common.configure")}
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                    </IconButton>
-                    {running && (
-                      <IconButton
-                        subtle
-                        onClick={() => onServiceAction(s.meta.type, "restart")}
-                        title={t("common.restart")}
-                        aria-label={t("common.restart")}
-                      >
-                        <RotateCw className="w-3.5 h-3.5" />
-                      </IconButton>
-                    )}
-                    <Button
-                      size="sm"
-                      onClick={() => onOpenWorkbench(s.meta.type, "runtime")}
-                      title={t("overview.quickStartTitle")}
-                    >
-                      <Rocket className="w-3.5 h-3.5" />
-                      <span>{t("common.quickStart")}</span>
-                    </Button>
-                    {running && (
-                      <Button size="sm" onClick={() => onOpenWorkbench(s.meta.type)}>
-                        {t("common.open")}
-                      </Button>
-                    )}
-                    {running ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => onServiceAction(s.meta.type, "stop")}
-                      >
-                        {t("common.stop")}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={s.state === "starting"}
-                        onClick={() => onServiceAction(s.meta.type, "start")}
-                      >
-                        {s.state === "starting" && <Loader2 className="w-3 h-3 animate-spin" />}
-                        <span>
-                          {s.state === "starting" ? t("wb.startingBtn") : t("common.start")}
-                        </span>
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              </>
+            )}
+          </>
+        )}
       </div>
     </div>
+  );
+}
+
+function Summary({
+  overview, running, total, others, onManage,
+}: {
+  overview: OverviewResponse | null;
+  running: number;
+  total: number;
+  others: number;
+  onManage: () => void;
+}) {
+  const { t } = useI18n();
+  const items = [
+    [t("overview.running"), `${running} / ${total}`],
+    [t("common.throughput"), overview ? Math.round(overview.ops_per_sec).toLocaleString() + " ops/s" : "—"],
+    [t("common.connections"), overview ? overview.connections.toLocaleString() : "—"],
+    [t("overview.processMemory"), overview ? overview.memory_mb.toFixed(1) + " MB" : "—"],
+  ];
+  return (
+    <dl className="m-0 grid grid-cols-2 gap-y-3 border-y border-line py-3 tnum @min-[620px]:grid-cols-4">
+      {items.map(([label, value], index) => (
+        <div key={label} className="min-w-0 px-2 @min-[620px]:px-4 @min-[620px]:not-first:border-l @min-[620px]:border-line">
+          <dt className="text-[11.5px] text-muted">{label}</dt>
+          <dd className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2">
+            <span title={value} className="truncate font-mono text-base font-semibold tracking-tight">{value}</span>
+            {!index && others > 0 && (
+              <button type="button" onClick={onManage} title={t("overview.otherRunningTitle")}
+                className="cursor-pointer text-[11px] text-muted underline decoration-dotted underline-offset-2 hover:text-ink">
+                {t("overview.otherRunning", { count: others })}
+              </button>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
