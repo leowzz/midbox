@@ -29,9 +29,9 @@ func TestRenderPostgresConfAndPGHBA(t *testing.T) {
 		"unix_socket_directories = ''",
 		"shared_buffers = '64MB'",
 		"max_connections = 80",
-		"fsync = off",
-		"synchronous_commit = off",
-		"full_page_writes = off",
+		"fsync = on",
+		"synchronous_commit = on",
+		"full_page_writes = on",
 		"logging_collector = off",
 		"ssl = on",
 		"ssl_cert_file = 'server.crt'",
@@ -39,7 +39,18 @@ func TestRenderPostgresConfAndPGHBA(t *testing.T) {
 	}
 	for _, want := range expectedSnippets {
 		if !strings.Contains(conf, want) {
-			t.Errorf("postgresql.conf missing %q:\n%s", want, conf)
+			t.Errorf("postgresql.conf (safe default) missing %q:\n%s", want, conf)
+		}
+	}
+
+	fastConf := renderPostgresConf(pgConfParams{
+		Host:       "127.0.0.1",
+		Port:       5432,
+		Durability: "fast",
+	})
+	for _, want := range []string{"fsync = off", "synchronous_commit = off", "full_page_writes = off"} {
+		if !strings.Contains(fastConf, want) {
+			t.Errorf("postgresql.conf (fast) missing %q:\n%s", want, fastConf)
 		}
 	}
 

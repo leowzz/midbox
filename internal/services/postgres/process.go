@@ -21,7 +21,7 @@ import (
 
 const (
 	pgStartReadyTimeout = 25 * time.Second
-	pgStopGraceTimeout  = 5 * time.Second
+	pgStopGraceTimeout  = 6 * time.Second
 	maxLogRingLines     = 40
 )
 
@@ -132,7 +132,7 @@ func isDataDirInitialized(activeDir string) bool {
 	return err == nil
 }
 
-func runInitDB(ctx context.Context, binDir, activeDir, username string, logger *core.ServiceLogger) error {
+func runInitDB(ctx context.Context, binDir, activeDir, username, durability string, logger *core.ServiceLogger) error {
 	if err := os.MkdirAll(activeDir, 0o700); err != nil {
 		return fmt.Errorf("create PGDATA directory: %w", err)
 	}
@@ -145,7 +145,9 @@ func runInitDB(ctx context.Context, binDir, activeDir, username string, logger *
 		"--auth=trust",
 		"--encoding=UTF8",
 		"--locale=C",
-		"--no-sync",
+	}
+	if normalizePGDurability(durability) == pgDurabilityFast {
+		args = append(args, "--no-sync")
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, 60*time.Second)

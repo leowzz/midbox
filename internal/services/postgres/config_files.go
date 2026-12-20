@@ -12,13 +12,29 @@ import (
 	"strings"
 
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/fsutil"
 )
+
+const (
+	pgDurabilitySafe = "safe"
+	pgDurabilityFast = "fast"
+)
+
+func normalizePGDurability(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case pgDurabilityFast:
+		return pgDurabilityFast
+	default:
+		return pgDurabilitySafe
+	}
+}
 
 type pgConfParams struct {
 	Host           string
 	Port           int
 	SharedBuffers  string
 	MaxConnections int
+	Durability     string
 	SSLEnabled     bool
 }
 
@@ -40,16 +56,24 @@ func renderPostgresConf(p pgConfParams) string {
 		maxConns = 50
 	}
 
+	durability := normalizePGDurability(p.Durability)
+
 	var b strings.Builder
-	b.WriteString("# MidBox managed PostgreSQL configuration (dev-tuned)\n")
+	b.WriteString("# MidBox managed PostgreSQL configuration\n")
 	fmt.Fprintf(&b, "listen_addresses = '%s'\n", escapePGConfString(listenAddr))
 	fmt.Fprintf(&b, "port = %d\n", port)
 	b.WriteString("unix_socket_directories = ''\n")
 	fmt.Fprintf(&b, "shared_buffers = '%s'\n", escapePGConfString(sharedBuffers))
 	fmt.Fprintf(&b, "max_connections = %d\n", maxConns)
-	b.WriteString("fsync = off\n")
-	b.WriteString("synchronous_commit = off\n")
-	b.WriteString("full_page_writes = off\n")
+	if durability == pgDurabilityFast {
+		b.WriteString("fsync = off\n")
+		b.WriteString("synchronous_commit = off\n")
+		b.WriteString("full_page_writes = off\n")
+	} else {
+		b.WriteString("fsync = on\n")
+		b.WriteString("synchronous_commit = on\n")
+		b.WriteString("full_page_writes = on\n")
+	}
 	b.WriteString("logging_collector = off\n")
 	b.WriteString("log_min_messages = warning\n")
 	b.WriteString("log_checkpoints = off\n")
@@ -153,35 +177,7 @@ func resolveLeafCertificate(tlsCfg *tls.Config, host string) (*tls.Certificate, 
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".midbox-pg-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.AtomicWriteFile(path, data, perm)
 }
 
 func escapePGConfString(s string) string {

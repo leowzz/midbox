@@ -44,6 +44,7 @@ type Service struct {
 	autoDownload   bool
 	sharedBuffers  string
 	maxConnections int
+	durability     string
 	startedAt      time.Time
 	quiesced       bool
 	quiesceDone    chan struct{}
@@ -146,6 +147,14 @@ func (s *Service) Meta() core.ServiceMeta {
 				Default:     defaultPGMaxConnections,
 				Description: "Maximum concurrent PostgreSQL connections.",
 			},
+			{
+				Key:         "durability",
+				Label:       "Durability Mode",
+				Type:        "select",
+				Default:     pgDurabilitySafe,
+				Choices:     []string{pgDurabilitySafe, pgDurabilityFast},
+				Description: "safe enables fsync, synchronous_commit and full_page_writes; fast disables them for disposable dev/CI runs.",
+			},
 		},
 	}
 }
@@ -176,6 +185,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	autoDownload := optBool(opts.Options, "auto_download", true)
 	sharedBuffers := optString(opts.Options, "shared_buffers", defaultPGSharedBuffers)
 	maxConnections := optInt(opts.Options, "max_connections", defaultPGMaxConnections)
+	durability := normalizePGDurability(optString(opts.Options, "durability", pgDurabilitySafe))
 	if maxConnections < 5 || maxConnections > 1000 {
 		maxConnections = defaultPGMaxConnections
 	}
@@ -226,7 +236,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	activeDir := snapMgr.ActiveDir()
 	firstInit := !isDataDirInitialized(activeDir)
 	if firstInit {
-		if err := runInitDB(ctx, resolved.BinDir, activeDir, username, opts.Logger); err != nil {
+		if err := runInitDB(ctx, resolved.BinDir, activeDir, username, durability, opts.Logger); err != nil {
 			s.setStartupProgress(nil)
 			return err
 		}
@@ -246,6 +256,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.autoDownload = autoDownload
 	s.sharedBuffers = sharedBuffers
 	s.maxConnections = maxConnections
+	s.durability = durability
 	s.mu.Unlock()
 
 	if err := s.bootProcessLocked(ctx); err != nil {
@@ -400,6 +411,7 @@ func (s *Service) bootProcessLocked(ctx context.Context) error {
 	activeDir := s.snapMgr.ActiveDir()
 	sharedBuf := s.sharedBuffers
 	maxConns := s.maxConnections
+	durability := s.durability
 	logger := s.logger
 	s.mu.RUnlock()
 
@@ -408,6 +420,7 @@ func (s *Service) bootProcessLocked(ctx context.Context) error {
 		Port:           opts.Port,
 		SharedBuffers:  sharedBuf,
 		MaxConnections: maxConns,
+		Durability:     durability,
 	}
 
 	tlsEnabled, err := writeConfigFiles(activeDir, confParams, opts.TLSConfig)
@@ -584,6 +597,7 @@ func (s *Service) metricsLoop(stopCh <-chan struct{}) {
 			s.opsPerSec.Store(uint64(delta * 100))
 
 			ticks++
+			s.checkProcessAlive()
 			if ticks%pgConnRefreshIntervalTicks == 0 {
 				s.refreshConnections()
 				s.refreshProcessResources()
@@ -592,6 +606,31 @@ func (s *Service) metricsLoop(stopCh <-chan struct{}) {
 				s.refreshStorageSize()
 			}
 		}
+	}
+}
+
+func (s *Service) checkProcessAlive() {
+	s.mu.RLock()
+	quiesced := s.quiesced
+	proc := s.proc
+	logger := s.logger
+	s.mu.RUnlock()
+
+	if quiesced || proc == nil || !s.running.Load() {
+		return
+	}
+	select {
+	case <-proc.done:
+		if s.running.CompareAndSwap(true, false) {
+			s.conns.Store(0)
+			s.errorCount.Add(1)
+			if logger != nil {
+				logger.Error("postgres.exited", "managed PostgreSQL child process exited unexpectedly", map[string]any{
+					"pid": proc.pid,
+				})
+			}
+		}
+	default:
 	}
 }
 

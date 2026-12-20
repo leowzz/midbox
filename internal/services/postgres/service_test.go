@@ -80,10 +80,10 @@ func TestMetaAndRegistration(t *testing.T) {
 	if !meta.AutoIncrementPortOnConflict {
 		t.Fatalf("expected AutoIncrementPortOnConflict=true on postgres meta")
 	}
-	if len(meta.Options) != 8 {
-		t.Fatalf("expected 8 options, got %d", len(meta.Options))
+	if len(meta.Options) != 9 {
+		t.Fatalf("expected 9 options, got %d", len(meta.Options))
 	}
-	var foundVersion, foundDownloadURL bool
+	var foundVersion, foundDownloadURL, foundDurability bool
 	for _, opt := range meta.Options {
 		if opt.Key == "version" {
 			foundVersion = true
@@ -94,9 +94,12 @@ func TestMetaAndRegistration(t *testing.T) {
 		if opt.Key == "download_url" {
 			foundDownloadURL = true
 		}
+		if opt.Key == "durability" {
+			foundDurability = true
+		}
 	}
-	if !foundVersion || !foundDownloadURL {
-		t.Fatalf("expected version and download_url options, got version=%v download_url=%v", foundVersion, foundDownloadURL)
+	if !foundVersion || !foundDownloadURL || !foundDurability {
+		t.Fatalf("expected version, download_url and durability options, got version=%v download_url=%v durability=%v", foundVersion, foundDownloadURL, foundDurability)
 	}
 }
 
