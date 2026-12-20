@@ -163,7 +163,7 @@ export default function ScenariosPage({ project, activeProject, pinned, fromWebh
                   <p className="m-0 text-[12px] leading-5 text-muted">{t("controlHint")}</p>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-line bg-subtle rounded-b-[12px]">
-                  <span className="text-[11.5px] text-muted">{t("isolation", { ttl: data.spec.limits.ttl })}</span>
+                  <span className="text-[11.5px] text-muted">{t("isolation")}</span>
                   <div className="flex flex-wrap gap-2">
                     {(["always", "dedupe"] as const).map((strategy) => (
                       <Button

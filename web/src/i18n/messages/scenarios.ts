@@ -27,7 +27,8 @@ const zh = {
   lost: "响应丢失",
   redelivered: "重投 E17",
   controlHint: "对照组另投递 E17 和 E18，两个不同事件都必须完成并各发一封邮件。",
-  isolation: "本地参考处理器 · 禁止外发 · 最长 {ttl}",
+  // The console imposes a shorter deadline than the exported spec's TTL.
+  isolation: "本地参考处理器 · 禁止外发 · 网页执行上限 15 秒",
   viewSpec: "查看输入",
   exportSpec: "导出场景",
   runAlways: "运行原始策略",
@@ -117,7 +118,7 @@ const en: typeof zh = {
   lost: "Response lost",
   redelivered: "Retry E17",
   controlHint: "The control delivers E17 and E18 separately. Each must complete and produce its own email.",
-  isolation: "Local reference handler · No outbound access · {ttl} limit",
+  isolation: "Local reference handler · No outbound access · 15 s web execution limit",
   viewSpec: "View input",
   exportSpec: "Export scenario",
   runAlways: "Run without deduplication",

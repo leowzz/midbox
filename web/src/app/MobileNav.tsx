@@ -31,12 +31,13 @@ export function MobileBar({
         <MidBoxLogo size={22} />
         <span className="hidden min-[380px]:inline font-semibold text-[14px] tracking-[-0.02em]">midbox</span>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 max-w-[300px] items-center gap-1.5">
         <select
           aria-label={t("nav.namespace")}
           value={activeProject}
+          title={activeProject}
           onChange={(e) => onSelectProject(e.target.value)}
-          className="field-input w-[110px] min-[420px]:w-[134px] h-[29px] !py-0 !px-2 text-[12px]"
+          className="field-input min-w-0 flex-1 truncate h-[29px] !py-0 !px-2 text-[12px]"
         >
           {projects.map((p) => (
             <option key={p.name} value={p.name}>
