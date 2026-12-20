@@ -25,6 +25,13 @@ export function GateList({ plan, expanded = false }: { plan: Plan; expanded?: bo
               {gate.required.map((need) => <li key={need}>{t(need as ScenarioKey)}</li>)}
             </ul>
           )}
+          {expanded && gate.service === "telemetry" && (
+            <div className="pb-2">
+              <p className="mt-2 mb-0 text-[12px] leading-5 text-muted">{t("homeTelemetryHint")}</p>
+              <Command title={t("homePlan")} command="midbox home plan --config home.json --json" />
+              <Command title={t("homeStatus")} command="midbox home status --observer home-observer.json --json" />
+            </div>
+          )}
         </div>
       ))}
     </div>

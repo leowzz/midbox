@@ -213,7 +213,7 @@ func runCLI(args []string, streams ioStreams) int {
 		sub := rest[0]
 		subArgs := rest[1:]
 		switch sub {
-		case "serve", "up", "list", "describe", "runtime", "version", "help", "plan", "run", "replay", "verify", "mcp":
+		case "serve", "up", "list", "describe", "home", "runtime", "version", "help", "plan", "run", "replay", "verify", "mcp":
 			err := usageError("command %q does not accept a target instance PID", sub)
 			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
 			return exitCodeForError(err)
@@ -250,6 +250,8 @@ func dispatchCommand(cmd string, args []string, streams ioStreams) error {
 		return cmdList(args, streams)
 	case "describe":
 		return cmdDescribe(args, streams)
+	case "home":
+		return cmdHome(args, streams)
 	case "plan", "run", "replay", "verify":
 		return cmdScenario(cmd, args, streams)
 	case "mcp":
@@ -358,13 +360,14 @@ Management Commands:
   runtime      Manage local native runtimes offline (list | status | install | import | remove)
   list         List compiled-in middleware catalog (offline)
   describe     Self-discovery of CLI commands, services, options, and actions
+  home         Plan, serve or observe a standalone short-term telemetry receiver
 
 Offline Scenarios (no running daemon required):
   plan         Check scenario capabilities and review readiness gates
   run          Test the reference notification handler with synthetic events
   replay       Reproduce or compare a saved reference run in fresh services
   verify       Check the scenario with a trusted local Redis binary (Unix)
-  mcp          Serve scenario tools over stdio (read-only by default)
+  mcp          Serve scenario tools and optional read-only telemetry over stdio
 
 Service Shortcuts:
   redis        Run a Redis command (e.g. midbox redis SET k v)

@@ -8,8 +8,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/leo/midbox/internal/home"
 	"github.com/leo/midbox/scenario"
 )
 
@@ -17,6 +19,7 @@ import (
 // across requests, in memory; a client cannot select a workspace or file.
 type scenarioSession struct {
 	allowRun bool
+	observer *home.ObserverConfig
 	protocol string
 	ready    bool
 	recent   []scenario.Report
@@ -27,24 +30,31 @@ const mcpHistory = 8
 func cmdMCP(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	allowRun := fs.Bool("allow-run", false, "Allow embedded reference tests in this session")
+	var paths stringSliceFlag
+	fs.Var(&paths, "home-observer", "Bind read-only telemetry to one observer file")
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, err = fmt.Fprint(streams.out, `Usage: midbox mcp [--allow-run]
+		_, err = fmt.Fprint(streams.out, `Usage: midbox mcp [--allow-run] [--home-observer FILE]
 
 Serve newline-delimited MCP over stdio. By default, midbox_plan only reads
 the built-in scenario. --allow-run enables midbox_run and midbox_replay for
 isolated embedded tests. Replay accepts only IDs from the last eight reports
-in this session. No paths, custom handlers or external engines are accepted.
+in this session. --home-observer enables midbox_home_status for one configured
+receiver. Tool calls cannot supply paths, credentials or alternate targets.
 `)
 		return err
 	}
-	if err != nil {
-		return usageError("%v", err)
-	}
-	if len(pos) != 0 {
-		return usageError("usage: midbox mcp [--allow-run]")
+	if err != nil || len(pos) != 0 || len(paths) > 1 || (len(paths) == 1 && strings.TrimSpace(paths[0]) == "") {
+		return usageError("usage: midbox mcp [--allow-run] [--home-observer FILE]")
 	}
 	session := scenarioSession{allowRun: *allowRun}
+	if len(paths) == 1 {
+		cfg, err := home.LoadObserver(paths[0])
+		if err != nil {
+			return usageError("invalid home observer: %v", err)
+		}
+		session.observer = &cfg
+	}
 	scanner := bufio.NewScanner(streams.in)
 	scanner.Buffer(make([]byte, 4096), 64<<10)
 	enc := json.NewEncoder(streams.out)
@@ -113,7 +123,11 @@ func (s *scenarioSession) handle(line []byte) map[string]any {
 	case "ping":
 		result = struct{}{}
 	case "tools/list":
-		result = map[string]any{"tools": scenarioTools(s.allowRun)}
+		tools := scenarioTools(s.allowRun)
+		if s.observer != nil {
+			tools = append(tools, homeStatusTool())
+		}
+		result = map[string]any{"tools": tools}
 	case "tools/call":
 		var ok bool
 		result, ok = s.call(req.Params)
@@ -171,6 +185,16 @@ func (s *scenarioSession) call(raw json.RawMessage) (any, bool) {
 		return nil, false
 	}
 	args := params.Arguments
+	if params.Name == "midbox_home_status" {
+		if s.observer == nil || len(args) != 0 {
+			return nil, false
+		}
+		st, err := readHomeStatus(*s.observer)
+		if err != nil {
+			return s.toolResult(map[string]string{"error": "Unable to read the configured telemetry receiver"}, true), true
+		}
+		return s.toolResult(latestHomeStatus(st), false), true
+	}
 	for key, value := range args {
 		switch key {
 		case "target":

@@ -13,6 +13,14 @@ import (
 	"time"
 )
 
+func (inst discoveredInstance) pidMetadata() pidMetadata {
+	meta := pidMetadata{PID: inst.PID, Addr: inst.Addr, WorkDir: inst.WorkDir, Exe: inst.exe}
+	if inst.StartedAt != nil {
+		meta.StartedAt = *inst.StartedAt
+	}
+	return meta
+}
+
 func stopMidboxProcess(pid int, meta pidMetadata, pidFile string, waitLimit time.Duration, force bool) (stopped bool, err error) {
 	if waitLimit <= 0 {
 		waitLimit = 10 * time.Second
@@ -161,7 +169,7 @@ func cmdDown(args []string, streams ioStreams) error {
 		if err != nil {
 			return runtimeError("%v", err)
 		}
-		meta := pidMetadata{PID: inst.PID, Addr: inst.Addr, WorkDir: inst.WorkDir, Exe: inst.exe}
+		meta := inst.pidMetadata()
 		stopped, err := stopMidboxProcess(inst.PID, meta, inst.PIDFile, waitLimit, *force)
 		if err != nil {
 			return runtimeError("%v", err)
@@ -286,7 +294,7 @@ func cmdDownTargets(targets []string, streams ioStreams, waitLimit time.Duration
 		wg.Add(1)
 		go func(idx int, item resolvedTarget) {
 			defer wg.Done()
-			meta := pidMetadata{PID: item.inst.PID, Addr: item.inst.Addr, WorkDir: item.inst.WorkDir, Exe: item.inst.exe}
+			meta := item.inst.pidMetadata()
 			stopped, err := stopMidboxProcess(item.inst.PID, meta, item.inst.PIDFile, waitLimit, force)
 			outcomes[idx] = stopOutcome{target: item, stopped: stopped, err: err}
 		}(i, rt)
@@ -367,7 +375,7 @@ func cmdDownAll(streams ioStreams, waitLimit time.Duration, force bool, jsonOut 
 		wg.Add(1)
 		go func(idx int, target discoveredInstance) {
 			defer wg.Done()
-			meta := pidMetadata{PID: target.PID, Addr: target.Addr, WorkDir: target.WorkDir, Exe: target.exe}
+			meta := target.pidMetadata()
 			stopped, err := stopMidboxProcess(target.PID, meta, target.PIDFile, waitLimit, force)
 			outcomes[idx] = stopOutcome{inst: target, stopped: stopped, err: err}
 		}(i, inst)

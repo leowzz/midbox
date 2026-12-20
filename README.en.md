@@ -144,6 +144,17 @@ midbox replay before.json --strategy dedupe --compare before.json --out after.js
 
 The retry should generate one email instead of two. The control must still send one email per distinct event. See the [scenario guide](docs/scenarios.md#replay-a-notification-failure) for application tests, native Redis, MCP permissions and deployment limits.
 
+## Run a small telemetry receiver independently
+
+The same executable can run a bounded receiver for disposable local gauge aggregates. It has independent listeners, credentials, checkpoints and process lifetime. Existing development commands need no new configuration.
+
+```sh
+midbox home plan --config docs/home.example.json --json
+midbox describe home --json
+```
+
+See [Home telemetry](docs/home.md#home-telemetry) for a working example, read-only agent access, recovery and operational limits.
+
 ## Project Layout
 
 ```text

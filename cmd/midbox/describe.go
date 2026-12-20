@@ -46,7 +46,7 @@ func cmdDescribe(args []string, streams ioStreams) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprint(streams.out, `Usage: midbox describe [service|scenario] [--json]
+		_, _ = fmt.Fprint(streams.out, `Usage: midbox describe [service|scenario|home] [--json]
 
 Offline self-discovery command for humans and AI Agents.
 Outputs CLI commands, environment variables, registered middlewares, options, and Inspector actions.
@@ -60,11 +60,14 @@ Flags:
 		return usageError("%v", err)
 	}
 	if len(pos) > 1 {
-		return usageError("usage: midbox describe [service|scenario] [--json]")
+		return usageError("usage: midbox describe [service|scenario|home] [--json]")
 	}
 
 	if len(pos) == 1 && pos[0] == "scenario" {
 		return describeScenario(streams.out, *jsonOut)
+	}
+	if len(pos) == 1 && pos[0] == "home" {
+		return describeHome(streams.out, *jsonOut)
 	}
 	desc := buildFullDescription()
 	if len(pos) == 1 {
@@ -147,7 +150,8 @@ func buildFullDescription() fullDescription {
 			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
 			{Name: "list", Usage: "midbox list [--json]", Summary: "List compiled-in middleware catalog (offline)"},
-			{Name: "describe", Usage: "midbox describe [service|scenario] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
+			{Name: "describe", Usage: "midbox describe [service|scenario|home] [--json]", Summary: "Self-discovery metadata for CLI commands, services, options, and actions"},
+			{Name: "home", Usage: "midbox home <plan|serve|status> ...", Summary: "Manage standalone short-term telemetry. See midbox describe home --json"},
 			{Name: "version", Aliases: []string{"--version", "-v"}, Usage: "midbox version [--json]", Summary: "Print MidBox binary version and build metadata"},
 		}, scenarioCommands...),
 		Services: svcs,

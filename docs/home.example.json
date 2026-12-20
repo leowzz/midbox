@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "target": "example-host",
+  "owner": "operator",
+  "source": "host-sampler",
+  "ingestAddr": "127.0.0.1:17431",
+  "readAddr": "127.0.0.1:17432",
+  "writeTokenFile": "private/write.token",
+  "readTokenFile": "private/read.token",
+  "stateDir": "state",
+  "retentionMinutes": 60,
+  "maxBodyBytes": 65536,
+  "maxBatchPoints": 128,
+  "requestsPerSecond": 5,
+  "maxInflight": 4,
+  "checkpointSeconds": 10,
+  "metrics": [
+    {"name": "host.load1", "unit": "1"},
+    {"name": "host.memory.available", "unit": "By"}
+  ]
+}

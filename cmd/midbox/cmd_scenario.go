@@ -25,7 +25,7 @@ var scenarioCommands = []cliCommandDesc{
 	{Name: "run", Usage: "midbox run [scenario] [--strategy always|dedupe] [--out report.json] [--json]", Summary: "Run the synthetic notification reference test in fresh embedded services"},
 	{Name: "replay", Usage: "midbox replay <report.json> [--strategy always|dedupe] [--compare baseline.json] [--redis-binary /path/to/redis-server] [--out report.json] [--json]", Summary: "Re-run a compatible reference report and optionally compare evidence"},
 	{Name: "verify", Usage: "midbox verify [scenario] --redis-binary /path/to/redis-server [--strategy always|dedupe] [--out report.json] [--json]", Summary: "Test the same assertions with an isolated trusted local Redis binary on Unix"},
-	{Name: "mcp", Usage: "midbox mcp [--allow-run]", Summary: "Serve the scenario planner over stdio, optionally allowing embedded reference runs and replay"},
+	{Name: "mcp", Usage: "midbox mcp [--allow-run] [--home-observer FILE]", Summary: "Serve the scenario planner over stdio. Embedded tests and read-only home telemetry require separate opt-ins"},
 }
 
 func describeScenario(w io.Writer, asJSON bool) error {

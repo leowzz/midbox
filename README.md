@@ -146,6 +146,17 @@ midbox replay before.json --strategy dedupe --compare before.json --out after.js
 
 比较时既要看到同一事件的邮件从两封降到一封，也要确认两条不同事件各发一封。[回归场景指南](docs/scenarios.md) 包含受信应用接入、原生 Redis 验证、MCP 权限和常驻前的检查边界。
 
+## 单独保留短期遥测
+
+需要长期观察一个本机服务时，可以用同一程序单独运行受限的数值指标接收器。它使用独立的身份、端口、读写凭据和检查点目录。原有开发环境无需配置，也不会因运行回归测试而启用常驻接收器。
+
+```sh
+midbox home plan --config docs/home.example.json --json
+midbox describe home --json
+```
+
+[常驻遥测指南](docs/home.md) 包含安装、首个采样、只读 Agent、资源上限、重启和故障恢复说明。只适合允许丢失的短期汇总数据。
+
 ## 目录结构
 
 ```text

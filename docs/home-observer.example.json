@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "target": "example-host",
+  "readAddr": "127.0.0.1:17432",
+  "readTokenFile": "private/read.token"
+}
