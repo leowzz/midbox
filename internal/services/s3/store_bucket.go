@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 func (st *Store) loadBuckets() error {
@@ -28,6 +31,7 @@ func (st *Store) loadBuckets() error {
 	for _, rec := range records {
 		bDir := filepath.Join(st.blobsDir, rec.Name)
 		_ = os.MkdirAll(bDir, 0o755)
+		fsutil.RemoveStaleTempFiles(bDir, []string{".tmp-", ".mp-tmp-", ".post-tmp-"}, nil)
 		bs := &bucketState{
 			name:        rec.Name,
 			createdAt:   rec.CreatedAt,
@@ -54,7 +58,7 @@ func (st *Store) loadBuckets() error {
 }
 
 func (st *Store) replayBucketJournal(bs *bucketState) error {
-	f, err := os.Open(bs.journalPath)
+	f, err := os.OpenFile(bs.journalPath, os.O_RDWR, 0o644)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -63,42 +67,69 @@ func (st *Store) replayBucketJournal(bs *bucketState) error {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var entry journalEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			// Skip truncated trailing line after an unclean crash.
-			continue
-		}
-		bs.journalOps++
-		switch entry.Op {
-		case "put", "put_version":
-			if entry.Obj == nil {
-				continue
-			}
-			objCopy := entry.Obj.clone()
-			applyPutVersionInMem(bs, &objCopy)
-		case "del":
-			applyDeleteUnversionedInMem(bs, entry.Key)
-		case "del_version":
-			applyDeleteVersionInMem(bs, entry.Key, entry.VersionID)
-		case "set_tags":
-			if vers, ok := bs.versions[entry.Key]; ok {
-				for _, v := range vers {
-					if sameVersionID(v.VersionID, entry.VersionID) {
-						v.Tags = cloneStringMap(entry.Tags)
+	fi, _ := f.Stat()
+	var origSize int64
+	if fi != nil {
+		origSize = fi.Size()
+	}
+
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var validOffset int64
+	tornTail := false
+	for {
+		rawLine, rerr := reader.ReadBytes('\n')
+		if len(rawLine) > 0 {
+			trimmed := strings.TrimSpace(string(rawLine))
+			if trimmed == "" {
+				validOffset += int64(len(rawLine))
+			} else {
+				var entry journalEntry
+				if uerr := json.Unmarshal([]byte(trimmed), &entry); uerr != nil {
+					if errors.Is(rerr, io.EOF) {
+						tornTail = true
 						break
+					}
+					validOffset += int64(len(rawLine))
+				} else {
+					validOffset += int64(len(rawLine))
+					bs.journalOps++
+					switch entry.Op {
+					case "put", "put_version":
+						if entry.Obj == nil {
+							continue
+						}
+						objCopy := entry.Obj.clone()
+						applyPutVersionInMem(bs, &objCopy)
+					case "del":
+						applyDeleteUnversionedInMem(bs, entry.Key)
+					case "del_version":
+						applyDeleteVersionInMem(bs, entry.Key, entry.VersionID)
+					case "set_tags":
+						if vers, ok := bs.versions[entry.Key]; ok {
+							for _, v := range vers {
+								if sameVersionID(v.VersionID, entry.VersionID) {
+									v.Tags = cloneStringMap(entry.Tags)
+									break
+								}
+							}
+						}
 					}
 				}
 			}
 		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return rerr
+		}
 	}
-	return scanner.Err()
+	if tornTail && validOffset < origSize {
+		if err := f.Truncate(validOffset); err == nil {
+			_ = f.Sync()
+		}
+	}
+	return nil
 }
 
 func applyPutVersionInMem(bs *bucketState, obj *ObjectMeta) (objDelta int64, bytesDelta int64) {
@@ -524,7 +555,9 @@ func (st *Store) appendJournalLocked(bs *bucketState, entry journalEntry) {
 		return
 	}
 	data = append(data, '\n')
-	_, _ = bs.journalFile.Write(data)
+	if _, err := bs.journalFile.Write(data); err == nil {
+		_ = bs.journalFile.Sync()
+	}
 	bs.journalOps++
 
 	// Periodically compact journal so restarts remain fast and disk overhead stays tiny.
@@ -563,6 +596,11 @@ func (st *Store) compactJournalLocked(bs *bucketState) {
 		_ = os.Remove(tmpPath)
 		return
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return
@@ -574,6 +612,8 @@ func (st *Store) compactJournalLocked(bs *bucketState) {
 	renameErr := os.Rename(tmpPath, bs.journalPath)
 	if renameErr != nil {
 		_ = os.Remove(tmpPath)
+	} else {
+		_ = fsutil.SyncDir(st.metaDir)
 	}
 	jf, err := os.OpenFile(bs.journalPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err == nil {

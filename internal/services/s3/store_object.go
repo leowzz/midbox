@@ -15,6 +15,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 type trailerReader interface {
@@ -241,6 +243,9 @@ func (st *Store) PutObjectWithOptions(bucket, key string, opts PutObjectOptions,
 	if copyErr != nil {
 		return ObjectMeta{}, copyErr
 	}
+	if err := tmpFile.Sync(); err != nil {
+		return ObjectMeta{}, err
+	}
 	if err := tmpFile.Close(); err != nil {
 		return ObjectMeta{}, err
 	}
@@ -277,6 +282,7 @@ func (st *Store) PutObjectWithOptions(bucket, key string, opts PutObjectOptions,
 		bs.mu.Unlock()
 		return ObjectMeta{}, err
 	}
+	_ = fsutil.SyncDir(bs.blobDir)
 	cleanupTmp = false
 
 	st.recordPutLocked(bs, &meta)

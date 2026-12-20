@@ -117,7 +117,12 @@ func (b *Broker) publishLocked(exchangeName, routingKey string, body []byte, pro
 
 		q.Ready = append(q.Ready, msg)
 		if q.Durable && !q.Exclusive {
-			if needCompact, _ := b.store.AppendEnqueue(q.Name, msg.toPersisted()); needCompact {
+			needCompact, werr := b.store.AppendEnqueue(q.Name, msg.toPersisted())
+			if werr != nil {
+				q.Ready = q.Ready[:len(q.Ready)-1]
+				return 0, nil, werr
+			}
+			if needCompact {
 				_ = b.compactLocked()
 			}
 		}

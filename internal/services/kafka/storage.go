@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 // Topic represents a Kafka topic with N PartitionLogs.
@@ -524,15 +525,7 @@ func isValidTopicName(name string) bool {
 }
 
 func atomicWriteJSON(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteJSONAtomic(path, v, 0o644)
 }
 
 // murmur2 implements Kafka's default org.apache.kafka.common.utils.Utils.murmur2 hash.

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -123,6 +124,30 @@ func (pl *PartitionLog) Append(records []Record) (baseOffset int64, addedBytes i
 	pl.writeBuf = pl.writeBuf[:0]
 	pl.idxBuf = pl.idxBuf[:0]
 
+	origIndexLen := len(active.index)
+	origLastIdxPos := active.lastIdxPos
+	origLogSize := active.size
+	var origIdxFileSize int64
+	if active.indexFile != nil {
+		if fi, serr := active.indexFile.Stat(); serr == nil {
+			origIdxFileSize = fi.Size()
+		}
+	}
+
+	rollbackAppend := func() {
+		pl.nextOffset = baseOffset
+		active.index = active.index[:origIndexLen]
+		active.lastIdxPos = origLastIdxPos
+		if active.logFile != nil {
+			_ = active.logFile.Truncate(origLogSize)
+			_, _ = active.logFile.Seek(origLogSize, io.SeekStart)
+		}
+		if active.indexFile != nil {
+			_ = active.indexFile.Truncate(origIdxFileSize)
+			_, _ = active.indexFile.Seek(origIdxFileSize, io.SeekStart)
+		}
+	}
+
 	curPos := active.size
 	for i := range records {
 		rec := &records[i]
@@ -185,11 +210,12 @@ func (pl *PartitionLog) Append(records []Record) (baseOffset int64, addedBytes i
 	}
 
 	if _, err := active.logFile.Write(pl.writeBuf); err != nil {
-		pl.nextOffset = baseOffset
+		rollbackAppend()
 		return 0, 0, err
 	}
 	if len(pl.idxBuf) > 0 && active.indexFile != nil {
 		if _, err := active.indexFile.Write(pl.idxBuf); err != nil {
+			rollbackAppend()
 			return 0, 0, err
 		}
 	}

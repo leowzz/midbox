@@ -89,7 +89,11 @@ func (js *JetStream) startBackground(stopCh <-chan struct{}, wg *sync.WaitGroup)
 			case <-flushC:
 				flushTimer = nil
 				flushC = nil
-				_ = js.Flush(false)
+				if err := js.Flush(false); err != nil {
+					// Retry shortly if a transient write error occurred.
+					flushTimer = time.NewTimer(time.Second)
+					flushC = flushTimer.C
+				}
 			case <-stopCh:
 				_ = js.Flush(true)
 				return
@@ -108,7 +112,14 @@ func (js *JetStream) tick(now time.Time) []outboundDelivery {
 			js.markDirtyStream(s.cfg.Name)
 		}
 		for _, c := range s.consumers {
-			out = append(out, c.tickLocked(s, js.broker.router, now)...)
+			prevFloor := c.ackFloor.Stream
+			prevDelivered := c.delivered.Stream
+			prevNext := c.nextSeq
+			d := c.tickLocked(s, js.broker.router, now)
+			out = append(out, d...)
+			if len(d) > 0 || c.ackFloor.Stream != prevFloor || c.delivered.Stream != prevDelivered || c.nextSeq != prevNext {
+				js.markDirtyMeta()
+			}
 		}
 	}
 	return out
@@ -130,7 +141,11 @@ func (js *JetStream) OnSubscribe(subPattern, queueGroup string) {
 			if c.cfg.DeliverGroup != "" && c.cfg.DeliverGroup != queueGroup {
 				continue
 			}
-			out = append(out, c.deliverPushLocked(s, js.broker.router, now)...)
+			d := c.deliverPushLocked(s, js.broker.router, now)
+			if len(d) > 0 {
+				js.markDirtyMeta()
+				out = append(out, d...)
+			}
 		}
 	}
 	js.mu.Unlock()
@@ -169,9 +184,18 @@ func (js *JetStream) handleStreamPublish(subject, replyTo string, rawHeaders, pa
 	}
 
 	ack, deliveries := js.ingestLocked(stream, subject, rawHeaders, payload, now)
+	storageMode := stream.cfg.Storage
+	noAck := stream.cfg.NoAck
 	js.mu.Unlock()
 
-	if replyTo != "" && !stream.cfg.NoAck {
+	// Ensure file-backed JetStream publishes are durably flushed before returning PubAck.
+	if replyTo != "" && !noAck && ack.Error == nil && storageMode != "memory" && js.dataDir != "" {
+		if err := js.Flush(false); err != nil {
+			ack = pubAckErr(500, jsErrCodeBadRequest, "failed to persist stream message: "+err.Error())
+		}
+	}
+
+	if replyTo != "" && !noAck {
 		js.sendJSON(replyTo, ack)
 	}
 	js.sendDeliveries(deliveries)

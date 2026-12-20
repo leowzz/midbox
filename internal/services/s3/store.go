@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const (
@@ -287,6 +288,8 @@ func openStoreWithLogger(dataDir string, logger *core.ServiceLogger) (*Store, er
 		multipart:    make(map[string]*MultipartUpload),
 	}
 
+	fsutil.RemoveStaleTempFiles(metaDir, []string{".atomic-", "."}, []string{".compact", ".tmp"})
+
 	if err := st.loadBuckets(); err != nil {
 		return nil, err
 	}
@@ -303,6 +306,9 @@ func (st *Store) Close() error {
 	for _, b := range st.buckets {
 		b.mu.Lock()
 		if b.journalFile != nil {
+			if err := b.journalFile.Sync(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 			if err := b.journalFile.Close(); err != nil && firstErr == nil {
 				firstErr = err
 			}
@@ -360,22 +366,7 @@ func generateVersionID() string {
 }
 
 func atomicWriteFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".atomic-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return fsutil.AtomicWriteFile(path, data, 0o644)
 }
 
 func cloneStringMap(m map[string]string) map[string]string {

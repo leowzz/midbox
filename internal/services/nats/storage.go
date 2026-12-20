@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 // HistoryMessage represents a published NATS message captured in the history ring buffer.
@@ -336,33 +338,7 @@ func (r *HistoryRing) Flush(force bool) error {
 	}
 	data := buf.Bytes()
 
-	tmpFile, err := os.CreateTemp(dir, "history-*.jsonl.tmp")
-	if err != nil {
-		r.dirty.Store(true)
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	if len(data) > 0 {
-		if _, err := tmpFile.Write(data); err != nil {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
-			r.dirty.Store(true)
-			return err
-		}
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		r.dirty.Store(true)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		r.dirty.Store(true)
-		return err
-	}
-	if err := os.Rename(tmpPath, r.path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := fsutil.AtomicWriteFile(r.path, data, 0o644); err != nil {
 		r.dirty.Store(true)
 		return err
 	}

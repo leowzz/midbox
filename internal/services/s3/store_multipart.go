@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 func (st *Store) loadMultipartUploads() error {
@@ -163,6 +165,9 @@ func (st *Store) UploadPartWithChecksums(bucket, key, uploadID string, partNumbe
 	if copyErr != nil {
 		return MultipartPart{}, copyErr
 	}
+	if err := tmpFile.Sync(); err != nil {
+		return MultipartPart{}, err
+	}
 	if err := tmpFile.Close(); err != nil {
 		return MultipartPart{}, err
 	}
@@ -190,9 +195,13 @@ func (st *Store) UploadPartWithChecksums(bucket, key, uploadID string, partNumbe
 		st.mu.Unlock()
 		return MultipartPart{}, err
 	}
+	_ = fsutil.SyncDir(partDir)
 	cleanupTmp = false
 	cur.Parts[partNumber] = &part
-	_ = st.saveMultipartMeta(cur)
+	if err := st.saveMultipartMeta(cur); err != nil {
+		st.mu.Unlock()
+		return MultipartPart{}, err
+	}
 	st.mu.Unlock()
 	return part, nil
 }
@@ -294,6 +303,9 @@ func (st *Store) CompleteMultipartUpload(bucket, key, uploadID string, reqParts 
 		}
 		_, _ = compositeMD5.Write(rawMD5)
 	}
+	if err := tmpFile.Sync(); err != nil {
+		return ObjectMeta{}, err
+	}
 	if err := tmpFile.Close(); err != nil {
 		return ObjectMeta{}, err
 	}
@@ -328,6 +340,7 @@ func (st *Store) CompleteMultipartUpload(bucket, key, uploadID string, reqParts 
 		bs.mu.Unlock()
 		return ObjectMeta{}, err
 	}
+	_ = fsutil.SyncDir(bs.blobDir)
 	cleanupTmp = false
 	st.recordPutLocked(bs, &meta)
 	bs.mu.Unlock()

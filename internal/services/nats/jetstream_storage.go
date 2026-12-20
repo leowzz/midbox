@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 type persistedJSMeta struct {
@@ -94,6 +96,8 @@ func (js *JetStream) Load() error {
 	if js.dataDir == "" {
 		return nil
 	}
+	fsutil.RemoveStaleTempFiles(js.jsDir(), []string{".js-"}, []string{".tmp"})
+	fsutil.RemoveStaleTempFiles(filepath.Join(js.jsDir(), "streams"), []string{".js-"}, []string{".tmp"})
 	raw, err := os.ReadFile(js.metaPath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -223,9 +227,20 @@ func (js *JetStream) Flush(force bool) error {
 		return nil
 	}
 
+	restoreDirty := func(failedStreams []string) {
+		js.dirtyMeta.Store(true)
+		if len(failedStreams) > 0 {
+			js.dirtyMu.Lock()
+			for _, name := range failedStreams {
+				js.dirtyStreams[name] = struct{}{}
+			}
+			js.dirtyMu.Unlock()
+		}
+	}
+
 	streamsDir := filepath.Join(js.jsDir(), "streams")
 	if err := os.MkdirAll(streamsDir, 0o755); err != nil {
-		js.dirtyMeta.Store(true)
+		restoreDirty(streamsToWrite)
 		return err
 	}
 
@@ -276,29 +291,48 @@ func (js *JetStream) Flush(force bool) error {
 	}
 	js.mu.RUnlock()
 
-	for _, p := range deletedFiles {
-		_ = os.Remove(p)
-	}
-	for _, snap := range msgSnaps {
+	// Write stream data files BEFORE committing meta.json, and remove deleted
+	// stream files AFTER meta.json commits so a crash never resurrects an empty
+	// stream or references an unwritten stream file.
+	for i, snap := range msgSnaps {
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)
-		for i := range snap.msgs {
-			if err := enc.Encode(&snap.msgs[i]); err != nil {
+		for j := range snap.msgs {
+			if err := enc.Encode(&snap.msgs[j]); err != nil {
+				rem := make([]string, 0, len(msgSnaps)-i)
+				for _, s := range msgSnaps[i:] {
+					rem = append(rem, s.name)
+				}
+				restoreDirty(rem)
 				return err
 			}
 		}
 		if err := atomicWriteFile(js.streamFilePath(snap.name), buf.Bytes()); err != nil {
+			rem := make([]string, 0, len(msgSnaps)-i)
+			for _, s := range msgSnaps[i:] {
+				rem = append(rem, s.name)
+			}
+			restoreDirty(rem)
 			return err
 		}
 	}
 
 	metaBytes, err := json.MarshalIndent(metaSnap, "", "  ")
 	if err != nil {
+		restoreDirty(nil)
 		return err
 	}
 	if err := atomicWriteFile(js.metaPath(), metaBytes); err != nil {
+		restoreDirty(nil)
 		return err
+	}
+
+	for _, p := range deletedFiles {
+		_ = os.Remove(p)
+	}
+	if len(deletedFiles) > 0 {
+		_ = fsutil.SyncDir(streamsDir)
 	}
 
 	js.mu.RLock()
@@ -380,34 +414,5 @@ func (js *JetStream) recalcStorageBytesLocked() {
 }
 
 func atomicWriteFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".js-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if len(data) > 0 {
-		if _, err := tmp.Write(data); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-			return err
-		}
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return fsutil.AtomicWriteFile(path, data, 0o644)
 }

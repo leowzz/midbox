@@ -11,6 +11,8 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const (
@@ -65,6 +67,7 @@ type PersistedMessage struct {
 }
 
 type walEntry struct {
+	Seq   uint64            `json:"seq,omitempty"`
 	Op    string            `json:"op"` // enq | ack | purge | delq
 	Queue string            `json:"q"`
 	ID    uint64            `json:"id,omitempty"`
@@ -72,6 +75,7 @@ type walEntry struct {
 }
 
 type messageSnapshot struct {
+	WALSeq    uint64                        `json:"wal_seq,omitempty"`
 	NextMsgID uint64                        `json:"next_msg_id"`
 	Queues    map[string][]PersistedMessage `json:"queues"`
 }
@@ -86,10 +90,11 @@ type Store struct {
 	walPath      string
 	fsync        string
 
-	walFile  *os.File
-	walOps   int
-	walBytes int64
-	walDirty atomic.Bool
+	walFile    *os.File
+	walOps     int
+	walBytes   int64
+	lastWALSeq uint64
+	walDirty   atomic.Bool
 
 	topoSize atomic.Int64
 	snapSize atomic.Int64
@@ -103,6 +108,7 @@ func newStore(dataDir, fsync string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
+	fsutil.RemoveStaleTempFiles(dataDir, []string{"topology-", "messages-"}, []string{".tmp"})
 	s := &Store{
 		dir:          dataDir,
 		topologyPath: filepath.Join(dataDir, "topology.json"),
@@ -190,6 +196,16 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 	defer s.mu.Unlock()
 
 	// 1. Load messages.snap if present.
+	var snapWALSeq uint64
+	seen := make(map[string]map[uint64]struct{})
+	ensureSeen := func(qName string) map[uint64]struct{} {
+		m := seen[qName]
+		if m == nil {
+			m = make(map[uint64]struct{})
+			seen[qName] = m
+		}
+		return m
+	}
 	if raw, err := os.ReadFile(s.snapPath); err == nil {
 		s.snapSize.Store(int64(len(raw)))
 		if len(raw) > 0 {
@@ -197,14 +213,23 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 			if err := json.Unmarshal(raw, &snap); err != nil {
 				return nil, 0, err
 			}
+			snapWALSeq = snap.WALSeq
+			if snapWALSeq > s.lastWALSeq {
+				s.lastWALSeq = snapWALSeq
+			}
 			maxID = snap.NextMsgID
 			for qName, list := range snap.Queues {
-				cp := make([]PersistedMessage, len(list))
-				copy(cp, list)
-				for _, m := range cp {
+				cp := make([]PersistedMessage, 0, len(list))
+				sm := ensureSeen(qName)
+				for _, m := range list {
 					if m.ID > maxID {
 						maxID = m.ID
 					}
+					if _, dup := sm[m.ID]; dup {
+						continue
+					}
+					sm[m.ID] = struct{}{}
+					cp = append(cp, m)
 				}
 				queues[qName] = cp
 			}
@@ -216,12 +241,16 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 	// 2. Replay messages.wal if present.
 	// Use bufio.Reader.ReadBytes('\n') instead of bufio.Scanner so durable messages
 	// up to the 64 MiB body limit (~86 MiB base64 JSONL) replay without ErrTooLong.
-	if f, err := os.Open(s.walPath); err == nil {
+	if f, err := os.OpenFile(s.walPath, os.O_RDWR, 0o644); err == nil {
+		var origSize int64
 		if st, err := f.Stat(); err == nil {
-			s.walBytes = st.Size()
-			s.walSize.Store(st.Size())
+			origSize = st.Size()
+			s.walBytes = origSize
+			s.walSize.Store(origSize)
 		}
 		br := bufio.NewReaderSize(f, 64*1024)
+		var validOffset int64
+		tornTail := false
 		for {
 			line, readErr := br.ReadBytes('\n')
 			trimmed := bytes.TrimSpace(line)
@@ -233,7 +262,18 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 						_ = f.Close()
 						return nil, 0, err
 					}
+					tornTail = true
 					break
+				}
+				validOffset += int64(len(line))
+				if entry.Seq > s.lastWALSeq {
+					s.lastWALSeq = entry.Seq
+				}
+				if snapWALSeq > 0 && entry.Seq > 0 && entry.Seq <= snapWALSeq {
+					if readErr != nil && errors.Is(readErr, io.EOF) {
+						break
+					}
+					continue
 				}
 				s.walOps++
 				switch entry.Op {
@@ -242,21 +282,25 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 						if entry.Msg.ID > maxID {
 							maxID = entry.Msg.ID
 						}
-						queues[entry.Queue] = append(queues[entry.Queue], *entry.Msg)
+						sm := ensureSeen(entry.Queue)
+						if _, dup := sm[entry.Msg.ID]; !dup {
+							sm[entry.Msg.ID] = struct{}{}
+							queues[entry.Queue] = append(queues[entry.Queue], *entry.Msg)
+						}
 					}
 				case "ack":
-					list := queues[entry.Queue]
-					for i := range list {
-						if list[i].ID == entry.ID {
-							queues[entry.Queue] = append(list[:i], list[i+1:]...)
-							break
-						}
+					if sm := seen[entry.Queue]; sm != nil {
+						delete(sm, entry.ID)
 					}
 				case "purge":
 					queues[entry.Queue] = nil
+					delete(seen, entry.Queue)
 				case "delq":
 					delete(queues, entry.Queue)
+					delete(seen, entry.Queue)
 				}
+			} else if len(line) > 0 {
+				validOffset += int64(len(line))
 			}
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) {
@@ -266,9 +310,31 @@ func (s *Store) LoadMessages() (map[string][]PersistedMessage, uint64, error) {
 				return nil, 0, readErr
 			}
 		}
+		if tornTail && validOffset < origSize {
+			if err := f.Truncate(validOffset); err == nil {
+				_ = f.Sync()
+				s.walBytes = validOffset
+				s.walSize.Store(validOffset)
+			}
+		}
 		_ = f.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, 0, err
+	}
+
+	// Filter out acked messages in O(N) total across all queues.
+	for qName, list := range queues {
+		sm := seen[qName]
+		if len(sm) == len(list) {
+			continue
+		}
+		filtered := list[:0]
+		for _, m := range list {
+			if _, alive := sm[m.ID]; alive {
+				filtered = append(filtered, m)
+			}
+		}
+		queues[qName] = filtered
 	}
 
 	// 3. Open WAL for appending.
@@ -284,14 +350,17 @@ func (s *Store) appendWAL(entry walEntry) (needCompact bool, err error) {
 	if !s.Enabled() {
 		return false, nil
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastWALSeq++
+	entry.Seq = s.lastWALSeq
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return false, err
 	}
 	raw = append(raw, '\n')
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.walFile == nil {
 		wf, err := os.OpenFile(s.walPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -343,7 +412,10 @@ func (s *Store) SyncWAL() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.walFile != nil {
-		return s.walFile.Sync()
+		if err := s.walFile.Sync(); err != nil {
+			s.walDirty.Store(true)
+			return err
+		}
 	}
 	return nil
 }
@@ -353,7 +425,12 @@ func (s *Store) Compact(nextMsgID uint64, queues map[string][]PersistedMessage) 
 	if !s.Enabled() {
 		return nil
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	snap := messageSnapshot{
+		WALSeq:    s.lastWALSeq,
 		NextMsgID: nextMsgID,
 		Queues:    queues,
 	}
@@ -361,9 +438,6 @@ func (s *Store) Compact(nextMsgID uint64, queues map[string][]PersistedMessage) 
 	if err != nil {
 		return err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if err := atomicWriteFile(s.dir, s.snapPath, "messages-*.tmp", data); err != nil {
 		return err
@@ -430,5 +504,6 @@ func atomicWriteFile(dir, targetPath, pattern string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
+	_ = fsutil.SyncDir(dir)
 	return nil
 }
