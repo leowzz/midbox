@@ -40,6 +40,11 @@ func (s *Store) insertOneLocked(dbName, collName string, raw Doc, logWAL bool) e
 			{Key: "coll", Value: collName},
 			{Key: "doc", Value: doc},
 		}); err != nil {
+			for _, name := range coll.idxOrder {
+				coll.indexes[name].remove(rec)
+			}
+			delete(coll.byID, idKey)
+			coll.unlink(rec)
 			return err
 		}
 	}
@@ -69,6 +74,7 @@ func (s *Store) updateRecordLocked(dbName, collName string, coll *Collection, re
 	for _, name := range coll.idxOrder {
 		coll.indexes[name].remove(rec)
 	}
+	oldDoc := rec.doc
 	oldSize := rec.size
 	rec.doc = nextDoc
 	rec.size = estimateDocSize(nextDoc)
@@ -77,11 +83,22 @@ func (s *Store) updateRecordLocked(dbName, collName string, coll *Collection, re
 		coll.indexes[name].add(rec)
 	}
 	if logWAL && s.wal != nil {
-		return s.wal.Append(walOpReplace, Doc{
+		if err := s.wal.Append(walOpReplace, Doc{
 			{Key: "db", Value: dbName},
 			{Key: "coll", Value: collName},
 			{Key: "doc", Value: nextDoc},
-		})
+		}); err != nil {
+			for _, name := range coll.idxOrder {
+				coll.indexes[name].remove(rec)
+			}
+			coll.dataBytes -= int64(rec.size - oldSize)
+			rec.doc = oldDoc
+			rec.size = oldSize
+			for _, name := range coll.idxOrder {
+				coll.indexes[name].add(rec)
+			}
+			return err
+		}
 	}
 	return nil
 }

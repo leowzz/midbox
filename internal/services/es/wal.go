@@ -10,10 +10,18 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
+)
+
+const (
+	esCompactWALBytes = 16 * 1024 * 1024 // 16 MiB
+	esCompactWALOps   = 20000
 )
 
 // walRecord is a single append-only mutation record stored in wal.jsonl.
 type walRecord struct {
+	WALSeq   int64               `json:"wal_seq,omitempty"`
 	Op       string              `json:"op"` // create_index | delete_index | put_mapping | put_settings | index_doc | delete_doc | set_aliases
 	Index    string              `json:"index,omitempty"`
 	UUID     string              `json:"uuid,omitempty"`
@@ -30,6 +38,7 @@ type walRecord struct {
 // clusterSnapshot is the atomic point-in-time snapshot written to snapshot.json.
 type clusterSnapshot struct {
 	Version int                 `json:"version"`
+	WALSeq  int64               `json:"wal_seq,omitempty"`
 	SavedAt int64               `json:"saved_at"`
 	Aliases map[string][]string `json:"aliases,omitempty"`
 	Indices []indexSnapshot     `json:"indices"`
@@ -67,6 +76,7 @@ type walStorage struct {
 	walSize  int64
 	snapSize int64
 	walOps   int64
+	lastSeq  int64
 
 	stopCh chan struct{}
 	doneCh chan struct{}
@@ -81,6 +91,7 @@ func openWAL(dir string, fsync string) (*walStorage, error) {
 	}
 	walPath := filepath.Join(dir, "wal.jsonl")
 	snapPath := filepath.Join(dir, "snapshot.json")
+	_ = os.Remove(snapPath + ".tmp")
 
 	var snapSize int64
 	if info, err := os.Stat(snapPath); err == nil {
@@ -121,11 +132,11 @@ func (w *walStorage) syncLoop() {
 		case <-ticker.C:
 			w.mu.Lock()
 			if !w.closed && w.dirty && w.file != nil && w.buf != nil {
-				_ = w.buf.Flush()
-				if w.fsync == "everysec" {
-					_ = w.file.Sync()
+				if err := w.buf.Flush(); err == nil {
+					if w.fsync != "everysec" || w.file.Sync() == nil {
+						w.dirty = false
+					}
 				}
-				w.dirty = false
 			}
 			w.mu.Unlock()
 		case <-w.stopCh:
@@ -152,6 +163,23 @@ func (w *walStorage) LoadSnapshot() (*clusterSnapshot, error) {
 	return &snap, nil
 }
 
+func (w *walStorage) LastSeq() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastSeq
+}
+
+func (w *walStorage) AdvanceSeq(seq int64) {
+	if seq <= 0 {
+		return
+	}
+	w.mu.Lock()
+	if seq > w.lastSeq {
+		w.lastSeq = seq
+	}
+	w.mu.Unlock()
+}
+
 func (w *walStorage) ReplayWAL(fn func(rec walRecord)) error {
 	f, err := os.Open(w.walPath)
 	if err != nil {
@@ -160,41 +188,74 @@ func (w *walStorage) ReplayWAL(fn func(rec walRecord)) error {
 		}
 		return err
 	}
-	defer f.Close()
+	fi, statErr := f.Stat()
+	var origSize int64
+	if statErr == nil {
+		origSize = fi.Size()
+	}
 
 	reader := bufio.NewReaderSize(f, 64*1024)
+	var validOffset int64
+	tornTail := false
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			var rec walRecord
 			if jerr := json.Unmarshal(line, &rec); jerr == nil && rec.Op != "" {
 				fn(rec)
+				validOffset += int64(len(line))
 			} else if errors.Is(err, io.EOF) {
-				// Gracefully ignore truncated tail record on abrupt crash.
-				return nil
+				// Truncated tail record on abrupt crash — truncate so future appends stay valid JSONL.
+				tornTail = true
+				break
+			} else {
+				validOffset += int64(len(line))
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return nil
+				break
 			}
+			_ = f.Close()
 			return fmt.Errorf("replay wal: %w", err)
 		}
 	}
+	_ = f.Close()
+
+	if tornTail && validOffset < origSize {
+		w.mu.Lock()
+		if !w.closed && w.file != nil {
+			_ = w.buf.Flush()
+			if err := w.file.Truncate(validOffset); err == nil {
+				_, _ = w.file.Seek(validOffset, io.SeekStart)
+				if w.fsync != "no" {
+					_ = w.file.Sync()
+				}
+				w.walSize = validOffset
+			}
+		}
+		w.mu.Unlock()
+	}
+	return nil
 }
 
 func (w *walStorage) Append(rec walRecord) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return errors.New("es wal is closed")
+	}
+	if w.file == nil || w.buf == nil {
+		return errors.New("es wal file is unavailable")
+	}
+	w.lastSeq++
+	rec.WALSeq = w.lastSeq
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || w.file == nil || w.buf == nil {
-		return nil
-	}
 	n, err := w.buf.Write(raw)
 	if err != nil {
 		return err
@@ -253,6 +314,9 @@ func (w *walStorage) Compact(snap *clusterSnapshot) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("replace snapshot: %w", err)
 	}
+	if w.fsync != "no" {
+		_ = fsutil.SyncDir(w.dir)
+	}
 
 	// Truncate and reopen WAL cleanly.
 	if w.buf != nil {
@@ -283,7 +347,7 @@ func (w *walStorage) Compact(snap *clusterSnapshot) error {
 func (w *walStorage) NeedsCompact() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.walSize >= 4*1024*1024 || w.walOps >= 5000
+	return w.walSize >= esCompactWALBytes || w.walOps >= esCompactWALOps
 }
 
 func (w *walStorage) Size() int64 {

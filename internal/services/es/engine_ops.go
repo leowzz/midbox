@@ -20,21 +20,28 @@ func (e *Engine) IndexDoc(indexName, id string, rawJSON []byte, createOnly bool)
 	if id == "" {
 		id = generateDocID()
 	}
+	idx.writeMu.Lock()
 	ver, seq, created, err := idx.IndexDoc(id, rawJSON, createOnly, 0, -1)
 	if err != nil {
+		idx.writeMu.Unlock()
 		e.compactMu.RUnlock()
 		return idx.name, id, 0, 0, false, err
 	}
 	if e.wal != nil {
-		_ = e.wal.Append(walRecord{
+		if werr := e.wal.Append(walRecord{
 			Op:      "index_doc",
 			Index:   idx.name,
 			DocID:   id,
 			Version: ver,
 			SeqNo:   seq,
 			Source:  json.RawMessage(rawJSON),
-		})
+		}); werr != nil {
+			idx.writeMu.Unlock()
+			e.compactMu.RUnlock()
+			return idx.name, id, 0, 0, false, werr
+		}
 	}
+	idx.writeMu.Unlock()
 	e.compactMu.RUnlock()
 	e.maybeCompact()
 	return idx.name, id, ver, seq, created, nil
@@ -47,21 +54,28 @@ func (e *Engine) UpdateDoc(indexName, id string, partial map[string]any, docAsUp
 		e.compactMu.RUnlock()
 		return "", 0, 0, "", err
 	}
+	idx.writeMu.Lock()
 	ver, seq, result, finalBytes, err := idx.UpdateDoc(id, partial, docAsUpsert)
 	if err != nil {
+		idx.writeMu.Unlock()
 		e.compactMu.RUnlock()
 		return idx.name, 0, 0, "", err
 	}
 	if e.wal != nil {
-		_ = e.wal.Append(walRecord{
+		if werr := e.wal.Append(walRecord{
 			Op:      "index_doc",
 			Index:   idx.name,
 			DocID:   id,
 			Version: ver,
 			SeqNo:   seq,
 			Source:  json.RawMessage(finalBytes),
-		})
+		}); werr != nil {
+			idx.writeMu.Unlock()
+			e.compactMu.RUnlock()
+			return idx.name, 0, 0, "", werr
+		}
 	}
+	idx.writeMu.Unlock()
 	e.compactMu.RUnlock()
 	e.maybeCompact()
 	return idx.name, ver, seq, result, nil
@@ -74,14 +88,20 @@ func (e *Engine) DeleteDoc(indexName, id string) (string, int64, int64, bool, er
 		e.compactMu.RUnlock()
 		return "", 0, 0, false, err
 	}
+	idx.writeMu.Lock()
 	ver, seq, found := idx.DeleteDoc(id)
 	if found && e.wal != nil {
-		_ = e.wal.Append(walRecord{
+		if werr := e.wal.Append(walRecord{
 			Op:    "delete_doc",
 			Index: idx.name,
 			DocID: id,
-		})
+		}); werr != nil {
+			idx.writeMu.Unlock()
+			e.compactMu.RUnlock()
+			return idx.name, 0, 0, false, werr
+		}
 	}
+	idx.writeMu.Unlock()
 	e.compactMu.RUnlock()
 	e.maybeCompact()
 	return idx.name, ver, seq, found, nil

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const (
@@ -27,6 +29,9 @@ const (
 
 	snapMagic   = "MBMG"
 	snapVersion = uint32(1)
+
+	walAutoCompactBytes = 16 * 1024 * 1024 // 16 MiB
+	walAutoCompactOps   = 10000
 )
 
 // WAL manages an append-only binary write-ahead log and atomic snapshots in DataDir.
@@ -42,6 +47,8 @@ type WAL struct {
 	dirty  bool
 	closed bool
 
+	lastSeq  atomic.Int64
+	walOps   atomic.Int64
 	walSize  atomic.Int64
 	snapSize atomic.Int64
 
@@ -60,6 +67,7 @@ func openWAL(dir, fsync string) (*WAL, error) {
 
 	walPath := filepath.Join(dir, "mongo.wal")
 	snapPath := filepath.Join(dir, "mongo.snap")
+	_ = os.Remove(snapPath + ".tmp")
 
 	f, err := os.OpenFile(walPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
@@ -100,9 +108,11 @@ func (w *WAL) syncLoop() {
 		case <-ticker.C:
 			w.mu.Lock()
 			if !w.closed && w.dirty {
-				_ = w.writer.Flush()
-				_ = w.file.Sync()
-				w.dirty = false
+				if err := w.writer.Flush(); err == nil {
+					if err := w.file.Sync(); err == nil {
+						w.dirty = false
+					}
+				}
 			}
 			w.mu.Unlock()
 		case <-w.stopCh:
@@ -111,12 +121,56 @@ func (w *WAL) syncLoop() {
 	}
 }
 
+// LastSeq returns the highest monotonic WAL sequence number assigned so far.
+func (w *WAL) LastSeq() int64 {
+	if w == nil {
+		return 0
+	}
+	return w.lastSeq.Load()
+}
+
+// AdvanceSeq ensures the monotonic sequence generator is at least seq.
+func (w *WAL) AdvanceSeq(seq int64) {
+	if w == nil || seq <= 0 {
+		return
+	}
+	for {
+		cur := w.lastSeq.Load()
+		if cur >= seq {
+			return
+		}
+		if w.lastSeq.CompareAndSwap(cur, seq) {
+			return
+		}
+	}
+}
+
+// ShouldCompact reports whether mongo.wal has grown past automatic compaction thresholds.
+func (w *WAL) ShouldCompact() bool {
+	if w == nil {
+		return false
+	}
+	return w.walSize.Load() >= walAutoCompactBytes || w.walOps.Load() >= walAutoCompactOps
+}
+
 // Append writes a single BSON WAL record framed with opType, length, and CRC32.
 func (w *WAL) Append(op byte, payload Doc) error {
 	if w == nil {
 		return nil
 	}
-	raw, err := MarshalBSON(payload)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return errors.New("wal is closed")
+	}
+
+	seq := w.lastSeq.Add(1)
+	framed := make(Doc, len(payload)+1)
+	copy(framed, payload)
+	framed[len(payload)] = Elem{Key: "_seq", Value: seq}
+
+	raw, err := MarshalBSON(framed)
 	if err != nil {
 		return err
 	}
@@ -129,12 +183,6 @@ func (w *WAL) Append(op byte, payload Doc) error {
 	_, _ = h.Write(raw)
 	binary.LittleEndian.PutUint32(hdr[5:9], h.Sum32())
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return errors.New("wal is closed")
-	}
-
 	if _, err := w.writer.Write(hdr[:]); err != nil {
 		return err
 	}
@@ -145,6 +193,7 @@ func (w *WAL) Append(op byte, payload Doc) error {
 		return err
 	}
 	w.walSize.Add(int64(len(hdr) + len(raw)))
+	w.walOps.Add(1)
 	w.dirty = true
 
 	if w.fsync == "always" {
@@ -332,6 +381,7 @@ func (w *WAL) Compact(snapshot Doc) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("rename snapshot: %w", err)
 	}
+	_ = fsutil.SyncDir(w.dir)
 	w.snapSize.Store(int64(len(hdr) + len(payload)))
 
 	// Truncate and reopen WAL cleanly; clear fd/mark closed if reopen fails so no caller touches a closed fd.
@@ -345,10 +395,12 @@ func (w *WAL) Compact(snapshot Doc) error {
 	if err != nil {
 		return fmt.Errorf("reopen truncated wal: %w", err)
 	}
+	_ = nf.Sync()
 	w.file = nf
 	w.writer = bufio.NewWriterSize(nf, 64*1024)
 	w.closed = false
 	w.walSize.Store(0)
+	w.walOps.Store(0)
 	w.dirty = false
 	return nil
 }

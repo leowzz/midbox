@@ -308,6 +308,11 @@ func (s *Store) execTransaction(dbIdx int, watches []watchedKey, queue [][]strin
 		return NullArray(), dbIdx
 	}
 
+	if persist && s.aof != nil && len(queue) > 0 {
+		s.aof.BeginTx()
+		defer func() { _ = s.aof.CommitTx() }()
+	}
+
 	curDB := dbIdx
 	results := make([]Reply, len(queue))
 	for i, q := range queue {

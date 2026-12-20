@@ -61,6 +61,7 @@ type StoredDoc struct {
 
 // Index holds all documents, mappings, settings, and inverted indices for one Elasticsearch index.
 type Index struct {
+	writeMu        sync.Mutex // serializes mutations + WAL append for strict replay ordering
 	mu             sync.RWMutex
 	name           string
 	uuid           string

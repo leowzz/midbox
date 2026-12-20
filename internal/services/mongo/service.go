@@ -318,6 +318,9 @@ func (s *Service) backgroundLoop() {
 		case <-sweepTicker.C:
 			if store != nil {
 				store.cursors.Sweep(10 * time.Minute)
+				if rt.wal != nil && rt.wal.ShouldCompact() {
+					_ = store.Compact()
+				}
 			}
 		case <-s.stopCh:
 			return

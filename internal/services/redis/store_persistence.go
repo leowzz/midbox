@@ -187,14 +187,43 @@ func (s *Store) snapshotCommandsLocked() [][]string {
 					dbCmds = append(dbCmds, cmd)
 				}
 			case kindStream:
+				entryPrevID := make(map[streamID]streamID, len(e.streamVal.entries))
+				var prev streamID
 				for _, se := range e.streamVal.entries {
 					cmd := make([]string, 0, 3+len(se.fields))
 					cmd = append(cmd, "XADD", k, se.id.String())
 					cmd = append(cmd, se.fields...)
 					dbCmds = append(dbCmds, cmd)
+					entryPrevID[se.id] = prev
+					prev = se.id
 				}
-				for _, grp := range e.streamVal.groups {
-					dbCmds = append(dbCmds, []string{"XGROUP", "CREATE", k, grp.name, grp.lastDeliveredID.String(), "MKSTREAM"})
+				grpNames := make([]string, 0, len(e.streamVal.groups))
+				for gn := range e.streamVal.groups {
+					grpNames = append(grpNames, gn)
+				}
+				sort.Strings(grpNames)
+				for _, gn := range grpNames {
+					grp := e.streamVal.groups[gn]
+					if len(grp.pel) == 0 {
+						dbCmds = append(dbCmds, []string{"XGROUP", "CREATE", k, grp.name, grp.lastDeliveredID.String(), "MKSTREAM"})
+						continue
+					}
+					dbCmds = append(dbCmds, []string{"XGROUP", "CREATE", k, grp.name, "0-0", "MKSTREAM"})
+					pelIDs := make([]streamID, 0, len(grp.pel))
+					for id := range grp.pel {
+						pelIDs = append(pelIDs, id)
+					}
+					sort.Slice(pelIDs, func(i, j int) bool { return pelIDs[i].Compare(pelIDs[j]) < 0 })
+					for _, id := range pelIDs {
+						pe := grp.pel[id]
+						if pID, exists := entryPrevID[id]; exists {
+							dbCmds = append(dbCmds,
+								[]string{"XGROUP", "SETID", k, grp.name, pID.String()},
+								[]string{"XREADGROUP", "GROUP", grp.name, pe.consumer, "COUNT", "1", "STREAMS", k, ">"},
+							)
+						}
+					}
+					dbCmds = append(dbCmds, []string{"XGROUP", "SETID", k, grp.name, grp.lastDeliveredID.String()})
 				}
 			}
 			if e.expireAt > 0 {

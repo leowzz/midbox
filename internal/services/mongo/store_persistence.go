@@ -12,14 +12,26 @@ func (s *Store) Recover() error {
 		return nil
 	}
 	start := time.Now()
+	var snapSeq int64
 	if snap, ok, err := s.wal.LoadSnapshot(); err != nil {
 		return err
 	} else if ok {
+		snapSeq = snap.Int64("wal_seq", 0)
+		s.wal.AdvanceSeq(snapSeq)
 		s.loadSnapshotDoc(snap)
 	}
 
 	var replayedOps int
 	err := s.wal.Replay(func(op byte, payload Doc) error {
+		seq := payload.Int64("_seq", 0)
+		if seq > 0 {
+			s.wal.AdvanceSeq(seq)
+			// Skip WAL records already captured by mongo.snap (guards against
+			// crashing between snapshot rename and WAL truncation).
+			if snapSeq > 0 && seq <= snapSeq {
+				return nil
+			}
+		}
 		replayedOps++
 		dbName := payload.String("db", "")
 		collName := payload.String("coll", "")
@@ -199,6 +211,7 @@ func (s *Store) buildSnapshotDocLocked() Doc {
 	}
 	return Doc{
 		{Key: "version", Value: int32(1)},
+		{Key: "wal_seq", Value: s.wal.LastSeq()},
 		{Key: "databases", Value: dbsArr},
 	}
 }

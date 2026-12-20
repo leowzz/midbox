@@ -112,10 +112,19 @@ func openEngineWithLogger(dataDir, clusterName string, autoCreate bool, defaultS
 			_ = wal.Close()
 			return nil, err
 		}
+		var snapWALSeq int64
 		if snap != nil {
+			snapWALSeq = snap.WALSeq
+			wal.AdvanceSeq(snapWALSeq)
 			e.restoreSnapshot(snap)
 		}
 		if err := wal.ReplayWAL(func(rec walRecord) {
+			if rec.WALSeq > 0 {
+				wal.AdvanceSeq(rec.WALSeq)
+				if snapWALSeq > 0 && rec.WALSeq <= snapWALSeq {
+					return
+				}
+			}
 			replayedOps++
 			e.replayRecord(rec)
 		}); err != nil {
@@ -248,8 +257,13 @@ func (e *Engine) buildSnapshot() *clusterSnapshot {
 	}
 	sort.Strings(names)
 
+	var walSeq int64
+	if e.wal != nil {
+		walSeq = e.wal.LastSeq()
+	}
 	snap := &clusterSnapshot{
 		Version: 1,
+		WALSeq:  walSeq,
 		SavedAt: time.Now().UTC().UnixMilli(),
 		Aliases: e.aliasesToMapLocked(),
 		Indices: make([]indexSnapshot, 0, len(names)),

@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const (
@@ -66,6 +69,10 @@ type aofWriter struct {
 	lastRewriteAt time.Time
 	rewriteWait   *rewriteWaiter
 	rewriteWG     sync.WaitGroup
+
+	// Transaction buffering (guarded by Store.execMu -> a.mu)
+	inTx  bool
+	txBuf []aofDeltaEntry
 }
 
 func openAOF(path string, fsync string) (*aofWriter, error) {
@@ -112,11 +119,11 @@ func (a *aofWriter) syncLoop() {
 		case <-ticker.C:
 			a.mu.Lock()
 			if !a.closed && a.file != nil && a.dirty {
-				_ = a.buf.Flush()
-				if a.fsync == "everysec" {
-					_ = a.file.Sync()
+				if err := a.buf.Flush(); err == nil {
+					if a.fsync != "everysec" || a.file.Sync() == nil {
+						a.dirty = false
+					}
 				}
-				a.dirty = false
 			}
 			a.mu.Unlock()
 		case <-a.stopCh:
@@ -125,12 +132,46 @@ func (a *aofWriter) syncLoop() {
 	}
 }
 
-func (a *aofWriter) Append(db int, args []string) error {
+func (a *aofWriter) BeginTx() {
+	a.mu.Lock()
+	a.inTx = true
+	a.txBuf = a.txBuf[:0]
+	a.mu.Unlock()
+}
+
+func (a *aofWriter) CommitTx() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.file == nil {
+	a.inTx = false
+	entries := a.txBuf
+	a.txBuf = nil
+	if len(entries) == 0 || a.closed || a.file == nil {
 		return nil
 	}
+	if err := a.writeCommandLocked(entries[0].db, []string{"MULTI"}); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := a.writeCommandLocked(entry.db, entry.args); err != nil {
+			return err
+		}
+	}
+	if err := a.writeCommandLocked(entries[len(entries)-1].db, []string{"EXEC"}); err != nil {
+		return err
+	}
+	if a.fsync == "always" {
+		if err := a.buf.Flush(); err != nil {
+			return err
+		}
+		if err := a.file.Sync(); err != nil {
+			return err
+		}
+		a.dirty = false
+	}
+	return nil
+}
+
+func (a *aofWriter) writeCommandLocked(db int, args []string) error {
 	if db != a.lastDB {
 		sel := EncodeCommand([]string{"SELECT", strconv.Itoa(db)})
 		n, err := a.buf.Write(sel)
@@ -153,6 +194,24 @@ func (a *aofWriter) Append(db int, args []string) error {
 		copy(cp, args)
 		a.rewriteBuf = append(a.rewriteBuf, aofDeltaEntry{db: db, args: cp})
 	}
+	return nil
+}
+
+func (a *aofWriter) Append(db int, args []string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.file == nil {
+		return nil
+	}
+	if a.inTx {
+		cp := make([]string, len(args))
+		copy(cp, args)
+		a.txBuf = append(a.txBuf, aofDeltaEntry{db: db, args: cp})
+		return nil
+	}
+	if err := a.writeCommandLocked(db, args); err != nil {
+		return err
+	}
 
 	if a.fsync == "always" {
 		if err := a.buf.Flush(); err != nil {
@@ -167,8 +226,10 @@ func (a *aofWriter) Append(db int, args []string) error {
 }
 
 // Replay reads existing commands from the AOF file and invokes fn for each command.
+// Truncated trailing frames or incomplete MULTI/EXEC transactions left by an abrupt
+// crash are cleanly truncated so subsequent appends never corrupt the AOF file.
 func (a *aofWriter) Replay(fn func(args []string)) error {
-	f, err := os.Open(a.path)
+	f, err := os.OpenFile(a.path, os.O_RDWR, 0o644)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -177,23 +238,90 @@ func (a *aofWriter) Replay(fn func(args []string)) error {
 	}
 	defer f.Close()
 
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	origSize := info.Size()
+
 	reader := bufio.NewReaderSize(f, 64*1024)
+	var validOffset int64
+	inTx := false
+	var txCmds [][]string
+	needTruncate := false
+
+	currentOffset := func() int64 {
+		pos, seekErr := f.Seek(0, io.SeekCurrent)
+		if seekErr != nil {
+			return validOffset
+		}
+		off := pos - int64(reader.Buffered())
+		if off < 0 {
+			return 0
+		}
+		return off
+	}
+
 	for {
 		args, err := ReadCommand(reader)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return nil
+				break
 			}
-			// Gracefully stop on a truncated tail caused by an abrupt power loss.
+			// Gracefully recover a truncated tail caused by an abrupt power loss.
 			if errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil
+				needTruncate = true
+				break
 			}
 			return fmt.Errorf("replay aof: %w", err)
 		}
-		if len(args) > 0 {
-			fn(args)
+		if len(args) == 0 {
+			if !inTx {
+				validOffset = currentOffset()
+			}
+			continue
+		}
+		cmd := strings.ToUpper(args[0])
+		switch cmd {
+		case "MULTI":
+			inTx = true
+			txCmds = txCmds[:0]
+		case "EXEC":
+			if inTx {
+				for _, c := range txCmds {
+					fn(c)
+				}
+				txCmds = nil
+				inTx = false
+			}
+			validOffset = currentOffset()
+		default:
+			if inTx {
+				txCmds = append(txCmds, args)
+			} else {
+				fn(args)
+				validOffset = currentOffset()
+			}
 		}
 	}
+
+	// Unclosed MULTI block at EOF must be discarded and truncated.
+	if inTx {
+		needTruncate = true
+	}
+	if needTruncate && validOffset < origSize {
+		if err := f.Truncate(validOffset); err != nil {
+			return fmt.Errorf("truncate corrupted aof tail: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("sync truncated aof: %w", err)
+		}
+		a.mu.Lock()
+		a.fileSize = validOffset
+		a.baseSize = validOffset
+		a.mu.Unlock()
+	}
+	return nil
 }
 
 // ShouldAutoRewrite reports whether the live AOF has met both the minimum size
@@ -422,6 +550,7 @@ func (a *aofWriter) finishRewriteWithStats(cmds [][]string) (int64, bool, error)
 		a.mu.Unlock()
 		return cleanupFail(fmt.Errorf("replace aof file: %w", err))
 	}
+	_ = fsutil.SyncDir(filepath.Dir(a.path))
 
 	f, err := os.OpenFile(a.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
