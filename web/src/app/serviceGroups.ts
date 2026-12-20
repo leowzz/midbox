@@ -1,4 +1,4 @@
-import type { ServiceSnapshot } from "@/api/types";
+import type { ServiceMeta, ServiceSnapshot } from "@/api/types";
 
 export type ServiceGroupId = "db_cache" | "search_storage" | "messaging" | "obs_mail";
 
@@ -8,10 +8,10 @@ export type ServiceGroupLabelKey =
   | "nav.groupMessaging"
   | "nav.groupObsMail";
 
-export interface SidebarServiceGroup {
+export interface SidebarServiceGroup<T = ServiceSnapshot> {
   id: ServiceGroupId;
   labelKey: ServiceGroupLabelKey;
-  services: ServiceSnapshot[];
+  services: T[];
 }
 
 const GROUP_ORDER: Array<{ id: ServiceGroupId; labelKey: ServiceGroupLabelKey }> = [
@@ -55,8 +55,10 @@ function resolveGroupId(category: string): ServiceGroupId {
   }
 }
 
-export function groupSidebarServices(services: ServiceSnapshot[]): SidebarServiceGroup[] {
-  const buckets: Record<ServiceGroupId, ServiceSnapshot[]> = {
+export function groupSidebarServices<T extends { meta: Pick<ServiceMeta, "type" | "display_name" | "category"> }>(
+  services: T[],
+): SidebarServiceGroup<T>[] {
+  const buckets: Record<ServiceGroupId, T[]> = {
     db_cache: [],
     search_storage: [],
     messaging: [],
@@ -67,7 +69,7 @@ export function groupSidebarServices(services: ServiceSnapshot[]): SidebarServic
     buckets[resolveGroupId(svc.meta.category)].push(svc);
   }
 
-  const result: SidebarServiceGroup[] = [];
+  const result: SidebarServiceGroup<T>[] = [];
   for (const def of GROUP_ORDER) {
     const list = buckets[def.id];
     if (list.length === 0) continue;

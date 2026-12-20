@@ -25,25 +25,14 @@ import { useI18n, useScopedT } from "@/i18n";
 import { dashboardRuntimeMessages } from "@/i18n/messages/dashboard_runtime";
 import { getEngineVisual } from "@/workbenches/theme";
 import { resolveDashboardTab, type DashboardTab } from "./dashboard/types";
-import { groupSidebarServices, type ServiceGroupId } from "./serviceGroups";
+import { groupSidebarServices } from "./serviceGroups";
+import { navBtnCls, railBtnCls, svcBtnCls } from "./sidebarStyles";
+import { useCollapsedServiceGroups } from "./useCollapsedServiceGroups";
 import {
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   useSidebarResize,
 } from "./useSidebarResize";
-
-const COLLAPSED_GROUPS_KEY = "midbox.sidebar.collapsedGroups";
-
-function readCollapsedGroups(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(COLLAPSED_GROUPS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, boolean>) : {};
-  } catch {
-    return {};
-  }
-}
 
 interface SidebarProps {
   version: string;
@@ -90,7 +79,7 @@ export function Sidebar({
   const rt = useScopedT(dashboardRuntimeMessages);
   const currentDashTab = resolveDashboardTab(activeTab);
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
+  const { collapsedGroups, toggleGroup } = useCollapsedServiceGroups();
   const wsPopoverRef = useRef<HTMLDivElement | null>(null);
   const {
     sidebarWidth,
@@ -105,18 +94,6 @@ export function Sidebar({
     otlpSvc?.state === "running" &&
     otlpSvc.options?.self_monitor !== false &&
     otlpSvc.metrics?.extra?.self_monitor !== false;
-
-  const toggleGroup = (id: ServiceGroupId) => {
-    setCollapsedGroups((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
-      try {
-        localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  };
 
   useEffect(() => {
     if (!wsPopoverOpen) return;
@@ -139,27 +116,6 @@ export function Sidebar({
   useEffect(() => {
     if (!collapsed) setWsPopoverOpen(false);
   }, [collapsed]);
-
-  const navBtnCls = (active: boolean) =>
-    `flex items-center justify-between gap-2 w-full px-2.5 py-[7px] rounded-[7px] text-[13px] font-medium cursor-pointer border transition-colors text-left ${
-      active
-        ? "bg-surface text-ink border-line shadow-xs font-semibold"
-        : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
-    }`;
-
-  const svcBtnCls = (active: boolean) =>
-    `flex items-center justify-between gap-1.5 w-full pl-2 pr-2.5 py-[6px] rounded-[6px] text-[12.5px] font-medium cursor-pointer border transition-colors text-left ${
-      active
-        ? "bg-surface text-ink border-line shadow-xs font-semibold"
-        : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
-    }`;
-
-  const railBtnCls = (active: boolean) =>
-    `relative w-9 h-9 rounded-[8px] grid place-items-center cursor-pointer border transition-colors ${
-      active
-        ? "bg-surface text-ink border-line shadow-xs"
-        : "bg-transparent text-muted border-transparent hover:bg-hover hover:text-ink"
-    }`;
 
   if (collapsed) {
     const wsBadge = activeProject.slice(0, 2).toUpperCase();
@@ -288,11 +244,12 @@ export function Sidebar({
                     ? "bg-ok-dot"
                     : s.state === "error"
                       ? "bg-err"
-                      : "bg-line-strong";
+                      : s.state === "starting" ? "bg-warn" : "bg-line-strong";
                 return (
                   <button
                     key={s.meta.type}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => onSelectView(s.meta.type)}
                     title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
                     aria-label={s.meta.display_name}
@@ -518,6 +475,7 @@ export function Sidebar({
                       <button
                         key={s.meta.type}
                         type="button"
+                        aria-current={active ? "page" : undefined}
                         onClick={() => onSelectView(s.meta.type)}
                         title={`${s.meta.display_name} (:${s.port} · ${statusLabel(s.state)})`}
                         className={svcBtnCls(active)}

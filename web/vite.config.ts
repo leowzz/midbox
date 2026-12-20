@@ -8,6 +8,13 @@ const apiTarget = process.env.MIDBOX_API_URL || "http://127.0.0.1:20480";
 const outDir = path.resolve(__dirname, "../internal/console/dist");
 
 export default defineConfig({
+  // HTML assets are rooted by the server. Resolve dynamic preloads beside
+  // the importing chunk so the same bundle works under a proxy prefix.
+  experimental: {
+    renderBuiltUrl(_filename, { hostType }) {
+      if (hostType === "js") return { relative: true };
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),

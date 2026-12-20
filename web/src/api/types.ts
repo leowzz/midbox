@@ -144,6 +144,7 @@ export interface ProjectStorageOverview {
 
 export interface ServicesResponse {
   project: string;
+  stop_revision: string;
   services: ServiceSnapshot[];
 }
 

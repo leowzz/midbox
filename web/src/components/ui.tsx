@@ -1,4 +1,4 @@
-import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Check, Copy, X } from "lucide-react";
 import { useI18n } from "@/i18n";
 
@@ -148,9 +148,9 @@ export function AddrChip({
       type="button"
       onClick={() => onCopy(addr)}
       title={t("common.copyAddr", { addr })}
-      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-code border border-line text-muted text-[12px] font-mono tnum cursor-pointer transition-colors hover:text-ink hover:border-line-strong hover:bg-surface whitespace-nowrap"
+      className="inline-flex max-w-full min-w-0 items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-code border border-line text-muted text-[12px] font-mono tnum cursor-pointer transition-colors hover:text-ink hover:border-line-strong hover:bg-surface whitespace-nowrap"
     >
-      <span>{addr}</span>
+      <span className="truncate">{addr}</span>
       <Copy className="w-3 h-3 opacity-80 shrink-0" />
     </button>
   );
@@ -173,8 +173,20 @@ export function SegmentedTabs({
   onChange: (id: string) => void;
   className?: string;
 }) {
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = strip.current;
+    const selected = el?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    if (el && selected && el.scrollWidth > el.clientWidth) {
+      const delta = selected.getBoundingClientRect().left - el.getBoundingClientRect().left;
+      if (delta < 0 || delta + selected.offsetWidth > el.clientWidth) {
+        el.scrollLeft += delta - (el.clientWidth - selected.offsetWidth) / 2;
+      }
+    }
+  }, [value]);
   return (
     <div
+      ref={strip}
       role="tablist"
       className={`inline-flex items-center gap-0.5 p-[3px] rounded-[8px] bg-sidebar border border-line max-w-full overflow-x-auto ${className}`}
     >
@@ -186,6 +198,15 @@ export function SegmentedTabs({
             role="tab"
             type="button"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
+            onKeyDown={(event) => {
+              const arrow = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+              if (!arrow && event.key !== "Home" && event.key !== "End") return;
+              event.preventDefault();
+              const index = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+                : (items.indexOf(item) + arrow + items.length) % items.length;
+              strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
+            }}
             onClick={() => onChange(item.id)}
             className={`inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] text-[12px] whitespace-nowrap shrink-0 cursor-pointer transition-all ${
               active
@@ -240,12 +261,14 @@ export function EmptyState({
 export function Modal({
   open,
   title,
+  label,
   onClose,
   children,
   maxWidth = "max-w-[450px]",
 }: {
   open: boolean;
   title?: string;
+  label?: string;
   onClose: () => void;
   children: ReactNode;
   maxWidth?: string;
@@ -275,8 +298,9 @@ export function Modal({
       <div
         role="dialog"
         aria-modal="true"
+        aria-label={label ?? title}
         data-overlay-layer="modal"
-        className={`w-full ${maxWidth} bg-surface border border-line-strong rounded-[14px] shadow-modal overflow-hidden`}
+        className={`w-full min-w-0 ${maxWidth} bg-surface border border-line-strong rounded-[14px] shadow-modal overflow-hidden`}
       >
         {title && (
           <div className="flex items-center justify-between px-[18px] py-3.5 border-b border-line">
