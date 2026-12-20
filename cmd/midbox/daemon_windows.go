@@ -55,6 +55,16 @@ func processIsMidbox(pid int, meta pidMetadata) bool {
 	}
 	defer syscall.CloseHandle(h)
 
+	// Another midbox process can reuse a former instance's PID with the same
+	// executable path. A PID created after registration is never a match.
+	if !meta.StartedAt.IsZero() {
+		var created, exited, kernel, user syscall.Filetime
+		if err := syscall.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil ||
+			created.Nanoseconds() > meta.StartedAt.UnixNano() {
+			return false
+		}
+	}
+
 	buf := make([]uint16, 32768)
 	size := uint32(len(buf))
 	r1, _, _ := procQueryFullProcessImageNam.Call(

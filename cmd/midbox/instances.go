@@ -220,7 +220,7 @@ func discoverGlobalInstances(ctx context.Context) []discoveredInstance {
 			if err != nil || rec.PID <= 0 {
 				continue
 			}
-			meta := pidMetadata{PID: rec.PID, WorkDir: rec.WorkDir, Exe: rec.Exe}
+			meta := pidMetadata{PID: rec.PID, WorkDir: rec.WorkDir, Exe: rec.Exe, StartedAt: rec.StartedAt}
 			if !processAlive(rec.PID) || !processIsMidbox(rec.PID, meta) {
 				_ = os.Remove(fullPath)
 				continue
