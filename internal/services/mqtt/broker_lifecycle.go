@@ -290,7 +290,10 @@ func (b *Broker) sessionPersistLoop(stopCh <-chan struct{}, wg *sync.WaitGroup) 
 		case <-debounceC:
 			debounce = nil
 			debounceC = nil
-			_ = b.FlushSessions(false)
+			if err := b.FlushSessions(false); err != nil {
+				debounce = time.NewTimer(time.Second)
+				debounceC = debounce.C
+			}
 		case <-stopCh:
 			return
 		}

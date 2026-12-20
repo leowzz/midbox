@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 type journalEntry struct {
@@ -19,14 +21,17 @@ type journalEntry struct {
 }
 
 func (s *messageStore) loadFromDisk() error {
+	fsutil.RemoveStaleTempFiles(s.dataDir, []string{".tmp-"}, []string{".tmp"})
+	fsutil.RemoveStaleTempFiles(s.messagesDir, []string{".tmp-"}, []string{".tmp"})
+
 	loaded := make(map[string]*indexRecord)
 	var order []string
 	needsCompact := false
 
 	if f, err := os.Open(s.indexPath); err == nil {
 		sc := bufio.NewScanner(f)
-		// Allow up to 2MB per JSONL line.
-		sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
+		// Allow up to 16MB per JSONL line.
+		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if line == "" {
@@ -60,6 +65,9 @@ func (s *messageStore) loadFromDisk() error {
 				order = nil
 				needsCompact = true
 			}
+		}
+		if scErr := sc.Err(); scErr != nil {
+			needsCompact = true
 		}
 		_ = f.Close()
 	}
@@ -216,36 +224,5 @@ func (s *messageStore) compactLocked() (int, int64, error) {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.AtomicWriteFile(path, data, perm)
 }

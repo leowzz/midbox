@@ -59,7 +59,11 @@ func (b *Broker) handleInboundPublish(c *clientConn, pkt *PublishPacket) bool {
 		if !dup {
 			c.session.InflightIn[pkt.PacketID] = pkt
 		}
+		shouldMark := c.session.persisted && !dup
 		c.session.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
 		if !dup {
 			b.Publish(clientID, pkt, true)
 		}
@@ -119,8 +123,13 @@ func (b *Broker) handleInboundAck(c *clientConn, pkt *AckPacket) {
 		c.send(&AckPacket{Kind: PacketPubRel, PacketID: pkt.PacketID, ReasonCode: ReasonSuccess})
 	case PacketPubRel:
 		sess.mu.Lock()
+		_, existed := sess.InflightIn[pkt.PacketID]
 		delete(sess.InflightIn, pkt.PacketID)
+		shouldMark := sess.persisted && existed
 		sess.mu.Unlock()
+		if shouldMark {
+			b.sessionStore.MarkDirty()
+		}
 		c.send(&AckPacket{Kind: PacketPubComp, PacketID: pkt.PacketID, ReasonCode: ReasonSuccess})
 	case PacketPubComp:
 		var drained []Packet

@@ -377,6 +377,12 @@ func (s *Service) opsMeterLoop(stopCh <-chan struct{}) {
 				delta = 0
 			}
 			s.opsPerSec.Store(uint64(delta) * 100)
+			if delta > 0 {
+				if store, release := s.acquireStore(); store != nil {
+					store.SyncWAL()
+					release()
+				}
+			}
 		}
 	}
 }

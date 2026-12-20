@@ -123,6 +123,15 @@ func (st *webhookStore) AddRequest(detail RequestDetail, rawBody []byte) (Reques
 	populateBodyViews(&detail, bodyCopy)
 
 	st.mu.Lock()
+	// Persist the raw body before mutating memory or evicting old records so a
+	// disk-full / I/O failure never leaves in-memory state diverged from disk.
+	if st.persist {
+		if err := st.writeBodyFile(detail.ID, bodyCopy); err != nil {
+			st.mu.Unlock()
+			return RequestDetail{}, err
+		}
+	}
+
 	var evicted []string
 	st.records[detail.ID] = &storedRecord{
 		detail:  cloneDetail(detail),
@@ -145,10 +154,6 @@ func (st *webhookStore) AddRequest(detail RequestDetail, rawBody []byte) (Reques
 	}
 
 	if st.persist {
-		if err := st.writeBodyFile(detail.ID, bodyCopy); err != nil {
-			st.mu.Unlock()
-			return RequestDetail{}, err
-		}
 		if len(evicted) > 0 {
 			for _, oldID := range evicted {
 				st.removeBodyFile(oldID)

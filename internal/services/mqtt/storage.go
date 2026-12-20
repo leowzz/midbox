@@ -12,7 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
+
+const maxTrackedTopics = 10000
 
 // RetainedMessage represents a retained MQTT publication stored by topic.
 type RetainedMessage struct {
@@ -124,21 +128,38 @@ func (s *RetainedStore) Set(msg *RetainedMessage) error {
 	}
 
 	s.mu.Lock()
+	prev, hadPrev := s.messages[cp.Topic]
 	s.messages[cp.Topic] = &cp
 	s.mu.Unlock()
-	return s.persistSnapshot()
+	if err := s.persistSnapshot(); err != nil {
+		s.mu.Lock()
+		if hadPrev {
+			s.messages[cp.Topic] = prev
+		} else {
+			delete(s.messages, cp.Topic)
+		}
+		s.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (s *RetainedStore) Delete(topic string) (bool, error) {
 	s.mu.Lock()
-	_, existed := s.messages[topic]
+	prev, existed := s.messages[topic]
 	if !existed {
 		s.mu.Unlock()
 		return false, nil
 	}
 	delete(s.messages, topic)
 	s.mu.Unlock()
-	return true, s.persistSnapshot()
+	if err := s.persistSnapshot(); err != nil {
+		s.mu.Lock()
+		s.messages[topic] = prev
+		s.mu.Unlock()
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *RetainedStore) Has(topic string) bool {
@@ -238,27 +259,7 @@ func (s *RetainedStore) persistSnapshot() error {
 	if err != nil {
 		return err
 	}
-	tmpFile, err := os.CreateTemp(dir, "retained-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := fsutil.AtomicWriteFile(s.path, data, 0o644); err != nil {
 		return err
 	}
 	s.fileSize.Store(int64(len(data)))
@@ -304,6 +305,7 @@ type PersistedSession struct {
 	Subscriptions         []SubOption         `json:"subscriptions,omitempty"`
 	OfflineQueue          []PersistedPublish  `json:"offline_queue,omitempty"`
 	InflightOut           []PersistedInflight `json:"inflight_out,omitempty"`
+	InflightIn            []uint16            `json:"inflight_in,omitempty"`
 	NextPacketID          uint16              `json:"next_packet_id"`
 }
 
@@ -363,6 +365,7 @@ func (s *SessionStore) Load() ([]PersistedSession, error) {
 	if !s.persist {
 		return nil, nil
 	}
+	fsutil.RemoveStaleTempFiles(filepath.Dir(s.path), []string{"sessions-", "retained-"}, []string{".tmp"})
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -409,31 +412,7 @@ func (s *SessionStore) Flush(force bool, snapshotFn func() []PersistedSession) e
 		s.dirty.Store(true)
 		return err
 	}
-	tmpFile, err := os.CreateTemp(dir, "sessions-*.tmp")
-	if err != nil {
-		s.dirty.Store(true)
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		s.dirty.Store(true)
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		s.dirty.Store(true)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		s.dirty.Store(true)
-		return err
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := fsutil.AtomicWriteFile(s.path, data, 0o644); err != nil {
 		s.dirty.Store(true)
 		return err
 	}
@@ -572,6 +551,19 @@ func (t *TopicTracker) Record(topic string, qos byte, size int, ts time.Time) {
 	t.mu.Lock()
 	st := t.topics[topic]
 	if st == nil {
+		if len(t.topics) >= maxTrackedTopics {
+			var oldestKey string
+			var oldestTs time.Time
+			for k, v := range t.topics {
+				if oldestKey == "" || v.lastTs.Before(oldestTs) {
+					oldestKey = k
+					oldestTs = v.lastTs
+				}
+			}
+			if oldestKey != "" {
+				delete(t.topics, oldestKey)
+			}
+		}
 		st = &topicStat{}
 		t.topics[topic] = st
 	}

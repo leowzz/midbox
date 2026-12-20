@@ -3,7 +3,9 @@ package otlp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const (
@@ -235,6 +238,9 @@ func (s *Store) Close() error {
 	var firstErr error
 	for _, fp := range []**os.File{&s.tracesWAL.file, &s.metricsWAL.file, &s.logsWAL.file} {
 		if *fp != nil {
+			if err := (*fp).Sync(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 			if err := (*fp).Close(); err != nil && firstErr == nil {
 				firstErr = err
 			}
@@ -242,6 +248,20 @@ func (s *Store) Close() error {
 		}
 	}
 	return firstErr
+}
+
+// SyncWAL flushes dirty OS page cache for all open OTLP WAL files to disk.
+func (s *Store) SyncWAL() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.persist {
+		return
+	}
+	for _, fp := range []*os.File{s.tracesWAL.file, s.metricsWAL.file, s.logsWAL.file} {
+		if fp != nil {
+			_ = fp.Sync()
+		}
+	}
 }
 
 // WaitCompaction blocks until any currently running background compactions finish.
@@ -393,6 +413,7 @@ func (s *Store) loadAll() error {
 }
 
 func (s *Store) loadJSONL(path string, fn func(line []byte)) error {
+	fsutil.RemoveStaleTempFiles(filepath.Dir(path), nil, []string{".tmp"})
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -402,16 +423,22 @@ func (s *Store) loadJSONL(path string, fn func(line []byte)) error {
 	}
 	defer f.Close()
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	// Use bufio.Reader.ReadBytes('\n') instead of bufio.Scanner so valid payloads
+	// up to the 32 MiB ingest limit replay cleanly without ErrTooLong.
+	r := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, rerr := r.ReadBytes('\n')
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed != "" {
+			fn([]byte(trimmed))
 		}
-		fn([]byte(line))
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
+		}
 	}
-	return sc.Err()
 }
 
 func normalizeSpanTimestamp(sp *SpanRecord, nowNs int64) {

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 // walCompactor encapsulates format-specific WAL serialization and post-swap commit
@@ -196,6 +198,7 @@ func finalizeCompactionLocked[T any](
 		w.compacting = false
 		return false
 	}
+	_ = fsutil.SyncDir(filepath.Dir(path))
 	if comp.onCommitLocked != nil {
 		comp.onCommitLocked()
 	}
@@ -297,5 +300,6 @@ func writeAtomicWAL[T any](path string, snapshot []T, comp walCompactor[T]) (int
 		_ = os.Remove(tmp)
 		return 0, 0, err
 	}
+	_ = fsutil.SyncDir(filepath.Dir(path))
 	return lines, totalBytes, nil
 }

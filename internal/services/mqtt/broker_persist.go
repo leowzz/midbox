@@ -80,6 +80,11 @@ func (b *Broker) loadPersistedSessions() error {
 			}
 			sess.InflightOut[pid] = inf
 		}
+		for _, pid := range ps.InflightIn {
+			if pid > 0 {
+				sess.InflightIn[pid] = &PublishPacket{PacketID: pid, QoS: 2}
+			}
+		}
 		b.sessions[ps.ClientID] = sess
 	}
 	b.sessionsMu.Unlock()
@@ -152,6 +157,15 @@ func (b *Broker) snapshotPersistentSessions() []PersistedSession {
 			}
 		}
 
+		var inflightIn []uint16
+		if len(s.InflightIn) > 0 {
+			inflightIn = make([]uint16, 0, len(s.InflightIn))
+			for pid := range s.InflightIn {
+				inflightIn = append(inflightIn, pid)
+			}
+			sort.Slice(inflightIn, func(i, j int) bool { return inflightIn[i] < inflightIn[j] })
+		}
+
 		ps := PersistedSession{
 			ClientID:              s.ClientID,
 			Proto:                 s.ProtocolVersion,
@@ -160,6 +174,7 @@ func (b *Broker) snapshotPersistentSessions() []PersistedSession {
 			Subscriptions:         subs,
 			OfflineQueue:          offline,
 			InflightOut:           inflight,
+			InflightIn:            inflightIn,
 			NextPacketID:          s.NextPacketID,
 		}
 		s.mu.Unlock()

@@ -3,10 +3,15 @@ package webhook
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 type persistedIndexEntry struct {
@@ -22,16 +27,49 @@ func (st *webhookStore) initPersistence() error {
 	if err := os.MkdirAll(st.bodiesDir, 0o755); err != nil {
 		return fmt.Errorf("create webhook bodies dir: %w", err)
 	}
-	if err := st.loadTargetsFromDisk(); err != nil && st.logger != nil {
-		st.logger.Warn("webhook.load_targets", "failed to load webhook targets", map[string]any{"error": err.Error()})
+	fsutil.RemoveStaleTempFiles(st.dataDir, []string{".tmp-"}, []string{".tmp"})
+	fsutil.RemoveStaleTempFiles(st.bodiesDir, []string{".tmp-"}, []string{".tmp"})
+
+	if err := st.loadTargetsFromDisk(); err != nil {
+		backupCorruptFile(st.targetsPath)
+		if st.logger != nil {
+			st.logger.Warn("webhook.load_targets", "failed to load webhook targets (backed up corrupt file)", map[string]any{"error": err.Error()})
+		}
 	}
-	if err := st.loadRulesFromDisk(); err != nil && st.logger != nil {
-		st.logger.Warn("webhook.load_rules", "failed to load webhook rules", map[string]any{"error": err.Error()})
+	if err := st.loadRulesFromDisk(); err != nil {
+		backupCorruptFile(st.rulesPath)
+		if st.logger != nil {
+			st.logger.Warn("webhook.load_rules", "failed to load webhook rules (backed up corrupt file)", map[string]any{"error": err.Error()})
+		}
 	}
 	if err := st.loadIndexFromDisk(); err != nil && st.logger != nil {
 		st.logger.Warn("webhook.load_index", "failed to load webhook index", map[string]any{"error": err.Error()})
 	}
+	st.gcOrphanBodiesLocked()
 	return nil
+}
+
+func backupCorruptFile(path string) {
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	_ = os.Rename(path, fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix()))
+}
+
+func (st *webhookStore) gcOrphanBodiesLocked() {
+	entries, err := os.ReadDir(st.bodiesDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".bin") {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".bin")
+		if _, ok := st.records[id]; !ok {
+			_ = os.Remove(filepath.Join(st.bodiesDir, entry.Name()))
+		}
+	}
 }
 
 func (st *webhookStore) bodyFilePath(id string) string {
@@ -68,9 +106,16 @@ func (st *webhookStore) appendIndexRecordLocked(detail RequestDetail) error {
 		return err
 	}
 	_, writeErr := f.Write(line)
+	var syncErr error
+	if writeErr == nil {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
 	if writeErr != nil {
 		return writeErr
+	}
+	if syncErr != nil {
+		return syncErr
 	}
 	return closeErr
 }
@@ -105,31 +150,34 @@ func (st *webhookStore) loadIndexFromDisk() error {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	reader := bufio.NewReaderSize(f, 64*1024)
+	for {
+		rawLine, rerr := reader.ReadBytes('\n')
+		line := strings.TrimSpace(string(rawLine))
+		if line != "" {
+			var entry persistedIndexEntry
+			if err := json.Unmarshal([]byte(line), &entry); err == nil {
+				d := entry.Detail
+				if d.ID != "" {
+					rawBody, _ := os.ReadFile(st.bodyFilePath(d.ID))
+					populateBodyViews(&d, rawBody)
+					if _, exists := st.records[d.ID]; !exists {
+						st.order = append(st.order, d.ID)
+					}
+					st.records[d.ID] = &storedRecord{
+						detail:  d,
+						rawBody: rawBody,
+					}
+					st.storageBytes += int64(len(rawBody)) + int64(len(d.ResponseBody))
+				}
+			}
 		}
-		var entry persistedIndexEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return rerr
 		}
-		d := entry.Detail
-		if d.ID == "" {
-			continue
-		}
-		rawBody, _ := os.ReadFile(st.bodyFilePath(d.ID))
-		populateBodyViews(&d, rawBody)
-		if _, exists := st.records[d.ID]; !exists {
-			st.order = append(st.order, d.ID)
-		}
-		st.records[d.ID] = &storedRecord{
-			detail:  d,
-			rawBody: rawBody,
-		}
-		st.storageBytes += int64(len(rawBody)) + int64(len(d.ResponseBody))
 	}
 
 	// Enforce maxRequests after load.
@@ -149,7 +197,7 @@ func (st *webhookStore) loadIndexFromDisk() error {
 		}
 		_ = st.rewriteIndexLocked()
 	}
-	return scanner.Err()
+	return nil
 }
 
 func (st *webhookStore) saveRulesLocked() error {
@@ -201,29 +249,5 @@ func stripBodyPayload(d RequestDetail) RequestDetail {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return fsutil.AtomicWriteFile(path, data, perm)
 }

@@ -234,12 +234,14 @@ func (s *messageStore) MarkRead(id string, read bool) error {
 		s.mu.Unlock()
 		return nil
 	}
+	prevRead := rec.Summary.Read
 	rec.Summary.Read = read
 	var compacted bool
 	var compactMsgs int
 	var compactBytes int64
 	if s.persist {
 		if err := s.appendJournalLocked(journalEntry{Op: "read", ID: id, Read: read}); err != nil {
+			rec.Summary.Read = prevRead
 			s.mu.Unlock()
 			return err
 		}
