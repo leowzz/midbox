@@ -269,5 +269,5 @@
 
 ## 快速选型建议
 
-- **放心直接使用 MidBox**：本机与内网开发环境联调（仅改 `host:port` 即可替代现有开发组件，业务认证与 TLS 配置零修改）、CI/CD 集成测试（免 Docker、10-15 ms 级冷启动）、原型与本地演示。
+- **放心直接使用 MidBox**：本机与内网开发环境联调（仅改 `host:port` 即可替代现有开发组件，业务认证与 TLS 配置零修改）、CI/CD 集成测试（免 Docker、亚秒级全开冷启动）、原型与本地演示。
 - **请切回官方组件**：任何公网暴露或生产环境；需要真实身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS 校验）；跨节点高可用、主从复制或自动故障转移；或强依赖特定引擎高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继、RabbitMQ AMQP 1.0/Quorum/Streams、NATS Object Store/多副本 Raft、OTLP PromQL/TraceQL/LogQL）。

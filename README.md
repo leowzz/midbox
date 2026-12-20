@@ -6,7 +6,7 @@
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
 
-**15.8 MiB 单文件（零 CGO）** · **11 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
+**16.1 MiB 单文件（零 CGO）** · **11 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox 统一控制台与自监控面板" width="100%" />
@@ -25,7 +25,7 @@ MidBox 的目标是将「写代码之前先运维一排基础设施」的成本�
 - **适用场景**
   - **本机与内网开发/联调**：一条命令替代整套 `docker-compose.yml`；多命名空间（Namespace）独立端口与数据目录隔离；拷贝目录即可完整备份或迁移状态。
   - **零侵入直替开发依赖**：全中间件**零鉴权 + 同端口自动识别 SSL/TLS**，切换目标时只需修改 `host:port`，业务侧原有密码、Token、SigV4 签名与 TLS 配置无需改动。
-  - **CI / 集成测试**：免 service container，10-15 ms 级冷启动，官方 SDK / CLI 零改造直连。
+  - **CI / 集成测试**：免 service container，亚秒级（约 250 ms）11 引擎全开冷启动，官方 SDK / CLI 零改造直连。
 - **刻意不做（边界）**
   - **不做鉴权与安全隔离**（严禁暴露公网或用于生产）：所有中间件与控制面均忽略客户端传入的密码、Token、签名、ACL 与客户端证书并按协议放行。
   - **不做分布式集群与高可用**：单机单节点开发态定位，线上请切回对应官方组件（协议兼容、无痛切换）。
@@ -168,7 +168,7 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 | 文档 | 内容摘要 |
 | :--- | :--- |
 | [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 12 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
-| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 15.8 MiB 单文件冷/热启动与 OS RSS 实测、12 款引擎微基准与线协议压测、容量规划建议 |
+| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 16.1 MiB 单文件冷/热启动与 OS RSS 实测、12 款引擎微基准与线协议压测、容量规划建议 |
 | [**PostgreSQL 运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md) | PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照回滚、多命名空间自动递增端口 |
 | [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md) | 四层验证与门禁命令、各中间件端到端覆盖矩阵与新增引擎准入清单 |
 

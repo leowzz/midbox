@@ -4,7 +4,7 @@
 
 **A single-binary Go executable bundling 12 real wire-protocol middlewares and a unified web console — replace your local and CI Docker middleware stack with one binary.**
 
-**15.8 MiB Single Binary (Zero CGO)** · **11 Embedded Pure-Go Engines + Managed Native PostgreSQL** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace Isolation** · **Agent-Friendly CLI**
+**16.1 MiB Single Binary (Zero CGO)** · **11 Embedded Pure-Go Engines + Managed Native PostgreSQL** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace Isolation** · **Agent-Friendly CLI**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox Unified Console and Self-Monitoring Dashboard" width="100%" />
@@ -23,7 +23,7 @@ MidBox eliminates the friction of spinning up and maintaining a fleet of local i
 - **Designed For**
   - **Local & Intranet Development**: Replace an entire `docker-compose.yml` with one command; isolate ports and data directories per namespace; back up or migrate full state by copying a folder.
   - **Drop-In Dev Dependency Replacement**: Every middleware runs **zero-auth with automatic same-port plaintext/SSL/TLS detection** — just change `host:port` without altering application passwords, tokens, SigV4 credentials, or TLS settings.
-  - **CI & Integration Testing**: No Docker service containers required, 10-15 ms cold start, direct connections from official SDKs and CLIs.
+  - **CI & Integration Testing**: No Docker service containers required, sub-second (approx. 250 ms) 11-engine cold start, direct connections from official SDKs and CLIs.
 - **Deliberate Non-Goals**
   - **No Authentication or Security Isolation** (never expose to the public internet or use in production): All middlewares and the control plane accept client passwords, tokens, signatures, ACLs, and client certificates permissively per protocol.
   - **No Distributed Clustering or HA**: Built for single-node local/CI development; switch back to official components in production without code changes.
@@ -166,7 +166,7 @@ docs/                       Compatibility matrix, benchmarks, PostgreSQL guide &
 | Document | Summary |
 | :--- | :--- |
 | [**Compatibility Matrix (`docs/compatibility.md`)**](./docs/compatibility.md) | Engine-by-engine comparison with official components, protocol versions, options, workbenches, and unsupported-feature errors (Chinese) |
-| [**Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) | 15.8 MiB single-binary cold/warm startup, OS RSS measurements, microbenchmarks, wire-protocol load tests & sizing guide (Chinese) |
+| [**Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) | 16.1 MiB single-binary cold/warm startup, OS RSS measurements, microbenchmarks, wire-protocol load tests & sizing guide (Chinese) |
 | [**PostgreSQL Runtime & Snapshots (`docs/postgres.md`)**](./docs/postgres.md) | PG 16/17/18 4-tier runtime resolution, offline import, CoW instant rollback & multi-namespace auto-port increment (Chinese) |
 | [**Smoke Testing Spec (`docs/smoke-testing.md`)**](./docs/smoke-testing.md) | 4-layer verification gates, per-engine E2E coverage matrix & onboarding checklist for new engines (Chinese) |
 
