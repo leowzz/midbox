@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const metaFileName = "meta.json"
@@ -76,36 +78,9 @@ func (m *Manager) saveMeta(store *metaStore) error {
 	}
 	data = append(data, '\n')
 
-	tmpFile, err := os.CreateTemp(snapDir, ".meta-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp metadata file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp metadata file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("sync temp metadata file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp metadata file: %w", err)
-	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
-		return fmt.Errorf("chmod temp metadata file: %w", err)
-	}
-	if err := os.Rename(tmpPath, m.metaPath()); err != nil {
+	if err := fsutil.AtomicWriteFile(m.metaPath(), data, 0o644); err != nil {
 		return fmt.Errorf("commit metadata file: %w", err)
 	}
-	cleanupTmp = false
 	return nil
 }
 

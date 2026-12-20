@@ -25,7 +25,9 @@ type Server struct {
 type ServerOption func(*serverConfig)
 
 type serverConfig struct {
-	webDir string
+	webDir         string
+	authToken      string
+	allowedOrigins []string
 }
 
 // WithWebDir serves console static assets directly from dir with no-store caching
@@ -87,7 +89,7 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 
 	s.httpServer = &http.Server{
 		Addr:              addr,
-		Handler:           withCORS(s.withTelemetry(mux)),
+		Handler:           s.withSecurity(s.withTelemetry(mux), cfg),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s
@@ -498,19 +500,6 @@ func spaHandler(fsys fs.FS, noStore bool) http.Handler {
 		}
 		w.Header().Add("Vary", "X-Forwarded-Prefix")
 		_, _ = w.Write(mountedIndex(indexBytes, r.Header.Get("X-Forwarded-Prefix")))
-	})
-}
-
-func withCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Midbox-Stop-Revision")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
 }
 

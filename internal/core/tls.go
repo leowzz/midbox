@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 const (
@@ -382,15 +384,7 @@ func randomSerial() (*big.Int, error) {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsutil.AtomicWriteFile(path, data, perm)
 }
 
 // IsTLSClientHello inspects the first 6 bytes of a TCP stream and returns true

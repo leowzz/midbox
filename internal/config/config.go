@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 // ServiceConfig describes the runtime configuration for one middleware instance in a namespace.
@@ -398,20 +400,7 @@ func (m *Manager) saveLocked() error {
 }
 
 func writeJSONAtomic(path string, v any) error {
-	raw, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal json: %w", err)
-	}
-	raw = append(raw, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename temp file: %w", err)
-	}
-	return nil
+	return fsutil.WriteJSONAtomic(path, v, 0o644)
 }
 
 func cloneConfig(src Config) Config {

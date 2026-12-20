@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/core"
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 type pidMetadata struct {
@@ -76,23 +77,7 @@ func resolvePIDFile(pidFlag, dataFlag, configFlag string) string {
 }
 
 func writePIDFileAtomic(path string, meta pidMetadata) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create pid dir: %w", err)
-	}
-	raw, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return fmt.Errorf("write pid file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename pid file: %w", err)
-	}
-	return nil
+	return fsutil.WriteJSONAtomic(path, meta, 0o644)
 }
 
 func readPIDFile(path string) (pidMetadata, error) {

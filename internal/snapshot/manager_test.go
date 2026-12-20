@@ -727,3 +727,27 @@ func assertNoTempDirs(t *testing.T, dir string) {
 		}
 	}
 }
+
+func TestEnsureActiveDirRecoversInterruptedApply(t *testing.T) {
+	root := t.TempDir()
+	backupDir := filepath.Join(root, ".backup-apply-deadbeef")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(backupDir, "data.txt"), "precious", 0o644)
+	stagingDir := filepath.Join(root, ".staging-apply-cafebabe")
+	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(root)
+	if err := mgr.EnsureActiveDir(); err != nil {
+		t.Fatalf("EnsureActiveDir: %v", err)
+	}
+	if got := readFile(t, filepath.Join(mgr.ActiveDir(), "data.txt")); got != "precious" {
+		t.Fatalf("recovered data = %q, want precious", got)
+	}
+	if _, err := os.Stat(stagingDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale staging dir removed")
+	}
+}

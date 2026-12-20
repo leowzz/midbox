@@ -189,11 +189,17 @@ func (s *Supervisor) Shutdown(ctx context.Context) {
 	}
 	s.mu.RUnlock()
 
+	var wg sync.WaitGroup
 	for _, k := range keys {
-		if err := s.stopService(ctx, k.project, k.service, false); err != nil {
-			s.logger.Warn("error stopping service during shutdown", "project", k.project, "service", k.service, "err", err)
-		}
+		wg.Add(1)
+		go func(key instanceKey) {
+			defer wg.Done()
+			if err := s.stopService(ctx, key.project, key.service, false); err != nil {
+				s.logger.Warn("error stopping service during shutdown", "project", key.project, "service", key.service, "err", err)
+			}
+		}(k)
 	}
+	wg.Wait()
 	s.telemetry.Close()
 }
 

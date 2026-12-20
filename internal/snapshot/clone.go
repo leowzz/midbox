@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 func cloneDir(ctx context.Context, src, dst string) (string, error) {
@@ -124,6 +126,7 @@ func copyDirPureGo(ctx context.Context, src, dst string) error {
 			_ = removeAllForce(dst)
 			return fmt.Errorf("restore dir permissions %q: %w", entry.path, err)
 		}
+		_ = fsutil.SyncDir(entry.path)
 		_ = os.Chtimes(entry.path, entry.modTime, entry.modTime)
 	}
 
@@ -145,6 +148,10 @@ func copyRegularFile(src, dst string, perm fs.FileMode, modTime time.Time) error
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
 		return fmt.Errorf("copy file %q: %w", src, err)
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return fmt.Errorf("sync destination file %q: %w", dst, err)
 	}
 	if err := out.Close(); err != nil {
 		return fmt.Errorf("close destination file %q: %w", dst, err)

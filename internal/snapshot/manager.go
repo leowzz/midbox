@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/leo/midbox/internal/fsutil"
 )
 
 // Manager manages Copy-on-Write directory snapshots and fast atomic rollbacks
@@ -45,14 +48,58 @@ func (m *Manager) SnapshotsDir() string {
 }
 
 // EnsureActiveDir creates the active data directory if it does not already exist.
+// If a previous Apply crashed after moving active/ aside to .backup-apply-* and
+// before swapping the new directory in, EnsureActiveDir recovers the backup.
 func (m *Manager) EnsureActiveDir() error {
 	if m.serviceDataDir == "" {
 		return ErrEmptyDataDir
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.recoverInterruptedOpsLocked()
+
 	if err := os.MkdirAll(m.ActiveDir(), 0o755); err != nil {
 		return fmt.Errorf("ensure active dir: %w", err)
 	}
 	return nil
+}
+
+func (m *Manager) recoverInterruptedOpsLocked() {
+	entries, err := os.ReadDir(m.serviceDataDir)
+	if err != nil {
+		return
+	}
+	activeDir := m.ActiveDir()
+	_, activeStatErr := os.Stat(activeDir)
+	activeMissing := errors.Is(activeStatErr, os.ErrNotExist)
+
+	var backups []string
+	for _, entry := range entries {
+		name := entry.Name()
+		full := filepath.Join(m.serviceDataDir, name)
+		switch {
+		case strings.HasPrefix(name, ".backup-apply-"):
+			backups = append(backups, full)
+		case strings.HasPrefix(name, ".staging-"):
+			_ = removeAllForce(full)
+		}
+	}
+	if activeMissing && len(backups) > 0 {
+		sort.Strings(backups)
+		latest := backups[len(backups)-1]
+		if err := os.Rename(latest, activeDir); err == nil {
+			_ = fsutil.SyncDir(m.serviceDataDir)
+		}
+	}
+	// Clean up stale staging dirs inside snapshots/ as well.
+	if snapEntries, err := os.ReadDir(m.SnapshotsDir()); err == nil {
+		for _, entry := range snapEntries {
+			if strings.HasPrefix(entry.Name(), ".staging-") {
+				_ = removeAllForce(filepath.Join(m.SnapshotsDir(), entry.Name()))
+			}
+		}
+	}
 }
 
 // ActiveSnapshotName returns the currently active snapshot name, or empty string if none.
@@ -287,6 +334,7 @@ func (m *Manager) Apply(ctx context.Context, name string, opts ApplyOptions) (*S
 		}
 		return callAfterOnErr(fmt.Errorf("swap active dir: %w", err))
 	}
+	_ = fsutil.SyncDir(m.serviceDataDir)
 
 	prevActiveSnapshot := store.ActiveSnapshot
 	store.ActiveSnapshot = name

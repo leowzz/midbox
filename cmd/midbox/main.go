@@ -398,6 +398,7 @@ func cmdServe(args []string, streams ioStreams) error {
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
 	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
 	pidFileFlag := fs.String("pid-file", "", "Optional PID metadata file path (default: <data_dir>/midbox.pid)")
+	tokenFlag := fs.String("token", "", "Optional Bearer/X-Midbox-Token required by console /api/* endpoints (env: MIDBOX_CONSOLE_TOKEN)")
 	debug := fs.Bool("debug", false, "Enable debug level logging")
 
 	if err := fs.Parse(args); err != nil {
@@ -517,6 +518,14 @@ func cmdServe(args []string, streams ioStreams) error {
 		srvOpts = append(srvOpts, console.WithWebDir(absWeb))
 		logger.Info("console dev mode: serving web assets from disk", "web_dir", absWeb)
 	}
+	if tok := strings.TrimSpace(*tokenFlag); tok != "" {
+		srvOpts = append(srvOpts, console.WithAuthToken(tok))
+	} else if envTok := strings.TrimSpace(os.Getenv("MIDBOX_CONSOLE_TOKEN")); envTok != "" {
+		srvOpts = append(srvOpts, console.WithAuthToken(envTok))
+	}
+	if originsEnv := strings.TrimSpace(os.Getenv("MIDBOX_CONSOLE_ALLOWED_ORIGINS")); originsEnv != "" {
+		srvOpts = append(srvOpts, console.WithAllowedOrigins(splitCSV(originsEnv)))
+	}
 
 	srv := console.NewServer(addr, supervisor, srvOpts...)
 	errCh := make(chan error, 1)
@@ -545,7 +554,7 @@ func cmdServe(args []string, streams ioStreams) error {
 	case <-ctx.Done():
 		logger.Info("shutting down midbox...")
 	case err := <-errCh:
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		supervisor.Shutdown(shutdownCtx)
 		return runtimeError("console server failed: %v", err)
@@ -555,7 +564,7 @@ func cmdServe(args []string, streams ioStreams) error {
 	_ = srv.Shutdown(httpShutdownCtx)
 	httpCancel()
 
-	supShutdownCtx, supCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	supShutdownCtx, supCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer supCancel()
 	supervisor.Shutdown(supShutdownCtx)
 	logger.Info("midbox stopped cleanly")
@@ -576,6 +585,7 @@ Flags:
   --no-autostart          Start only the console without auto-starting configured middlewares
   --web-dir <dir>         Serve console web assets from a local directory (dev mode)
   --pid-file <path>       Override PID file location (default: <data_dir>/midbox.pid)
+  --token <secret>        Require Bearer/X-Midbox-Token for console /api/* (env: MIDBOX_CONSOLE_TOKEN)
   --debug                 Enable debug level logging
 `)
 }
