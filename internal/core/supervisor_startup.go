@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -115,6 +116,7 @@ func (s *Supervisor) prepareStart(project, serviceType string) (*preparedStart, 
 	dataDir := filepath.Join(cfg.DataDir, project, serviceType)
 	startDone := make(chan struct{})
 	inst := &managedInstance{
+		id:        rand.Text(),
 		service:   svc,
 		state:     StateStarting,
 		host:      svcCfg.Host,

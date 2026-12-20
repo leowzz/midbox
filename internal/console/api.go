@@ -240,14 +240,16 @@ func (s *Server) handleDeleteOrphanedProjectData(w http.ResponseWriter, r *http.
 
 func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
+	gen, _ := s.supervisor.ProjectGeneration(project)
 	list, err := s.supervisor.ListServices(project)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"project":  project,
-		"services": list,
+		"project":       project,
+		"services":      list,
+		"stop_revision": core.StopRevision(project, gen, list),
 	})
 }
 
@@ -283,7 +285,16 @@ func (s *Server) handleStartAllServices(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleStopAllServices(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
-	stopped, errs, err := s.supervisor.StopAllServices(r.Context(), project)
+	revision := r.Header.Get("Midbox-Stop-Revision")
+	if values := r.Header.Values("Midbox-Stop-Revision"); len(values) > 1 || (len(values) == 1 && revision == "") {
+		writeErr(w, http.StatusBadRequest, "invalid stop revision")
+		return
+	}
+	stopped, errs, err := s.supervisor.StopAllServicesIfCurrent(r.Context(), project, revision)
+	if err == core.ErrStopScopeChanged {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
@@ -461,13 +472,11 @@ func spaHandler(fsys fs.FS, noStore bool) http.Handler {
 			clean = "index.html"
 		}
 
-		if info, err := fs.Stat(fsys, clean); err == nil && !info.IsDir() {
+		if info, err := fs.Stat(fsys, clean); clean != "index.html" && err == nil && !info.IsDir() {
 			if noStore {
 				w.Header().Set("Cache-Control", "no-store")
 			} else if strings.HasPrefix(clean, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if clean == "index.html" {
-				w.Header().Set("Cache-Control", "no-cache")
 			}
 			fileServer.ServeHTTP(w, r)
 			return
@@ -487,7 +496,8 @@ func spaHandler(fsys fs.FS, noStore bool) http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		_, _ = w.Write(indexBytes)
+		w.Header().Add("Vary", "X-Forwarded-Prefix")
+		_, _ = w.Write(mountedIndex(indexBytes, r.Header.Get("X-Forwarded-Prefix")))
 	})
 }
 
@@ -495,7 +505,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Midbox-Stop-Revision")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

@@ -19,6 +19,7 @@ type instanceKey struct {
 }
 
 type managedInstance struct {
+	id               string
 	service          Service
 	state            ServiceState
 	lastError        string
@@ -114,6 +115,11 @@ func (s *Supervisor) Registry() *Registry {
 // ConfigSnapshot returns the current configuration snapshot.
 func (s *Supervisor) ConfigSnapshot() config.Config {
 	return s.cfgMgr.Snapshot()
+}
+
+// ProjectGeneration never falls back to the active project.
+func (s *Supervisor) ProjectGeneration(name string) (string, bool) {
+	return s.cfgMgr.ProjectGeneration(name)
 }
 
 // StartEnabled starts all services marked enabled across configured namespaces,
@@ -225,11 +231,22 @@ func (s *Supervisor) StopService(ctx context.Context, project, serviceType strin
 }
 
 func (s *Supervisor) stopService(ctx context.Context, project, serviceType string, persistDisable bool) error {
+	return s.stopInstance(ctx, project, serviceType, persistDisable, nil)
+}
+
+func (s *Supervisor) stopInstance(ctx context.Context, project, serviceType string, persistDisable bool, expected *ServiceSnapshot) error {
 	start := time.Now()
 	key := instanceKey{project: project, service: serviceType}
 
 	s.mu.Lock()
 	inst, exists := s.instances[key]
+	if expected != nil {
+		if !exists || inst.id != expected.instanceID || inst.state != expected.State ||
+			(inst.state == StateStarting && inst.startCancel == nil) {
+			s.mu.Unlock()
+			return ErrStopScopeChanged
+		}
+	}
 	if !exists || inst.state == StateStopped || inst.service == nil {
 		if exists && inst.service == nil {
 			inst.state = StateStopped
@@ -256,7 +273,7 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 			}
 		}
 		if persistDisable {
-			_ = s.setEnabled(project, serviceType, false)
+			return s.setEnabledIfCurrent(project, serviceType, false, inst)
 		}
 		return nil
 	}
@@ -280,7 +297,9 @@ func (s *Supervisor) stopService(ctx context.Context, project, serviceType strin
 	s.mu.Unlock()
 
 	if persistDisable {
-		_ = s.setEnabled(project, serviceType, false)
+		if disableErr := s.setEnabledIfCurrent(project, serviceType, false, inst); err == nil {
+			err = disableErr
+		}
 	}
 	s.emitLifecycleTelemetry(ctx, "stop_service", start, map[string]any{
 		"midbox.project": project,
@@ -386,6 +405,13 @@ func (s *Supervisor) startAllServices(ctx context.Context, project string, async
 // StopAllServices stops every running or starting middleware in project concurrently
 // and persists enabled=false.
 func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]string, map[string]string, error) {
+	return s.StopAllServicesIfCurrent(ctx, project, "")
+}
+
+// StopAllServicesIfCurrent limits an interactive stop to the set shown in the
+// confirmation. An empty revision preserves the unconditional API for callers
+// such as shutdown. Do not discover more targets while stops are in flight.
+func (s *Supervisor) StopAllServicesIfCurrent(ctx context.Context, project, revision string) ([]string, map[string]string, error) {
 	cfg := s.cfgMgr.Snapshot()
 	if project == "" {
 		project = cfg.ActiveProject
@@ -395,25 +421,38 @@ func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]str
 	}
 
 	metas := s.registry.List()
+	active := make([]ServiceSnapshot, 0, len(metas))
+	s.mu.RLock()
+	for _, meta := range metas {
+		inst := s.instances[instanceKey{project: project, service: meta.Type}]
+		if inst != nil && (inst.state == StateRunning || inst.state == StateStarting) {
+			active = append(active, ServiceSnapshot{Meta: meta, State: inst.state, instanceID: inst.id})
+		}
+	}
+	s.mu.RUnlock()
+	if revision != "" {
+		gen, ok := s.ProjectGeneration(project)
+		if !ok || cfg.ActiveProject != project || StopRevision(project, gen, active) != revision {
+			return nil, nil, ErrStopScopeChanged
+		}
+	}
+
 	var (
 		resMu   sync.Mutex
 		wg      sync.WaitGroup
-		stopped = make([]string, 0, len(metas))
+		stopped = make([]string, 0, len(active))
 		errs    = make(map[string]string)
 	)
-	for _, meta := range metas {
-		m := meta
-		s.mu.RLock()
-		inst, exists := s.instances[instanceKey{project: project, service: m.Type}]
-		active := exists && (inst.state == StateRunning || inst.state == StateStarting)
-		s.mu.RUnlock()
-		if !active {
-			continue
-		}
+	for _, target := range active {
 		wg.Add(1)
-		go func(svcType string) {
+		go func() {
 			defer wg.Done()
-			err := s.StopService(ctx, project, svcType)
+			svcType := target.Meta.Type
+			var expected *ServiceSnapshot
+			if revision != "" {
+				expected = &target
+			}
+			err := s.stopInstance(ctx, project, svcType, true, expected)
 			resMu.Lock()
 			if err != nil {
 				errs[svcType] = err.Error()
@@ -421,7 +460,7 @@ func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]str
 				stopped = append(stopped, svcType)
 			}
 			resMu.Unlock()
-		}(m.Type)
+		}()
 	}
 	wg.Wait()
 	sort.Strings(stopped)

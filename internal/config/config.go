@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,9 +55,29 @@ type rootConfigFile struct {
 
 // Manager provides thread-safe access and atomic persistence for root and per-namespace configs.
 type Manager struct {
-	mu   sync.RWMutex
-	path string
-	cfg  Config
+	mu          sync.RWMutex
+	path        string
+	cfg         Config
+	generations map[string]string
+}
+
+// ProjectGeneration identifies one lifetime of a namespace in this process.
+// Tokens are allocated lazily and never become part of the workspace files.
+func (m *Manager) ProjectGeneration(name string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.cfg.Projects[name]; !ok {
+		return "", false
+	}
+	if m.generations == nil {
+		m.generations = make(map[string]string)
+	}
+	if m.generations[name] == "" {
+		var id [16]byte
+		rand.Read(id[:])
+		m.generations[name] = hex.EncodeToString(id[:])
+	}
+	return m.generations[name], true
 }
 
 // DefaultConsoleAddr is MidBox's dedicated default control plane and web console address.
@@ -324,6 +346,11 @@ func (m *Manager) Update(fn func(cfg *Config) error) error {
 		return err
 	}
 	m.cfg = next
+	for name := range m.generations {
+		if _, ok := next.Projects[name]; !ok {
+			delete(m.generations, name)
+		}
+	}
 	m.normalizeLocked(filepath.Dir(m.path))
 	if err := m.saveLocked(); err != nil {
 		return err

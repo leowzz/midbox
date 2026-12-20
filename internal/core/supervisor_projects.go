@@ -55,7 +55,7 @@ func (s *Supervisor) ListProjects() []ProjectSummary {
 			EnabledCount:    len(enabledSvcs),
 			EnabledServices: enabledSvcs,
 			TotalCount:      len(metas),
-			ConfigPath:      s.cfgMgr.NamespacePath(name),
+			ConfigPath:      filepath.Join(cfg.NamespacesDir, name+".json"),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

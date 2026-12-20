@@ -117,6 +117,7 @@ func (s *Supervisor) ListServices(project string) ([]ServiceSnapshot, error) {
 		var svc Service
 		if inst, ok := s.instances[instanceKey{project: project, service: meta.Type}]; ok {
 			svc = inst.service
+			snap.instanceID = inst.id
 			snap.State = inst.state
 			snap.LastError = inst.lastError
 			snap.StartedAt = inst.startedAt
