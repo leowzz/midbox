@@ -164,6 +164,17 @@ export function LocalExtensionsTable({
 
                 <td className="py-2.5 px-4 align-middle text-right whitespace-nowrap">
                   <div className="inline-flex items-center justify-end gap-1.5">
+                    {isOverlay && (
+                      <IconButton
+                        subtle
+                        onClick={() => onRemoveOverlay(ext.name)}
+                        title={wt("ext.removeOverlayBtn")}
+                        aria-label={wt("ext.removeOverlayBtn")}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-err" />
+                      </IconButton>
+                    )}
+
                     {running ? (
                       ext.installed ? (
                         <Button
@@ -201,21 +212,10 @@ export function LocalExtensionsTable({
                     ) : (
                       <span
                         title={wt("ext.requiresRunning")}
-                        className="text-[11px] text-faint mr-1"
+                        className="text-[11px] text-faint"
                       >
                         --
                       </span>
-                    )}
-
-                    {isOverlay && (
-                      <IconButton
-                        subtle
-                        onClick={() => onRemoveOverlay(ext.name)}
-                        title={wt("ext.removeOverlayBtn")}
-                        aria-label={wt("ext.removeOverlayBtn")}
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-err" />
-                      </IconButton>
                     )}
                   </div>
                 </td>
