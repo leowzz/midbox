@@ -20,7 +20,7 @@ const (
 
 // InspectOffline handles read and maintenance inspect actions when the PostgreSQL
 // process is stopped (including before the service has ever been started in this session).
-func (s *Service) InspectOffline(_ context.Context, dataDir string, opts map[string]any, action string, params map[string]any) (any, error) {
+func (s *Service) InspectOffline(ctx context.Context, dataDir string, opts map[string]any, action string, params map[string]any) (any, error) {
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -30,6 +30,12 @@ func (s *Service) InspectOffline(_ context.Context, dataDir string, opts map[str
 		return s.inspectRuntimeStatusFor(version)
 	case "extensions":
 		return s.inspectExtensionsOffline(version, opts)
+	case "extensions.import":
+		return s.inspectExtensionImport(ctx, version, optString(params, "name", ""), optString(params, "from", ""))
+	case "extensions.install":
+		return s.inspectExtensionInstall(ctx, version, optString(params, "name", ""), optString(params, "url", ""))
+	case "extensions.remove":
+		return s.inspectExtensionRemove(version, optString(params, "name", ""))
 	case "snapshots.list":
 		return s.inspectSnapshotsListFor(dataDir, version)
 	case "snapshots.delete":
@@ -52,6 +58,12 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		return s.inspectSnapshotsListFor("", "")
 	case "snapshots.delete":
 		return s.inspectSnapshotsDeleteFor("", "", optString(params, "name", ""))
+	case "extensions.import":
+		return s.inspectExtensionImport(ctx, optString(params, "version", ""), optString(params, "name", ""), optString(params, "from", ""))
+	case "extensions.install":
+		return s.inspectExtensionInstall(ctx, optString(params, "version", ""), optString(params, "name", ""), optString(params, "url", ""))
+	case "extensions.remove":
+		return s.inspectExtensionRemove(optString(params, "version", ""), optString(params, "name", ""))
 	}
 
 	if !s.running.Load() {
@@ -113,6 +125,10 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		)
 	case "extensions":
 		return s.inspectExtensions(ctx, optString(params, "database", ""))
+	case "extensions.enable":
+		return s.inspectExtensionEnable(ctx, optString(params, "database", ""), optString(params, "name", ""), optBool(params, "cascade", false))
+	case "extensions.disable":
+		return s.inspectExtensionDisable(ctx, optString(params, "database", ""), optString(params, "name", ""), optBool(params, "cascade", false))
 	case "connections.terminate":
 		return s.inspectTerminateConnections(ctx, optString(params, "database", ""))
 	case "state.digest":

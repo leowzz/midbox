@@ -220,10 +220,33 @@ func (s *Service) overlayConfPaths(resolved *pgRuntime.Resolved, majorToken stri
 func (s *Service) inspectExtensions(ctx context.Context, database string) (map[string]any, error) {
 	s.mu.RLock()
 	required := append([]string(nil), s.extensions...)
+	rtMgr := s.runtimeMgr
+	version := s.version
+	resolved := s.resolved
 	if database == "" {
 		database = s.database
 	}
 	s.mu.RUnlock()
+
+	if rtMgr == nil {
+		rtMgr = pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
+	}
+	if version == "" {
+		version = defaultPGVersion
+	}
+	overlayNames := make(map[string]pgRuntime.ExtensionInfo)
+	binDir := ""
+	if resolved != nil {
+		binDir = resolved.BinDir
+	}
+	if rtExts, listErr := rtMgr.ListExtensions(ctx, "postgres", version, binDir); listErr == nil {
+		for _, info := range rtExts {
+			if info.Source == "overlay" {
+				overlayNames[strings.ToLower(info.Name)] = info
+			}
+		}
+	}
+	ovShare, ovLib, _ := rtMgr.OverlayDirs("postgres", version)
 
 	const sql = `
 SELECT a.name,
@@ -239,27 +262,170 @@ ORDER BY a.name`
 	if err != nil {
 		return nil, err
 	}
+	seen := make(map[string]bool, len(res.Rows))
 	items := make([]map[string]any, 0, len(res.Rows))
 	for _, row := range res.Rows {
 		if len(row) < 5 {
 			continue
 		}
+		name := asString(row[0])
+		low := strings.ToLower(name)
+		seen[low] = true
+		source := "builtin"
+		controlPath := ""
+		if ov, isOv := overlayNames[low]; isOv {
+			source = "overlay"
+			controlPath = ov.ControlPath
+		}
 		items = append(items, map[string]any{
-			"name":              asString(row[0]),
+			"name":              name,
 			"default_version":   asString(row[1]),
 			"installed_version": asString(row[2]),
 			"installed":         asBool(row[3]),
 			"comment":           asString(row[4]),
+			"source":            source,
+			"control_path":      controlPath,
+		})
+	}
+	// Include overlay extensions not yet visible to the running PG instance (e.g. imported before restart).
+	for low, ov := range overlayNames {
+		if seen[low] {
+			continue
+		}
+		items = append(items, map[string]any{
+			"name":              ov.Name,
+			"default_version":   ov.Version,
+			"installed_version": "",
+			"installed":         false,
+			"comment":           "",
+			"source":            "overlay",
+			"control_path":      ov.ControlPath,
+			"pending_restart":   true,
 		})
 	}
 	if required == nil {
 		required = []string{}
 	}
 	return map[string]any{
-		"database":   database,
-		"required":   required,
-		"extensions": items,
+		"engine":            "postgres",
+		"version":           s.displayVersion(),
+		"database":          database,
+		"required":          required,
+		"overlay_share_dir": ovShare,
+		"overlay_lib_dir":   ovLib,
+		"extensions":        items,
 	}, nil
+}
+
+func (s *Service) inspectExtensionEnable(ctx context.Context, database, name string, cascade bool) (map[string]any, error) {
+	extName := pgRuntime.NormalizeExtensionName(name)
+	if err := validatePGIdentName(extName); err != nil {
+		return nil, fmt.Errorf("invalid extension name %q: %w", name, err)
+	}
+	if strings.TrimSpace(database) == "" {
+		s.mu.RLock()
+		database = s.database
+		s.mu.RUnlock()
+	}
+	sql := fmt.Sprintf("CREATE EXTENSION IF NOT EXISTS %s", quoteIdent(extName))
+	if cascade {
+		sql += " CASCADE"
+	}
+	if _, err := s.runWireQuery(ctx, database, sql, 0); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"enabled":  extName,
+		"database": database,
+		"cascade":  cascade,
+	}, nil
+}
+
+func (s *Service) inspectExtensionDisable(ctx context.Context, database, name string, cascade bool) (map[string]any, error) {
+	extName := pgRuntime.NormalizeExtensionName(name)
+	if err := validatePGIdentName(extName); err != nil {
+		return nil, fmt.Errorf("invalid extension name %q: %w", name, err)
+	}
+	if strings.TrimSpace(database) == "" {
+		s.mu.RLock()
+		database = s.database
+		s.mu.RUnlock()
+	}
+	sql := fmt.Sprintf("DROP EXTENSION IF EXISTS %s", quoteIdent(extName))
+	if cascade {
+		sql += " CASCADE"
+	}
+	if _, err := s.runWireQuery(ctx, database, sql, 0); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"disabled": extName,
+		"database": database,
+		"cascade":  cascade,
+	}, nil
+}
+
+func (s *Service) inspectExtensionImport(ctx context.Context, overrideVersion, name, fromPath string) (map[string]any, error) {
+	if strings.TrimSpace(fromPath) == "" {
+		return nil, fmt.Errorf("from path is required")
+	}
+	rtMgr, ver := s.resolveExtRuntime(overrideVersion)
+	info, err := rtMgr.ImportExtension(ctx, "postgres", ver, name, fromPath)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"extension":           info,
+		"version":             ver,
+		"restart_recommended": s.running.Load(),
+	}, nil
+}
+
+func (s *Service) inspectExtensionInstall(ctx context.Context, overrideVersion, name, customURL string) (map[string]any, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("extension name is required")
+	}
+	rtMgr, ver := s.resolveExtRuntime(overrideVersion)
+	info, err := rtMgr.InstallExtension(ctx, "postgres", ver, name, customURL)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"extension":           info,
+		"version":             ver,
+		"restart_recommended": s.running.Load(),
+	}, nil
+}
+
+func (s *Service) inspectExtensionRemove(overrideVersion, name string) (map[string]any, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("extension name is required")
+	}
+	rtMgr, ver := s.resolveExtRuntime(overrideVersion)
+	if err := rtMgr.RemoveExtension("postgres", ver, name); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"removed": pgRuntime.NormalizeExtensionName(name),
+		"version": ver,
+	}, nil
+}
+
+func (s *Service) resolveExtRuntime(overrideVersion string) (*pgRuntime.Manager, string) {
+	s.mu.RLock()
+	rtMgr := s.runtimeMgr
+	ver := s.version
+	s.mu.RUnlock()
+	if strings.TrimSpace(overrideVersion) != "" {
+		ver = strings.TrimSpace(overrideVersion)
+	}
+	if ver == "" {
+		ver = defaultPGVersion
+	}
+	if rtMgr == nil {
+		rtMgr = pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
+	}
+	return rtMgr, ver
 }
 
 func (s *Service) inspectExtensionsOffline(version string, opts map[string]any) (map[string]any, error) {

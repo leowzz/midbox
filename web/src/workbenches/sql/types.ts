@@ -1,4 +1,4 @@
-export type SqlTab = "browser" | "query" | "snapshots" | "quickstart";
+export type SqlTab = "browser" | "query" | "extensions" | "snapshots" | "quickstart";
 
 export type SqlSnippetLang = "psql" | "go" | "node" | "python" | "cli";
 
@@ -159,6 +159,40 @@ export interface SqlSeedResult {
   seeded: boolean;
   database: string;
   tables: string[];
+}
+
+export interface SqlExtensionEntry {
+  name: string;
+  version?: string;
+  default_version?: string;
+  installed_version?: string;
+  installed?: boolean;
+  comment?: string;
+  source?: "builtin" | "overlay" | string;
+  control_path?: string;
+  library_paths?: string[];
+  installed_at?: string;
+  pending_restart?: boolean;
+}
+
+export interface SqlExtensionsResult {
+  engine: string;
+  version: string;
+  database?: string;
+  required?: string[];
+  overlay_share_dir?: string;
+  overlay_lib_dir?: string;
+  extensions: SqlExtensionEntry[];
+}
+
+export interface SqlExtensionMutateResult {
+  name?: string;
+  database?: string;
+  installed?: boolean;
+  removed?: string;
+  version?: string;
+  restart_recommended?: boolean;
+  extension?: SqlExtensionEntry;
 }
 
 export interface QueryHistoryEntry {

@@ -4,6 +4,7 @@ import type { SqlResultColumn, SqlTab } from "./types";
 
 export function resolveSqlTab(tab?: string): SqlTab {
   if (tab === "query") return "query";
+  if (tab === "extensions" || tab === "extension" || tab === "ext") return "extensions";
   if (tab === "snapshots" || tab === "snapshot") return "snapshots";
   if (tab === "quickstart" || tab === "runtime") return "quickstart";
   return "browser";

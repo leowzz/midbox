@@ -1,6 +1,9 @@
 package postgres
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -112,5 +115,92 @@ func TestParseExtensionAndLibraryLists(t *testing.T) {
 	}
 	if _, err := parseLibraryList("bad'lib"); err == nil {
 		t.Fatalf("expected invalid library entry to be rejected")
+	}
+}
+
+func TestInspectOfflineExtensionsLifecycle(t *testing.T) {
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	srcDir := t.TempDir()
+
+	if err := os.WriteFile(
+		filepath.Join(srcDir, "vector.control"),
+		[]byte("default_version = '0.8.0'\ncomment = 'vector data type'\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(srcDir, "vector--0.8.0.sql"),
+		[]byte("-- mock sql\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(srcDir, "vector.so"),
+		[]byte("mock-shared-lib"),
+		0o755,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{runtimeMgr: pgRuntime.NewManager(cacheDir)}
+	dataDir := t.TempDir()
+	opts := map[string]any{
+		"version":    "17",
+		"extensions": "vector",
+	}
+
+	// 1. Import into overlay offline
+	impRaw, err := svc.InspectOffline(ctx, dataDir, opts, "extensions.import", map[string]any{
+		"from": srcDir,
+	})
+	if err != nil {
+		t.Fatalf("InspectOffline(extensions.import) failed: %v", err)
+	}
+	impRes, ok := impRaw.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected import result type: %T", impRaw)
+	}
+	if impRes["restart_recommended"] != false {
+		t.Fatalf("expected restart_recommended=false when offline, got %v", impRes["restart_recommended"])
+	}
+
+	// 2. List extensions offline and verify overlay entry is present
+	listRaw, err := svc.InspectOffline(ctx, dataDir, opts, "extensions", nil)
+	if err != nil {
+		t.Fatalf("InspectOffline(extensions) failed: %v", err)
+	}
+	listRes := listRaw.(map[string]any)
+	exts, _ := listRes["extensions"].([]pgRuntime.ExtensionInfo)
+	found := false
+	for _, e := range exts {
+		if e.Name == "vector" && e.Source == "overlay" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected imported overlay extension 'vector' in offline list, got %+v", listRes["extensions"])
+	}
+
+	// 3. Remove overlay extension offline
+	remRaw, err := svc.InspectOffline(ctx, dataDir, opts, "extensions.remove", map[string]any{
+		"name": "vector",
+	})
+	if err != nil {
+		t.Fatalf("InspectOffline(extensions.remove) failed: %v", err)
+	}
+	if remRes := remRaw.(map[string]any); remRes["removed"] != "vector" {
+		t.Fatalf("expected removed=vector, got %+v", remRes)
+	}
+
+	// 4. Verify invalid extension name is rejected on enable/disable
+	if _, err := svc.inspectExtensionEnable(ctx, "midbox", "bad;name", false); err == nil {
+		t.Fatalf("expected invalid extension name on enable to fail")
+	}
+	if _, err := svc.inspectExtensionDisable(ctx, "midbox", "bad;name", false); err == nil {
+		t.Fatalf("expected invalid extension name on disable to fail")
 	}
 }

@@ -7,6 +7,7 @@ import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
 import type { WorkbenchProps } from "@/workbenches/registry";
 import { BrowserTab } from "./components/BrowserTab";
+import { ExtensionsTab } from "./components/ExtensionsTab";
 import { QueryTab } from "./components/QueryTab";
 import { useQuickSqlDock } from "./components/QuickSqlDock";
 import { QuickStartTab } from "./components/QuickStartTab";
@@ -52,6 +53,7 @@ export default function SqlWorkbench({
   const [overview, setOverview] = useState<SqlOverview | null>(null);
   const [databases, setDatabases] = useState<SqlDatabaseEntry[]>([]);
   const [tableCount, setTableCount] = useState<number>(0);
+  const [extensionCount, setExtensionCount] = useState<number | undefined>(undefined);
   const [activeSnapshot, setActiveSnapshot] = useState<string>("");
   const [snapshots, setSnapshots] = useState<SqlSnapshotEntry[]>([]);
   const [loadingSnapshots, setLoadingSnapshots] = useState(false);
@@ -185,6 +187,7 @@ export default function SqlWorkbench({
 
   useEffect(() => {
     setSnapshots([]);
+    setExtensionCount(undefined);
     setActiveSnapshot("");
     setRuntimeStatus(null);
     setActiveDb(defaultDbOpt);
@@ -296,7 +299,10 @@ export default function SqlWorkbench({
   }, [activeDb, databases]);
 
   const canDropActiveDb = Boolean(activeDb) && activeDb !== "postgres";
-  const showDbScope = activeTab === "browser" || activeTab === "query";
+  const showDbScope =
+    activeTab === "browser" ||
+    activeTab === "query" ||
+    (activeTab === "extensions" && running);
   const isDataTab = activeTab !== "quickstart";
 
   const versionBadge = formatPgVersion(
@@ -330,6 +336,11 @@ export default function SqlWorkbench({
           label: wt("tab.query"),
         },
         {
+          id: "extensions",
+          label: wt("tab.extensions"),
+          badge: extensionCount,
+        },
+        {
           id: "snapshots",
           label: wt("tab.snapshots"),
           badge: running || snapshots.length > 0 ? snapshots.length : undefined,
@@ -341,7 +352,11 @@ export default function SqlWorkbench({
       ]}
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      allowWhenStopped={activeTab === "quickstart" || activeTab === "snapshots"}
+      allowWhenStopped={
+        activeTab === "quickstart" ||
+        activeTab === "snapshots" ||
+        activeTab === "extensions"
+      }
       dock={quickSqlDock}
       headerMeta={
         <span
@@ -501,6 +516,26 @@ export default function SqlWorkbench({
           }}
           onToast={onToast}
           onCopy={onCopy}
+        />
+      )}
+
+      {activeTab === "extensions" && (
+        <ExtensionsTab
+          running={running}
+          scopeKey={instanceGenKey}
+          activeDb={activeDb}
+          pgVersion={
+            overview?.version ||
+            runtimeStatus?.resolved?.version ||
+            serviceVersionOpt ||
+            "17"
+          }
+          refreshSeq={refreshSeq}
+          inspect={inspect}
+          onCopy={onCopy}
+          onToast={onToast}
+          onRestart={() => void onServiceAction(service.meta.type, "restart")}
+          onCountChange={setExtensionCount}
         />
       )}
 
