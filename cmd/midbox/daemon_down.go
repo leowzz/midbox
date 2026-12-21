@@ -67,6 +67,7 @@ func cmdDown(args []string, streams ioStreams) error {
 	pidFileFlag := fs.String("pid-file", "", "PID metadata file path (default: <data_dir>/midbox.pid)")
 	configPath := fs.String("config", defaultConfigPath(), "Path to midbox JSON configuration file")
 	dataDir := fs.String("data", "", "Override root data directory")
+	addrFlag := fs.String("addr", "", "Stop the running MidBox instance listening at this address (env: MIDBOX_ADDR)")
 	var instanceFlag string
 	fs.StringVar(&instanceFlag, "instance", "", "Target MidBox instance by PID, workdir, basename, or addr")
 	fs.StringVar(&instanceFlag, "i", "", "Alias for --instance")
@@ -88,7 +89,7 @@ func cmdDown(args []string, streams ioStreams) error {
 		return usageError("%v", err)
 	}
 
-	var pidSet, instanceSet, pidFileSet, dataSet bool
+	var pidSet, instanceSet, pidFileSet, dataSet, configSet, addrSet bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "pid":
@@ -99,18 +100,29 @@ func cmdDown(args []string, streams ioStreams) error {
 			pidFileSet = true
 		case "data":
 			dataSet = true
+		case "config":
+			configSet = true
+		case "addr":
+			addrSet = true
 		}
 	})
 
 	instanceSelector := strings.TrimSpace(instanceFlag)
+	addrSelector := strings.TrimSpace(*addrFlag)
 	if pidSet && pidFlag <= 0 {
 		return usageError("invalid --pid %d (must be positive)", pidFlag)
 	}
 	if instanceSet && instanceSelector == "" {
 		return usageError("invalid empty --instance selector")
 	}
+	if addrSet && addrSelector == "" {
+		return usageError("invalid empty --addr selector")
+	}
 	if pidSet && instanceSet {
 		return usageError("cannot specify both --pid and --instance")
+	}
+	if addrSet && (pidSet || instanceSet || pidFileSet || dataSet || allFlag || len(pos) > 0) {
+		return usageError("cannot combine --addr with --all, --instance, --pid, --pid-file, --data, or positional targets")
 	}
 	if allFlag && (pidSet || instanceSet) {
 		return usageError("cannot combine --all with --instance/--pid")
@@ -157,12 +169,59 @@ func cmdDown(args []string, streams ioStreams) error {
 		instanceSet = true
 	}
 
-	// Mode 2: `midbox down <target>` / `-i <selector>` / `--pid <pid>` (or MIDBOX_INSTANCE when no local overrides passed).
-	if !instanceSet && !pidSet && !pidFileSet && !dataSet {
+	// Mode 2: `midbox down <target>` / `-i <selector>` / `--pid <pid>` / `--addr <addr>`
+	// (or MIDBOX_INSTANCE / MIDBOX_ADDR when no local overrides are explicitly passed).
+	if !addrSet && !instanceSet && !pidSet && !pidFileSet && !dataSet {
 		if envInst := strings.TrimSpace(os.Getenv("MIDBOX_INSTANCE")); envInst != "" {
 			instanceSelector = envInst
 			instanceSet = true
+		} else if !configSet {
+			if envAddr := strings.TrimSpace(os.Getenv("MIDBOX_ADDR")); envAddr != "" {
+				addrSelector = envAddr
+				addrSet = true
+			}
 		}
+	}
+	if addrSet {
+		_, displayAddr := normalizeBaseURL(addrSelector)
+		instances := discoverGlobalInstances(context.Background())
+		inst, _, err := matchInstanceSelector(instances, displayAddr, 0, false)
+		if err != nil {
+			if *jsonOut {
+				return writePrettyJSON(streams.out, map[string]any{
+					"status":  "not_running",
+					"stopped": false,
+					"addr":    displayAddr,
+				})
+			}
+			_, _ = fmt.Fprintf(streams.out, "midbox is not running (no instance at %s)\n", displayAddr)
+			return nil
+		}
+		meta := inst.pidMetadata()
+		stopped, err := stopMidboxProcess(inst.PID, meta, inst.PIDFile, waitLimit, *force)
+		if err != nil {
+			return runtimeError("%v", err)
+		}
+		if *jsonOut {
+			status := "stopped"
+			if !stopped {
+				status = "not_running"
+			}
+			return writePrettyJSON(streams.out, map[string]any{
+				"status":   status,
+				"stopped":  stopped,
+				"pid":      inst.PID,
+				"addr":     inst.Addr,
+				"workdir":  inst.WorkDir,
+				"pid_file": inst.PIDFile,
+			})
+		}
+		if !stopped {
+			_, _ = fmt.Fprintf(streams.out, "midbox pid=%d is no longer running\n", inst.PID)
+			return nil
+		}
+		_, _ = fmt.Fprintf(streams.out, "midbox stopped (pid=%d, addr=%s, workdir=%s)\n", inst.PID, inst.Addr, inst.WorkDir)
+		return nil
 	}
 	if pidSet || instanceSet {
 		inst, _, err := resolveInstanceSelector(context.Background(), instanceSelector, pidFlag, false)
@@ -451,6 +510,7 @@ Examples:
 Flags:
   --instance, -i <sel>  Stop a discovered instance by PID, workdir, basename, or addr
   --pid <pid>           Stop a discovered instance by PID
+  --addr <host:port>    Stop the discovered instance listening at this address (env: MIDBOX_ADDR)
   --all, -a             Stop all running MidBox instances on this machine
   --pid-file <path>     PID metadata file (default <data_dir>/midbox.pid)
   --config <path>       Path to midbox.json (env: MIDBOX_CONFIG / MIDBOX_HOME, default: ./.midbox/midbox.json)

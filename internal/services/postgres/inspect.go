@@ -27,6 +27,8 @@ func (s *Service) InspectOffline(_ context.Context, dataDir string, opts map[str
 	switch action {
 	case "runtime.status":
 		return s.inspectRuntimeStatusFor(version)
+	case "extensions":
+		return s.inspectExtensionsOffline(version, opts)
 	case "snapshots.list":
 		return s.inspectSnapshotsListFor(dataDir, version)
 	case "snapshots.delete":
@@ -108,6 +110,10 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 			optString(params, "sql", ""),
 			optInt(params, "limit", defaultQueryLimit),
 		)
+	case "extensions":
+		return s.inspectExtensions(ctx, optString(params, "database", ""))
+	case "connections.terminate":
+		return s.inspectTerminateConnections(ctx, optString(params, "database", ""))
 	case "seed":
 		return s.inspectSeed(ctx, optString(params, "database", ""))
 	default:
@@ -378,12 +384,14 @@ func (s *Service) inspectSnapshotsApply(ctx context.Context, name string) (map[s
 		return nil, err
 	}
 	s.totalOps.Add(1)
+	gen := s.snapshotGeneration.Add(1)
 
 	return map[string]any{
-		"snapshot":        meta,
-		"active_snapshot": s.snapMgr.ActiveSnapshotName(),
-		"duration_ms":     elapsedMs(start),
-		"backup_name":     backupName,
+		"snapshot":            meta,
+		"active_snapshot":     s.snapMgr.ActiveSnapshotName(),
+		"snapshot_generation": gen,
+		"duration_ms":         elapsedMs(start),
+		"backup_name":         backupName,
 	}, nil
 }
 

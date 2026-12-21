@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"sort"
 	"strconv"
@@ -115,22 +116,35 @@ func (m *Manager) installDir(cacheDir, engine, major string) string {
 // Resolve locates a runtime according to priority:
 //  1. spec.BinaryDir -> Source "explicit"
 //  2. local cache    -> Source "cache"
-//  3. system PATH    -> Source "system"
+//  3. system PATH    -> Source "system" (and well-known OS locations)
 //  4. auto-download  -> Source "downloaded" (when spec.AutoDownload is true)
+//
+// When spec.RequiredExtensions is non-empty, candidates missing required extensions
+// are skipped in favor of later candidates that satisfy them (e.g. a system PostgreSQL
+// installation with pgvector installed).
 func (m *Manager) Resolve(ctx context.Context, spec Spec) (*Resolved, error) {
 	engine, err := validateEngine(spec.Engine)
 	if err != nil {
 		return nil, err
 	}
-
-	// 1. Explicit binary directory.
-	if binDir := strings.TrimSpace(spec.BinaryDir); binDir != "" {
-		return m.resolveExplicit(ctx, engine, spec.Version, binDir)
-	}
+	reqExts := NormalizeExtensionList(spec.RequiredExtensions)
 
 	cacheDir := m.cacheDir
 	if override := strings.TrimSpace(spec.CacheDir); override != "" {
 		cacheDir = filepath.Clean(override)
+	}
+
+	// 1. Explicit binary directory.
+	if binDir := strings.TrimSpace(spec.BinaryDir); binDir != "" {
+		res, err := m.resolveExplicit(ctx, engine, spec.Version, binDir)
+		if err != nil {
+			return nil, err
+		}
+		major := requestedOrResolvedMajor(engine, spec.Version, res.Version)
+		if missing := m.enrichAndCheckExtensions(ctx, cacheDir, res, major, reqExts); len(missing) > 0 {
+			return nil, missingExtensionsError(engine, major, res, missing)
+		}
+		return res, nil
 	}
 
 	requestedMajor := ""
@@ -144,21 +158,54 @@ func (m *Manager) Resolve(ctx context.Context, spec Spec) (*Resolved, error) {
 		cacheMajor = major
 	}
 
+	var firstIncomplete *Resolved
+	var firstMissing []string
+
 	// 2. Local cache.
 	if res, ok := m.checkCache(cacheDir, engine, cacheMajor); ok {
+		if len(reqExts) > 0 {
+			_ = m.syncCachedRuntimeExtensions(cacheDir, engine, cacheMajor)
+		}
+		missing := m.enrichAndCheckExtensions(ctx, cacheDir, res, cacheMajor, reqExts)
+		if len(missing) == 0 {
+			return res, nil
+		}
+		firstIncomplete = res
+		firstMissing = missing
+	}
+
+	// 3. System PATH detection (+ well-known distro dirs when using default LookPath).
+	for _, res := range m.detectSystemCandidates(ctx, engine, requestedMajor) {
+		resMajor := requestedOrResolvedMajor(engine, requestedMajor, res.Version)
+		missing := m.enrichAndCheckExtensions(ctx, cacheDir, res, resMajor, reqExts)
+		if len(missing) == 0 {
+			return res, nil
+		}
+		if firstIncomplete == nil {
+			firstIncomplete = res
+			firstMissing = missing
+		}
+	}
+
+	// 4. Optional auto-download (skip only if a matching runtime already exists locally and lacks extensions).
+	if spec.AutoDownload && firstIncomplete == nil {
+		res, err := m.installToCache(ctx, cacheDir, engine, spec.Version, spec.DownloadURL, spec.OnProgress)
+		if err != nil {
+			return nil, err
+		}
+		if len(reqExts) > 0 {
+			_ = m.syncCachedRuntimeExtensions(cacheDir, engine, cacheMajor)
+		}
+		missing := m.enrichAndCheckExtensions(ctx, cacheDir, res, cacheMajor, reqExts)
+		if len(missing) > 0 {
+			return nil, missingExtensionsError(engine, cacheMajor, res, missing)
+		}
 		return res, nil
 	}
 
-	// 3. System PATH detection.
-	if res, ok := m.detectSystem(ctx, engine, requestedMajor); ok {
-		return res, nil
+	if firstIncomplete != nil && len(firstMissing) > 0 {
+		return nil, missingExtensionsError(engine, cacheMajor, firstIncomplete, firstMissing)
 	}
-
-	// 4. Optional auto-download.
-	if spec.AutoDownload {
-		return m.installToCache(ctx, cacheDir, engine, spec.Version, spec.DownloadURL, spec.OnProgress)
-	}
-
 	return nil, fmt.Errorf("%w: %s %s not found in cache (%s) or system PATH", ErrNotFound, engine, cacheMajor, cacheDir)
 }
 
@@ -181,9 +228,12 @@ func (m *Manager) Status(engine, version string) (*Resolved, error) {
 	}
 
 	if res, ok := m.checkCache(m.cacheDir, eng, cacheMajor); ok {
+		m.enrichAndCheckExtensions(context.Background(), m.cacheDir, res, cacheMajor, nil)
 		return res, nil
 	}
 	if res, ok := m.detectSystem(context.Background(), eng, requestedMajor); ok {
+		resMajor := requestedOrResolvedMajor(eng, requestedMajor, res.Version)
+		m.enrichAndCheckExtensions(context.Background(), m.cacheDir, res, resMajor, nil)
 		return res, nil
 	}
 	return nil, nil
@@ -346,53 +396,164 @@ func (m *Manager) checkCache(cacheDir, engine, major string) (*Resolved, bool) {
 }
 
 func (m *Manager) detectSystem(ctx context.Context, engine, requestedMajor string) (*Resolved, bool) {
+	cands := m.detectSystemCandidates(ctx, engine, requestedMajor)
+	if len(cands) == 0 {
+		return nil, false
+	}
+	return cands[0], true
+}
+
+func (m *Manager) detectSystemCandidates(ctx context.Context, engine, requestedMajor string) []*Resolved {
 	if engine != EnginePostgres || m.lookPath == nil {
-		return nil, false
+		return nil
 	}
-	pgPath, err := m.lookPath(binaryName("postgres", m.goos))
-	if err != nil || strings.TrimSpace(pgPath) == "" {
-		return nil, false
-	}
+	seenDirs := make(map[string]struct{})
+	var out []*Resolved
 
-	binDir := filepath.Dir(pgPath)
-	requiredBins := requiredBinariesForEngine(engine, m.goos)
-	if err := validateBinDir(binDir, m.goos, requiredBins); err != nil {
-		// Fallback to symlink target directory (e.g. Homebrew keg links).
-		resolvedPath, symErr := filepath.EvalSymlinks(pgPath)
-		if symErr != nil {
-			return nil, false
-		}
-		binDir = filepath.Dir(resolvedPath)
+	addCandidate := func(pgPath string) {
+		binDir := filepath.Dir(pgPath)
+		requiredBins := requiredBinariesForEngine(engine, m.goos)
 		if err := validateBinDir(binDir, m.goos, requiredBins); err != nil {
-			return nil, false
+			resolvedPath, symErr := filepath.EvalSymlinks(pgPath)
+			if symErr != nil {
+				return
+			}
+			binDir = filepath.Dir(resolvedPath)
+			if err := validateBinDir(binDir, m.goos, requiredBins); err != nil {
+				return
+			}
+			pgPath = filepath.Join(binDir, binaryName("postgres", m.goos))
 		}
-		pgPath = filepath.Join(binDir, binaryName("postgres", m.goos))
+		cleanBin := filepath.Clean(binDir)
+		if _, dup := seenDirs[cleanBin]; dup {
+			return
+		}
+		seenDirs[cleanBin] = struct{}{}
+
+		probeOut, err := m.probeVersion(ctx, pgPath)
+		if err != nil {
+			return
+		}
+		fullVer, majorVer, ok := parsePostgresVersionOutput(probeOut)
+		if !ok {
+			return
+		}
+		if requestedMajor != "" && majorVer != requestedMajor {
+			return
+		}
+		var installedAt time.Time
+		if st, err := os.Stat(pgPath); err == nil {
+			installedAt = st.ModTime().UTC()
+		}
+		out = append(out, &Resolved{
+			Engine:      engine,
+			Version:     fullVer,
+			BinDir:      cleanBin,
+			Source:      SourceSystem,
+			InstalledAt: installedAt,
+		})
 	}
 
-	out, err := m.probeVersion(ctx, pgPath)
-	if err != nil {
-		return nil, false
-	}
-	fullVer, majorVer, ok := parsePostgresVersionOutput(out)
-	if !ok {
-		return nil, false
-	}
-	if requestedMajor != "" && majorVer != requestedMajor {
-		return nil, false
+	if pgPath, err := m.lookPath(binaryName("postgres", m.goos)); err == nil && strings.TrimSpace(pgPath) != "" {
+		addCandidate(pgPath)
 	}
 
-	var installedAt time.Time
-	if st, err := os.Stat(pgPath); err == nil {
-		installedAt = st.ModTime().UTC()
+	// Scan well-known OS package dirs only when using real exec.LookPath so mocked tests stay isolated.
+	if requestedMajor != "" && isDefaultLookPath(m.lookPath) {
+		for _, dir := range wellKnownPostgresBinDirs(requestedMajor, m.goos) {
+			pgPath := filepath.Join(dir, binaryName("postgres", m.goos))
+			if st, err := os.Stat(pgPath); err == nil && !st.IsDir() {
+				addCandidate(pgPath)
+			}
+		}
+	}
+	return out
+}
+
+func isDefaultLookPath(fn func(string) (string, error)) bool {
+	if fn == nil {
+		return false
+	}
+	return reflect.ValueOf(fn).Pointer() == reflect.ValueOf(exec.LookPath).Pointer()
+}
+
+func wellKnownPostgresBinDirs(major, goos string) []string {
+	switch goos {
+	case "darwin":
+		return []string{
+			"/opt/homebrew/opt/postgresql@" + major + "/bin",
+			"/usr/local/opt/postgresql@" + major + "/bin",
+		}
+	case "linux":
+		return []string{
+			"/usr/lib/postgresql/" + major + "/bin",
+			"/usr/pgsql-" + major + "/bin",
+		}
+	default:
+		return nil
+	}
+}
+
+func (m *Manager) enrichAndCheckExtensions(ctx context.Context, cacheDir string, res *Resolved, major string, required []string) []string {
+	builtins, shareDir, libDir := DiscoverPostgresExtensions(ctx, res.BinDir)
+	res.ShareDir = shareDir
+	res.LibDir = libDir
+
+	avail := make(map[string]struct{}, len(builtins))
+	for _, info := range builtins {
+		avail[info.Name] = struct{}{}
 	}
 
-	return &Resolved{
-		Engine:      engine,
-		Version:     fullVer,
-		BinDir:      binDir,
-		Source:      SourceSystem,
-		InstalledAt: installedAt,
-	}, true
+	overlayRoot := m.overlayRoot(cacheDir, res.Engine, major)
+	ovShare := filepath.Join(overlayRoot, "share")
+	ovLib := filepath.Join(overlayRoot, "lib")
+	majorNum := parseMajorInt(major)
+	supportsOverlay := majorNum >= 18 || res.Source == SourceCache || res.Source == SourceDownloaded
+	if supportsOverlay {
+		if HasOverlayFiles(ovShare) {
+			res.OverlayShareDir = ovShare
+		}
+		if HasOverlayFiles(ovLib) {
+			res.OverlayLibDir = ovLib
+		}
+		for _, info := range m.listOverlayExtensions(cacheDir, res.Engine, major) {
+			avail[info.Name] = struct{}{}
+		}
+	}
+
+	if len(avail) > 0 {
+		names := make([]string, 0, len(avail))
+		for name := range avail {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		res.Extensions = names
+	}
+
+	var missing []string
+	for _, req := range required {
+		if _, ok := avail[req]; !ok {
+			missing = append(missing, req)
+		}
+	}
+	return missing
+}
+
+func requestedOrResolvedMajor(engine, requested, resolved string) string {
+	if m, err := parseMajorVersion(resolved); err == nil && m != "" {
+		return m
+	}
+	if m, err := resolveRequestedMajor(engine, requested); err == nil && m != "" {
+		return m
+	}
+	return postgresDefaultMajor()
+}
+
+func missingExtensionsError(engine, major string, res *Resolved, missing []string) error {
+	return fmt.Errorf(
+		"%w: %s %s runtime (%s, bin_dir=%s) is missing [%s]; import with 'midbox runtime ext import %s --version %s --name %s --from <archive|dir>' or install the extension into a system PostgreSQL %s installation",
+		ErrMissingExtensions, engine, major, res.Source, res.BinDir, strings.Join(missing, ", "), engine, major, missing[0], major,
+	)
 }
 
 func defaultProbeVersion(ctx context.Context, binPath string) (string, error) {

@@ -30,12 +30,16 @@ func normalizePGDurability(v string) string {
 }
 
 type pgConfParams struct {
-	Host           string
-	Port           int
-	SharedBuffers  string
-	MaxConnections int
-	Durability     string
-	SSLEnabled     bool
+	Host                   string
+	Port                   int
+	SharedBuffers          string
+	MaxConnections         int
+	Durability             string
+	SSLEnabled             bool
+	SharedPreloadLibraries []string
+	DynamicLibraryPath     string
+	ExtensionControlPath   string
+	CustomConf             []pgConfKV
 }
 
 func renderPostgresConf(p pgConfParams) string {
@@ -86,6 +90,18 @@ func renderPostgresConf(p pgConfParams) string {
 		b.WriteString("ssl_key_file = 'server.key'\n")
 	} else {
 		b.WriteString("ssl = off\n")
+	}
+	if len(p.SharedPreloadLibraries) > 0 {
+		fmt.Fprintf(&b, "shared_preload_libraries = '%s'\n", escapePGConfString(strings.Join(p.SharedPreloadLibraries, ",")))
+	}
+	if strings.TrimSpace(p.DynamicLibraryPath) != "" {
+		fmt.Fprintf(&b, "dynamic_library_path = '%s'\n", escapePGConfString(p.DynamicLibraryPath))
+	}
+	if strings.TrimSpace(p.ExtensionControlPath) != "" {
+		fmt.Fprintf(&b, "extension_control_path = '%s'\n", escapePGConfString(p.ExtensionControlPath))
+	}
+	for _, kv := range p.CustomConf {
+		fmt.Fprintf(&b, "%s = %s\n", kv.Key, formatCustomConfValue(kv.Value))
 	}
 	return b.String()
 }

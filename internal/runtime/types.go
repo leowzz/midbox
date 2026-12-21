@@ -29,6 +29,7 @@ var (
 	ErrUnsupportedPlatform = errors.New("unsupported runtime platform")
 	ErrNotFound            = errors.New("runtime not found")
 	ErrInvalidBinaryDir    = errors.New("invalid runtime binary directory")
+	ErrMissingExtensions   = errors.New("required runtime extensions not available")
 )
 
 // DownloadPhase represents the current stage of a managed runtime installation.
@@ -77,22 +78,28 @@ type PartialInfo struct {
 
 // Spec describes the desired runtime and how to resolve it.
 type Spec struct {
-	Engine       string
-	Version      string
-	BinaryDir    string
-	DownloadURL  string
-	AutoDownload bool
-	CacheDir     string
-	OnProgress   func(ProgressEvent)
+	Engine             string
+	Version            string
+	BinaryDir          string
+	DownloadURL        string
+	AutoDownload       bool
+	CacheDir           string
+	RequiredExtensions []string
+	OnProgress         func(ProgressEvent)
 }
 
 // Resolved describes a located or installed runtime binary set.
 type Resolved struct {
-	Engine      string    `json:"engine"`
-	Version     string    `json:"version"`
-	BinDir      string    `json:"bin_dir"`
-	Source      string    `json:"source"`
-	InstalledAt time.Time `json:"installed_at"`
+	Engine          string    `json:"engine"`
+	Version         string    `json:"version"`
+	BinDir          string    `json:"bin_dir"`
+	Source          string    `json:"source"`
+	ShareDir        string    `json:"share_dir,omitempty"`
+	LibDir          string    `json:"lib_dir,omitempty"`
+	OverlayShareDir string    `json:"overlay_share_dir,omitempty"`
+	OverlayLibDir   string    `json:"overlay_lib_dir,omitempty"`
+	Extensions      []string  `json:"extensions,omitempty"`
+	InstalledAt     time.Time `json:"installed_at"`
 }
 
 type installMeta struct {

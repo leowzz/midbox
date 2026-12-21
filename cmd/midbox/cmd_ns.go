@@ -26,23 +26,27 @@ func cmdNS(args []string, streams ioStreams) error {
 		return cmdNSCreate(rest, streams)
 	case "use", "activate":
 		return cmdNSUse(rest, streams)
+	case "fork", "clone":
+		return cmdNSFork(rest, streams)
 	case "delete", "rm":
 		return cmdNSDelete(rest, streams)
 	default:
-		return usageError("unknown ns subcommand %q (expected: list, create, use, delete)", sub)
+		return usageError("unknown ns subcommand %q (expected: list, create, use, fork, delete)", sub)
 	}
 }
 
 func printNSHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox ns <list|create|use|delete> [args] [flags]   (alias: project)
+	_, _ = fmt.Fprint(w, `Usage: midbox ns <list|create|use|fork|delete> [args] [flags]   (alias: project)
 
 Manage isolated MidBox namespaces (projects).
 
 Subcommands:
-  list                                                    List all namespaces
-  create <name> [--desc ...] [--enable a,b] [--activate]  Create a new namespace
-  use <name>                                              Switch active namespace and start its enabled services
-  delete <name> [--purge]                                 Delete a non-default namespace (--purge removes data dir)
+  list                                                              List all namespaces
+  create <name> [--desc ...] [--enable a,b] [--start] [--activate]  Create a new namespace
+  use <name>                                                        Switch active namespace and start its enabled services
+  fork <src>[@<snapshot>] <dst> [--desc ...] [--no-start] [--activate]
+                                                                    CoW-fork a namespace (or named snapshot) into a new isolated slot
+  delete <name> [--purge]                                           Delete a non-default namespace (--purge removes data dir)
 
 Common flags: --instance, -i, --pid, --addr, --config, --timeout, --json
 `)
@@ -98,6 +102,7 @@ func cmdNSCreate(args []string, streams ioStreams) error {
 	descFlag := fs.String("desc", "", "Namespace description")
 	enableFlag := fs.String("enable", "", "Comma-separated services to mark enabled in this namespace")
 	activateFlag := fs.Bool("activate", false, "Activate the namespace immediately after creation")
+	startFlag := fs.Bool("start", false, "Start enabled services immediately without switching active namespace")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -108,21 +113,79 @@ func cmdNSCreate(args []string, streams ioStreams) error {
 		return usageError("%v", err)
 	}
 	if len(pos) != 1 {
-		return usageError("usage: midbox ns create <name> [--desc ...] [--enable a,b] [--activate]")
+		return usageError("usage: midbox ns create <name> [--desc ...] [--enable a,b] [--start] [--activate]")
 	}
 
 	api, err := cf.newClient()
 	if err != nil {
 		return err
 	}
-	res, err := api.CreateProject(context.Background(), pos[0], *descFlag, splitCSV(*enableFlag), *activateFlag)
+	var res map[string]any
+	if *startFlag && !*activateFlag {
+		res, err = api.CreateProjectWithOptions(context.Background(), pos[0], *descFlag, splitCSV(*enableFlag), false, true)
+	} else {
+		res, err = api.CreateProject(context.Background(), pos[0], *descFlag, splitCSV(*enableFlag), *activateFlag)
+	}
 	if err != nil {
 		return runtimeError("%v", err)
 	}
 	if cf.jsonOut {
 		return writePrettyJSON(streams.out, res)
 	}
-	_, _ = fmt.Fprintf(streams.out, "created namespace %s (activated=%v)\n", pos[0], *activateFlag)
+	_, _ = fmt.Fprintf(streams.out, "created namespace %s (activated=%v, started=%v)\n", pos[0], *activateFlag, *startFlag || *activateFlag)
+	return nil
+}
+
+func cmdNSFork(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("ns fork", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	descFlag := fs.String("desc", "", "Target namespace description")
+	startFlag := fs.Bool("start", true, "Start enabled services in the forked namespace")
+	noStartFlag := fs.Bool("no-start", false, "Do not start services after forking")
+	activateFlag := fs.Bool("activate", false, "Switch active namespace to the forked namespace")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printNSHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) != 2 {
+		return usageError("usage: midbox ns fork <src>[@<snapshot>] <dst> [--desc ...] [--no-start] [--activate] [--json]")
+	}
+
+	srcSpec := strings.TrimSpace(pos[0])
+	dst := strings.TrimSpace(pos[1])
+	src := srcSpec
+	snapName := ""
+	if atIdx := strings.IndexByte(srcSpec, '@'); atIdx >= 0 {
+		src = strings.TrimSpace(srcSpec[:atIdx])
+		snapName = strings.TrimSpace(srcSpec[atIdx+1:])
+	}
+	if src == "" || dst == "" {
+		return usageError("usage: midbox ns fork <src>[@<snapshot>] <dst> [--desc ...] [--no-start] [--activate] [--json]")
+	}
+	shouldStart := *startFlag && !*noStartFlag
+
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	res, err := api.ForkProject(context.Background(), src, dst, snapName, *descFlag, shouldStart, *activateFlag)
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writePrettyJSON(streams.out, res)
+	}
+	label := src
+	if snapName != "" {
+		label = src + "@" + snapName
+	}
+	_, _ = fmt.Fprintf(streams.out, "forked %s -> %s (started=%v, %.2fms)\n", label, dst, res["started"], res["duration_ms"])
 	return nil
 }
 

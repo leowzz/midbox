@@ -27,37 +27,41 @@ const (
 type Service struct {
 	lifecycleMu sync.Mutex
 
-	mu             sync.RWMutex
-	opts           core.StartOptions
-	logger         *core.ServiceLogger
-	runtimeMgr     *pgRuntime.Manager
-	snapMgr        *snapshot.Manager
-	resolved       *pgRuntime.Resolved
-	proc           *pgProcess
-	tlsEnabled     bool
-	version        string
-	serverVersion  string
-	database       string
-	username       string
-	binaryDir      string
-	downloadURL    string
-	autoDownload   bool
-	sharedBuffers  string
-	maxConnections int
-	durability     string
-	startedAt      time.Time
-	quiesced       bool
-	quiesceDone    chan struct{}
+	mu                sync.RWMutex
+	opts              core.StartOptions
+	logger            *core.ServiceLogger
+	runtimeMgr        *pgRuntime.Manager
+	snapMgr           *snapshot.Manager
+	resolved          *pgRuntime.Resolved
+	proc              *pgProcess
+	tlsEnabled        bool
+	version           string
+	serverVersion     string
+	database          string
+	username          string
+	binaryDir         string
+	downloadURL       string
+	autoDownload      bool
+	sharedBuffers     string
+	maxConnections    int
+	durability        string
+	extensions        []string
+	sharedPreloadLibs []string
+	customConf        []pgConfKV
+	startedAt         time.Time
+	quiesced          bool
+	quiesceDone       chan struct{}
 
-	running       atomic.Bool
-	conns         atomic.Int64
-	totalOps      atomic.Int64
-	errorCount    atomic.Int64
-	opsPerSec     atomic.Uint64
-	storageBytes  atomic.Int64
-	memoryBytes   atomic.Int64
-	cpuHundredths atomic.Int64
-	procCount     atomic.Int32
+	running            atomic.Bool
+	snapshotGeneration atomic.Uint64
+	conns              atomic.Int64
+	totalOps           atomic.Int64
+	errorCount         atomic.Int64
+	opsPerSec          atomic.Uint64
+	storageBytes       atomic.Int64
+	memoryBytes        atomic.Int64
+	cpuHundredths      atomic.Int64
+	procCount          atomic.Int32
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -155,6 +159,29 @@ func (s *Service) Meta() core.ServiceMeta {
 				Choices:     []string{pgDurabilitySafe, pgDurabilityFast},
 				Description: "safe enables fsync, synchronous_commit and full_page_writes; fast disables them for disposable dev/CI runs.",
 			},
+			{
+				Key:         "extensions",
+				Label:       "Required Extensions",
+				Type:        "string",
+				Default:     "",
+				Description: "Comma-separated PostgreSQL extensions to verify during runtime resolution and auto-create in the default database (e.g. vector,pg_trgm).",
+			},
+			{
+				Key:         "shared_preload_libraries",
+				Label:       "Shared Preload Libraries",
+				Type:        "string",
+				Default:     "",
+				Description: "Comma-separated libraries for postgresql.conf shared_preload_libraries (e.g. pg_stat_statements).",
+				Advanced:    true,
+			},
+			{
+				Key:         "custom_conf",
+				Label:       "Custom postgresql.conf",
+				Type:        "string",
+				Default:     "",
+				Description: "Additional key = value directives appended to postgresql.conf (newline or semicolon separated).",
+				Advanced:    true,
+			},
 		},
 	}
 }
@@ -195,18 +222,23 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	if err := validatePGIdentName(username); err != nil {
 		return fmt.Errorf("invalid username %q: %w", username, err)
 	}
+	extras, err := parsePGStartExtras(opts.Options)
+	if err != nil {
+		return err
+	}
 
 	rtMgr := pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
 	s.beginStartupPhase("connecting", version, 0, true)
 
 	resolved, err := rtMgr.Resolve(ctx, pgRuntime.Spec{
-		Engine:       "postgres",
-		Version:      version,
-		BinaryDir:    binaryDir,
-		DownloadURL:  downloadURL,
-		AutoDownload: autoDownload,
-		CacheDir:     rtMgr.CacheDir(),
-		OnProgress:   s.onRuntimeProgress,
+		Engine:             "postgres",
+		Version:            version,
+		BinaryDir:          binaryDir,
+		DownloadURL:        downloadURL,
+		AutoDownload:       autoDownload,
+		CacheDir:           rtMgr.CacheDir(),
+		RequiredExtensions: extras.extensions,
+		OnProgress:         s.onRuntimeProgress,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -257,6 +289,9 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.sharedBuffers = sharedBuffers
 	s.maxConnections = maxConnections
 	s.durability = durability
+	s.extensions = extras.extensions
+	s.sharedPreloadLibs = extras.sharedPreloadLibs
+	s.customConf = extras.customConf
 	s.mu.Unlock()
 
 	if err := s.bootProcessLocked(ctx); err != nil {
@@ -268,6 +303,11 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		_ = s.shutdownProcessLocked(context.Background())
 		s.setStartupProgress(nil)
 		return fmt.Errorf("ensure default database %q: %w", database, err)
+	}
+	if err := s.ensureExtensions(ctx); err != nil {
+		_ = s.shutdownProcessLocked(context.Background())
+		s.setStartupProgress(nil)
+		return err
 	}
 
 	// Capture server_version from PostgreSQL startup parameters.
@@ -407,20 +447,32 @@ func (s *Service) Metrics() core.ServiceMetrics {
 func (s *Service) bootProcessLocked(ctx context.Context) error {
 	s.mu.RLock()
 	opts := s.opts
-	binDir := s.resolved.BinDir
+	resolved := s.resolved
+	binDir := resolved.BinDir
 	activeDir := s.snapMgr.ActiveDir()
 	sharedBuf := s.sharedBuffers
 	maxConns := s.maxConnections
 	durability := s.durability
+	preloadLibs := append([]string(nil), s.sharedPreloadLibs...)
+	customConf := append([]pgConfKV(nil), s.customConf...)
+	verToken := majorVersionToken(resolved.Version)
+	if verToken == "" {
+		verToken = majorVersionToken(s.version)
+	}
 	logger := s.logger
 	s.mu.RUnlock()
 
+	dynLibPath, extCtrlPath := s.overlayConfPaths(resolved, verToken)
 	confParams := pgConfParams{
-		Host:           opts.Host,
-		Port:           opts.Port,
-		SharedBuffers:  sharedBuf,
-		MaxConnections: maxConns,
-		Durability:     durability,
+		Host:                   opts.Host,
+		Port:                   opts.Port,
+		SharedBuffers:          sharedBuf,
+		MaxConnections:         maxConns,
+		Durability:             durability,
+		SharedPreloadLibraries: preloadLibs,
+		DynamicLibraryPath:     dynLibPath,
+		ExtensionControlPath:   extCtrlPath,
+		CustomConf:             customConf,
 	}
 
 	tlsEnabled, err := writeConfigFiles(activeDir, confParams, opts.TLSConfig)

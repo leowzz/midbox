@@ -12,6 +12,12 @@ import (
 	"github.com/leo/midbox/internal/fsutil"
 )
 
+// CloneDir recursively clones src into dst using filesystem CoW (APFS/reflink)
+// when supported, transparently falling back to a pure-Go recursive copy.
+func CloneDir(ctx context.Context, src, dst string) (string, error) {
+	return cloneDir(ctx, src, dst)
+}
+
 func cloneDir(ctx context.Context, src, dst string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err

@@ -19,28 +19,44 @@ func cmdLifecycle(action string, args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	var cf commonClientFlags
 	cf.register(fs)
+	var enabledOnly bool
+	if action == "start" {
+		fs.BoolVar(&enabledOnly, "enabled", false, "Start only services marked enabled in the target namespace")
+	}
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprintf(streams.out, `Usage: midbox %s <service|all> [service2 ...] [flags]
+		extraUsage := ""
+		extraFlag := ""
+		if action == "start" {
+			extraUsage = "|--enabled"
+			extraFlag = "  --enabled               Start only services marked enabled in the target namespace\n"
+		}
+		_, _ = fmt.Fprintf(streams.out, `Usage: midbox %s <service|all%s> [service2 ...] [flags]
 
 %s one or more middleware services (or 'all') in the target namespace.
 
 Flags:
-  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
+%s  --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
   --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
   --ns, --project <name>  Target namespace (env: MIDBOX_NS)
   --config <path>         Path to midbox.json (env: MIDBOX_CONFIG)
   --timeout <duration>    HTTP timeout (default 15s)
   --json                  Emit JSON output
-`, action, strings.ToUpper(action[:1])+action[1:])
+`, action, extraUsage, strings.ToUpper(action[:1])+action[1:], extraFlag)
 		return nil
 	}
 	if err != nil {
 		return usageError("%v", err)
 	}
-	if len(pos) == 0 {
+	if enabledOnly && len(pos) > 0 {
+		return usageError("cannot combine --enabled with explicit service arguments")
+	}
+	if !enabledOnly && len(pos) == 0 {
+		if action == "start" {
+			return usageError("usage: midbox start <service|all|--enabled> [service2 ...]")
+		}
 		return usageError("usage: midbox %s <service|all> [service2 ...]", action)
 	}
 
@@ -50,6 +66,21 @@ Flags:
 	}
 	ns := cf.resolveNS()
 	ctx := context.Background()
+
+	if enabledOnly {
+		res, err := api.StartEnabled(ctx, ns)
+		if err != nil {
+			return runtimeError("%v", err)
+		}
+		if errs, ok := res["errors"].(map[string]any); ok && len(errs) > 0 {
+			return runtimeError("some enabled services failed to start: %v", errs)
+		}
+		if cf.jsonOut {
+			return writePrettyJSON(streams.out, res)
+		}
+		_, _ = fmt.Fprintf(streams.out, "started enabled services (project=%v, started=%v)\n", res["project"], res["started"])
+		return nil
+	}
 
 	if len(pos) == 1 && pos[0] == "all" {
 		switch action {

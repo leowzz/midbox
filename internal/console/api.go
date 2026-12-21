@@ -62,12 +62,14 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	mux.HandleFunc("POST /api/projects", s.handleCreateProject)
 	mux.HandleFunc("PUT /api/projects/{name}", s.handleUpdateProject)
 	mux.HandleFunc("POST /api/projects/{name}/activate", s.handleActivateProject)
+	mux.HandleFunc("POST /api/projects/{name}/fork", s.handleForkProject)
 	mux.HandleFunc("DELETE /api/projects/{name}", s.handleDeleteProject)
 	mux.HandleFunc("DELETE /api/projects/orphaned-data/{name}", s.handleDeleteOrphanedProjectData)
 
 	// Services lifecycle & inspection
 	mux.HandleFunc("GET /api/services", s.handleListServices)
 	mux.HandleFunc("POST /api/services/start-all", s.handleStartAllServices)
+	mux.HandleFunc("POST /api/services/start-enabled", s.handleStartEnabledServices)
 	mux.HandleFunc("POST /api/services/stop-all", s.handleStopAllServices)
 	mux.HandleFunc("POST /api/services/{type}/start", s.handleStartService)
 	mux.HandleFunc("POST /api/services/{type}/stop", s.handleStopService)
@@ -163,6 +165,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Name            string   `json:"name"`
 		Description     string   `json:"description"`
 		Activate        bool     `json:"activate"`
+		Start           bool     `json:"start"`
 		EnabledServices []string `json:"enabled_services"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -177,6 +180,8 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Activate {
 		_ = s.supervisor.ActivateProject(r.Context(), name)
+	} else if body.Start {
+		_, _, _ = s.supervisor.StartEnabledServices(r.Context(), name)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"status": "created", "name": name})
 }

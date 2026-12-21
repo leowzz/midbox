@@ -90,7 +90,7 @@ func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version,
 		InstalledAt:  time.Now().UTC(),
 	}
 
-	resolved, err := m.stageAndSwap(ctx, parentDir, m.installDir(cacheDir, eng, major), jarPath, meta, SourceDownloaded)
+	resolved, err := m.stageAndSwap(ctx, cacheDir, parentDir, m.installDir(cacheDir, eng, major), jarPath, meta, SourceDownloaded)
 	if err != nil {
 		// If extraction failed (and wasn't merely context cancellation), discard the potentially
 		// corrupted partial archive so the next retry starts fresh cleanly.
@@ -149,10 +149,10 @@ func (m *Manager) ImportArchive(ctx context.Context, engine, version, archivePat
 		InstalledAt:  time.Now().UTC(),
 	}
 
-	return m.stageAndSwap(ctx, parentDir, m.installDir(m.cacheDir, eng, major), filepath.Clean(archivePath), meta, SourceCache)
+	return m.stageAndSwap(ctx, m.cacheDir, parentDir, m.installDir(m.cacheDir, eng, major), filepath.Clean(archivePath), meta, SourceCache)
 }
 
-func (m *Manager) stageAndSwap(ctx context.Context, parentDir, targetDir, archivePath string, meta installMeta, source string) (*Resolved, error) {
+func (m *Manager) stageAndSwap(ctx context.Context, cacheDir, parentDir, targetDir, archivePath string, meta installMeta, source string) (*Resolved, error) {
 	stagingDir, err := os.MkdirTemp(parentDir, ".staging-*")
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
@@ -183,6 +183,7 @@ func (m *Manager) stageAndSwap(ctx context.Context, parentDir, targetDir, archiv
 		return nil, err
 	}
 	cleanupStaging = false
+	_ = m.syncCachedRuntimeExtensions(cacheDir, meta.Engine, meta.MajorVersion)
 
 	return &Resolved{
 		Engine:      meta.Engine,

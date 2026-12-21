@@ -80,26 +80,32 @@ func TestMetaAndRegistration(t *testing.T) {
 	if !meta.AutoIncrementPortOnConflict {
 		t.Fatalf("expected AutoIncrementPortOnConflict=true on postgres meta")
 	}
-	if len(meta.Options) != 9 {
-		t.Fatalf("expected 9 options, got %d", len(meta.Options))
+	if len(meta.Options) != 12 {
+		t.Fatalf("expected 12 options, got %d", len(meta.Options))
 	}
-	var foundVersion, foundDownloadURL, foundDurability bool
+	var foundVersion, foundDownloadURL, foundDurability, foundExtensions, foundPreload, foundCustomConf bool
 	for _, opt := range meta.Options {
-		if opt.Key == "version" {
+		switch opt.Key {
+		case "version":
 			foundVersion = true
 			if !opt.AffectsDataDir || !opt.AutoSnapshotOnChange {
 				t.Fatalf("expected version option to set AffectsDataDir & AutoSnapshotOnChange, got %+v", opt)
 			}
-		}
-		if opt.Key == "download_url" {
+		case "download_url":
 			foundDownloadURL = true
-		}
-		if opt.Key == "durability" {
+		case "durability":
 			foundDurability = true
+		case "extensions":
+			foundExtensions = true
+		case "shared_preload_libraries":
+			foundPreload = true
+		case "custom_conf":
+			foundCustomConf = true
 		}
 	}
-	if !foundVersion || !foundDownloadURL || !foundDurability {
-		t.Fatalf("expected version, download_url and durability options, got version=%v download_url=%v durability=%v", foundVersion, foundDownloadURL, foundDurability)
+	if !foundVersion || !foundDownloadURL || !foundDurability || !foundExtensions || !foundPreload || !foundCustomConf {
+		t.Fatalf("missing expected options: version=%v download_url=%v durability=%v extensions=%v preload=%v custom_conf=%v",
+			foundVersion, foundDownloadURL, foundDurability, foundExtensions, foundPreload, foundCustomConf)
 	}
 }
 

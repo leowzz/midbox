@@ -35,13 +35,15 @@ func cmdRuntime(args []string, streams ioStreams) error {
 		return cmdRuntimeRemove(rest, streams)
 	case "compact":
 		return cmdRuntimeCompact(rest, streams)
+	case "ext", "extension", "extensions":
+		return cmdRuntimeExt(rest, streams)
 	default:
-		return usageError("unknown runtime subcommand %q (expected: list, status, install, import, remove, compact)", sub)
+		return usageError("unknown runtime subcommand %q (expected: list, status, install, import, remove, compact, ext)", sub)
 	}
 }
 
 func printRuntimeHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove|compact> [engine] [flags]
+	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove|compact|ext> [engine] [flags]
 
 Manage local managed native runtimes (e.g. PostgreSQL 18/17/16) directly on disk.
 Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR, MIDBOX_RUNTIME_BASE_URL).
@@ -59,6 +61,8 @@ Subcommands:
                                     Remove a cached runtime version from disk
   compact [engine] [--cache-dir <dir>] [--json]
                                     Deduplicate shared libraries and strip unused architectures in cache
+  ext <list|import|install|remove> [postgres] [flags]
+                                    Manage runtime extensions via the local overlay directory
 
 Examples:
   midbox runtime list

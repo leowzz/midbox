@@ -162,6 +162,8 @@ func cmdUp(args []string, streams ioStreams) error {
 	waitDur := fs.Duration("wait", 10*time.Second, "Maximum duration to wait for health readiness")
 	logFileFlag := fs.String("log-file", "", "Daemon log file path (default: <data_dir>/midbox.log)")
 	pidFileFlag := fs.String("pid-file", "", "PID metadata file path (default: <data_dir>/midbox.pid)")
+	ephemeralFlag := fs.Bool("ephemeral", false, "Run in an isolated temp workspace that auto-cleans on shutdown")
+	ownerPIDFlag := fs.Int("owner-pid", 0, "Shut down cleanly when the specified owner process exits")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -176,30 +178,83 @@ func cmdUp(args []string, streams ioStreams) error {
 		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
 	}
 
+	var configSet, dataSet, pidFileSet, addrSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "config":
+			configSet = true
+		case "data":
+			dataSet = true
+		case "pid-file":
+			pidFileSet = true
+		case "addr":
+			addrSet = true
+		}
+	})
+	if *ownerPIDFlag < 0 {
+		return usageError("invalid --owner-pid %d (must be >= 0)", *ownerPIDFlag)
+	}
+	if *ephemeralFlag && (configSet || dataSet || pidFileSet) {
+		return usageError("cannot combine --ephemeral with --config, --data, or --pid-file")
+	}
+
 	targetNS := strings.TrimSpace(*nsFlag)
 	if targetNS == "" {
 		targetNS = strings.TrimSpace(*projectFlag)
 	}
 
-	absConfig, err := filepath.Abs(*configPath)
-	if err != nil {
-		return runtimeError("resolve config path: %v", err)
-	}
-	resolvedData := resolveDataDir(*dataDir, absConfig)
-	pidFile := resolvePIDFile(*pidFileFlag, *dataDir, absConfig)
-	logFile := strings.TrimSpace(*logFileFlag)
-	if logFile == "" {
-		logFile = filepath.Join(resolvedData, "midbox.log")
-	} else if absLog, err := filepath.Abs(logFile); err == nil {
-		logFile = absLog
+	var (
+		absConfig       string
+		resolvedData    string
+		pidFile         string
+		logFile         string
+		effectiveAddr   string
+		cleanupDir      string
+		effectiveNoAuto = *noAutoStart
+	)
+	if *ephemeralFlag {
+		ws, err := prepareEphemeralWorkspace(*addrFlag)
+		if err != nil {
+			return runtimeError("%v", err)
+		}
+		absConfig = ws.ConfigPath
+		resolvedData = ws.DataDir
+		pidFile = ws.PIDFile
+		logFile = ws.LogFile
+		if strings.TrimSpace(*logFileFlag) != "" {
+			if absLog, err := filepath.Abs(*logFileFlag); err == nil {
+				logFile = absLog
+			} else {
+				logFile = *logFileFlag
+			}
+		}
+		effectiveAddr = ws.Addr
+		cleanupDir = ws.RootDir
+		effectiveNoAuto = true
+	} else {
+		absConfig, err = filepath.Abs(*configPath)
+		if err != nil {
+			return runtimeError("resolve config path: %v", err)
+		}
+		resolvedData = resolveDataDir(*dataDir, absConfig)
+		pidFile = resolvePIDFile(*pidFileFlag, *dataDir, absConfig)
+		logFile = strings.TrimSpace(*logFileFlag)
+		if logFile == "" {
+			logFile = filepath.Join(resolvedData, "midbox.log")
+		} else if absLog, err := filepath.Abs(logFile); err == nil {
+			logFile = absLog
+		}
+		if addrSet {
+			effectiveAddr = *addrFlag
+		}
 	}
 
-	baseURL, displayAddr := resolveConsoleAddr(*addrFlag, absConfig)
+	baseURL, displayAddr := resolveConsoleAddr(effectiveAddr, absConfig)
 	probeClient := newAPIClient(baseURL, displayAddr, 2*time.Second)
 
 	// 1. Reuse already-running healthy MidBox on target addr instead of failing with address-in-use.
 	probeCtx, cancelProbe := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	alreadyHealthy := probeClient.Health(probeCtx) == nil
+	alreadyHealthy := !*ephemeralFlag && probeClient.Health(probeCtx) == nil
 	cancelProbe()
 
 	if alreadyHealthy {
@@ -291,14 +346,14 @@ func cmdUp(args []string, streams ioStreams) error {
 	if ownsPIDFile {
 		serveArgs = append(serveArgs, "--pid-file", pidFile)
 	}
-	listenAddr := strings.TrimSpace(*addrFlag)
+	listenAddr := strings.TrimSpace(effectiveAddr)
 	if listenAddr == "" {
 		listenAddr = strings.TrimSpace(os.Getenv("MIDBOX_ADDR"))
 	}
 	if listenAddr != "" {
 		serveArgs = append(serveArgs, "--addr", stripURLScheme(listenAddr))
 	}
-	if *dataDir != "" {
+	if *dataDir != "" || *ephemeralFlag {
 		serveArgs = append(serveArgs, "--data", resolvedData)
 	}
 	if targetNS != "" {
@@ -307,8 +362,14 @@ func cmdUp(args []string, streams ioStreams) error {
 	if *enableOnly != "" {
 		serveArgs = append(serveArgs, "--enable", *enableOnly)
 	}
-	if *noAutoStart {
+	if effectiveNoAuto {
 		serveArgs = append(serveArgs, "--no-autostart")
+	}
+	if *ownerPIDFlag > 0 {
+		serveArgs = append(serveArgs, "--owner-pid", fmt.Sprintf("%d", *ownerPIDFlag))
+	}
+	if cleanupDir != "" {
+		serveArgs = append(serveArgs, "--cleanup-dir", cleanupDir)
 	}
 	if *webDir != "" {
 		serveArgs = append(serveArgs, "--web-dir", *webDir)
@@ -366,7 +427,7 @@ func cmdUp(args []string, streams ioStreams) error {
 		if err == nil {
 			// Detach from child wait goroutine; child lives independently.
 			api := newAPIClient(baseURL, displayAddr, 15*time.Second)
-			return printUpResult(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, reportedPIDFile, false, targetNS)
+			return printUpResultWithMeta(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, reportedPIDFile, false, targetNS, *ephemeralFlag, absConfig, resolvedData, *ownerPIDFlag)
 		}
 
 		select {
@@ -397,12 +458,20 @@ type upResult struct {
 	ConsoleURL     string                 `json:"console_url"`
 	LogFile        string                 `json:"log_file"`
 	PIDFile        string                 `json:"pid_file"`
+	ConfigPath     string                 `json:"config_path,omitempty"`
+	DataDir        string                 `json:"data_dir,omitempty"`
+	Ephemeral      bool                   `json:"ephemeral,omitempty"`
+	OwnerPID       int                    `json:"owner_pid,omitempty"`
 	AlreadyRunning bool                   `json:"already_running"`
 	ActiveProject  string                 `json:"active_project"`
 	Services       []core.ServiceSnapshot `json:"services"`
 }
 
 func printUpResult(ctx context.Context, api *apiClient, streams ioStreams, jsonOut bool, pid int, addr, consoleURL, logFile, pidFile string, alreadyRunning bool, ns string) error {
+	return printUpResultWithMeta(ctx, api, streams, jsonOut, pid, addr, consoleURL, logFile, pidFile, alreadyRunning, ns, false, "", "", 0)
+}
+
+func printUpResultWithMeta(ctx context.Context, api *apiClient, streams ioStreams, jsonOut bool, pid int, addr, consoleURL, logFile, pidFile string, alreadyRunning bool, ns string, ephemeral bool, configPath, dataDir string, ownerPID int) error {
 	ov, err := api.Overview(ctx)
 	if err != nil {
 		return runtimeError("fetch overview after startup: %v", err)
@@ -422,6 +491,10 @@ func printUpResult(ctx context.Context, api *apiClient, streams ioStreams, jsonO
 		ConsoleURL:     consoleURL,
 		LogFile:        logFile,
 		PIDFile:        pidFile,
+		ConfigPath:     configPath,
+		DataDir:        dataDir,
+		Ephemeral:      ephemeral,
+		OwnerPID:       ownerPID,
 		AlreadyRunning: alreadyRunning,
 		ActiveProject:  ov.ActiveProject,
 		Services:       svcResp.Services,
@@ -472,6 +545,8 @@ Flags:
   --wait <duration>       Wait timeout for /api/health (default 10s)
   --log-file <path>       Daemon log file (default <data_dir>/midbox.log)
   --pid-file <path>       PID metadata file (default <data_dir>/midbox.pid)
+  --ephemeral             Start in an isolated temp workspace (auto-free port, auto-cleanup on exit)
+  --owner-pid <pid>       Shut down cleanly when the specified owner process exits
   --json                  Emit JSON output
 `)
 }

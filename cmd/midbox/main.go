@@ -189,8 +189,17 @@ func runCLI(args []string, streams ioStreams) int {
 		return exitOK
 	}
 
-	// Preserve backwards-compatibility: `midbox --addr ... --enable ...` runs `serve`.
+	// Preserve backwards-compatibility for `midbox --addr ... --enable ...`,
+	// while hoisting leading global client flags before known subcommands
+	// (e.g. `midbox --addr 127.0.0.1:20489 pg "SELECT 1"`).
 	if strings.HasPrefix(first, "-") {
+		if hoistedCmd, hoistedArgs, ok := hoistLeadingGlobalFlags(args); ok {
+			if err := dispatchCommand(hoistedCmd, hoistedArgs, streams); err != nil {
+				writeErrorOutput(streams.err, wantsJSON(hoistedCmd, hoistedArgs), err)
+				return exitCodeForError(err)
+			}
+			return exitOK
+		}
 		if err := cmdServe(args, streams); err != nil {
 			writeErrorOutput(streams.err, wantsJSON("serve", args), err)
 			return exitCodeForError(err)
@@ -398,6 +407,8 @@ func cmdServe(args []string, streams ioStreams) error {
 	noAutoStart := fs.Bool("no-autostart", false, "Start only the console without auto-starting configured middlewares")
 	webDir := fs.String("web-dir", "", "Serve console web assets from a local directory instead of embedded files (dev mode)")
 	pidFileFlag := fs.String("pid-file", "", "Optional PID metadata file path (default: <data_dir>/midbox.pid)")
+	ownerPIDFlag := fs.Int("owner-pid", 0, "Optional parent PID to watch; shuts down cleanly when owner exits")
+	cleanupDirFlag := fs.String("cleanup-dir", "", "Optional ephemeral temp directory (midbox-ephemeral-*) to delete on shutdown")
 	tokenFlag := fs.String("token", "", "Optional Bearer/X-Midbox-Token required by console /api/* endpoints (env: MIDBOX_CONSOLE_TOKEN)")
 	debug := fs.Bool("debug", false, "Enable debug level logging")
 
@@ -496,6 +507,15 @@ func cmdServe(args []string, streams ioStreams) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	stopWatchdog := startOwnerPIDWatchdog(*ownerPIDFlag, stop, logger)
+	defer stopWatchdog()
+
+	if cleanupDir := strings.TrimSpace(*cleanupDirFlag); cleanupDir != "" && isSafeEphemeralCleanupDir(cleanupDir) {
+		defer func() {
+			_ = os.RemoveAll(cleanupDir)
+		}()
+	}
+
 	if *enableOnly != "" {
 		active := cfg.ActiveProject
 		for _, svc := range splitCSV(*enableOnly) {
@@ -585,6 +605,8 @@ Flags:
   --no-autostart          Start only the console without auto-starting configured middlewares
   --web-dir <dir>         Serve console web assets from a local directory (dev mode)
   --pid-file <path>       Override PID file location (default: <data_dir>/midbox.pid)
+  --owner-pid <pid>       Shut down cleanly when the specified owner process exits
+  --cleanup-dir <dir>     Remove an ephemeral workspace dir (midbox-ephemeral-*) after shutdown
   --token <secret>        Require Bearer/X-Midbox-Token for console /api/* (env: MIDBOX_CONSOLE_TOKEN)
   --debug                 Enable debug level logging
 `)

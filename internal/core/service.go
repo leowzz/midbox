@@ -161,5 +161,30 @@ type StartupCacheDiscarder interface {
 	DiscardStartupCache(dataDir string, opts map[string]any) error
 }
 
+// ForkRequest describes a cross-namespace data fork operation for one service.
+type ForkRequest struct {
+	SrcDataDir   string
+	SrcOpts      map[string]any
+	SnapshotName string // optional; empty means fork live/active state
+	DstDataDir   string
+	DstOpts      map[string]any
+}
+
+// ForkResult summarizes the outcome of Forkable.ForkFrom for one service.
+type ForkResult struct {
+	CloneMode      string `json:"clone_mode,omitempty"`
+	SourceSnapshot string `json:"source_snapshot,omitempty"`
+	LocalSnapshot  string `json:"local_snapshot,omitempty"`
+	SizeBytes      int64  `json:"size_bytes,omitempty"`
+	Skipped        bool   `json:"skipped,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// Forkable is an optional interface implemented by services capable of cloning
+// a snapshot or active state into another namespace's data directory.
+type Forkable interface {
+	ForkFrom(ctx context.Context, req ForkRequest) (ForkResult, error)
+}
+
 // Factory constructs a fresh instance of a middleware service.
 type Factory func() Service
