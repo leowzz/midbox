@@ -2,11 +2,11 @@
 
 **简体中文** | [English](./README.en.md)
 
-**一个单文件 Go 二进制，内置 12 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
+**一个单文件 Go 二进制，内置 13 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
 
-**16.1 MiB 单文件（零 CGO）** · **11 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
+**16.1 MiB 单文件（零 CGO）** · **12 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox 统一控制台与自监控面板" width="100%" />
@@ -33,9 +33,9 @@ MidBox 的目标是将「写代码之前先运维一排基础设施」的成本�
 
 ---
 
-## 内置中间件（12 款）
+## 内置中间件（13 款）
 
-MidBox 采用双引擎范式：**11 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **1 款托管原生内核引擎**（`postgres`，独立缓存官方二进制并集成 CoW 秒级快照）。全部 12 款均支持**同端口明文与 SSL/TLS 自动识别**。
+MidBox 采用双引擎范式：**12 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **1 款托管原生内核引擎**（`postgres`，独立缓存官方二进制并集成 CoW 秒级快照）。全部 13 款均支持**同端口明文与 SSL/TLS 自动识别**。
 
 | 中间件 | 默认端口 | 协议与核心能力 | 存储与持久化 | 控制台工作台 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -47,6 +47,7 @@ MidBox 采用双引擎范式：**11 款进程内纯 Go 引擎**（零外部依�
 | **MQTT Broker**（`mqtt`） | `:1883` | MQTT v3.1.1 & v5.0（TCP / `mqtts` / WS `/mqtt` / `wss`） | Topic Trie + `retained.json` & `sessions.json` | Live Stream / Retained / Clients |
 | **SMTP Mail Catcher**（`smtp`） | `:1025` | SMTP / ESMTP（宽松 `AUTH` / 隐式 SMTPS / `STARTTLS`） | 原子 `.eml` 文件 + `index.jsonl` | Inbox（HTML/文本/附件/OTP）/ Send Test |
 | **Webhook Catcher**（`webhook`） | `:9789` | HTTP / HTTPS（路径规则 / 故障注入 / Targets 自动转发） | `bodies/*.bin` + `index.jsonl` + `rules.json` + `targets.json` | Requests / Targets / Rules / Replay |
+| **LLM Replay Proxy**（`llmproxy`） | `:20490` | HTTP / HTTPS / WS / WSS（SSE 实时流式透传 / WS 双向帧录放 / 凭据脱敏） | `cassettes/<sha256>.json`（规范化哈希命中） | Cassettes（三列同屏） / Mode 热切 / Quick Start |
 | **RabbitMQ**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms/`amqps`） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish |
 | **NATS**（`nats`） | `:4222` | Core NATS + JetStream（Streams / Consumers / KV / 原地 TLS） | Subject Trie + `history.jsonl` + `jetstream/` 持久化流 | Live Stream / Subscriptions / Clients |
 | **OTLP Telemetry**（`otlp`） | `:4318`<br>`:4317` | OTLP HTTP & gRPC + Prom Remote Write + Loki Push | 紧凑有界环形存储 + `traces`/`metrics`/`logs.jsonl` + 自监控 | Traces Waterfall / Metrics / Logs |
@@ -76,7 +77,7 @@ make build
 ./dist/midbox serve
 
 # 指定启用多个中间件
-./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,rabbitmq,nats,otlp
+./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,llmproxy,rabbitmq,nats,otlp
 
 # 仅启动控制面，按需在控制台手动开启中间件
 ./dist/midbox serve --no-autostart
@@ -120,9 +121,11 @@ eval "$(./dist/midbox env --format export)"
 ./dist/midbox snapshot apply postgres before-mig    # 亚秒级 CoW 回滚（自动留存 _last）
 ./dist/midbox runtime status postgres --version 18
 ./dist/midbox mail otp                              # 提取最近邮件里的验证码
-./dist/midbox webhook target add local http://127.0.0.1:8080 --prefix /hooks --auto-forward
+./dist/midbox webhook target add --name local --url http://127.0.0.1:8080 --path /hooks --auto-forward
 ./dist/midbox webhook wait --path /hooks/orders     # 阻塞等待匹配的 HTTP/HTTPS 回调
 ./dist/midbox webhook replay last                   # 一键重放到映射/默认目标
+./dist/midbox config set llmproxy --set upstream_url=https://api.openai.com --set mode=auto --enable
+./dist/midbox inspect llmproxy set_mode --param mode=replay  # 热切纯离线 Cassette 回放
 ./dist/midbox otlp traces --status error --json     # 排查错误链路与日志
 ./dist/midbox inspect kafka topics --ns default
 
@@ -152,12 +155,13 @@ internal/services/
   ├── mqtt/                 MQTT v3.1.1 & v5.0 / TCP & WS / Topic Trie / 持久会话
   ├── smtp/                 SMTP & ESMTP / 隐式 SMTPS & STARTTLS / MIME / OTP 提取
   ├── webhook/              HTTP & HTTPS 捕获 / 路径规则与故障注入 / Targets 自动转发 / Replay
+  ├── llmproxy/             HTTP / SSE 实时流式透传 + WS/WSS 双向帧录放 + 凭据自动脱敏 / 离线回放
   ├── rabbitmq/             AMQP 0-9-1 / Exchange & Queue / QoS / DLX / Confirms / WAL
   ├── nats/                 Core NATS + JetStream (Streams / Consumers / KV) / 原地 TLS
   ├── otlp/                 OTLP HTTP & gRPC / Prom Remote Write / Loki Push / 紧凑环形存储 / 自监控
   └── postgres/             托管原生 PG 16/17/18 / 纯 Go Wire v3 客户端 / CoW 快照
 web/src/workbenches/        按引擎懒加载的统一控制台工作台 (React 19 + TypeScript + Vite)
-test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 12 款中间件)
+test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 13 款中间件)
 docs/                       能力矩阵、基准报告、PostgreSQL 指南与冒烟测试规范
 ```
 
@@ -167,7 +171,7 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 
 | 文档 | 内容摘要 |
 | :--- | :--- |
-| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 12 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
+| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 13 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
 | [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 16.1 MiB 单文件冷/热启动与 OS RSS 实测、12 款引擎微基准与线协议压测、容量规划建议 |
 | [**PostgreSQL 运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md) | PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照回滚、多命名空间自动递增端口 |
 | [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md) | 四层验证与门禁命令、各中间件端到端覆盖矩阵与新增引擎准入清单 |
@@ -179,7 +183,7 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 ```bash
 make harness          # 完整工程门禁：文件行数 / 架构边界 / go vet / 跨平台编译 / 前端类型检查
 make test-unit        # 纯离线 Go 单元测试（-race）
-make smoke-embedded   # 11 款纯 Go 内置引擎端到端冒烟测试（离线、< 10s）
+make smoke-embedded   # 12 款纯 Go 内置引擎端到端冒烟测试（离线、< 10s）
 make smoke-native     # 托管原生 PostgreSQL 端到端冒烟测试（强制 MIDBOX_REQUIRE_NATIVE_PG=1）
 make smoke-svc SVC=Kafka  # 运行单个中间件冒烟测试
 make bench            # 运行全部 12 款中间件 Go 基准压测

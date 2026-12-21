@@ -1,11 +1,11 @@
 # MidBox 中间件能力矩阵与兼容边界
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **12 款中间件**（11 款进程内纯 Go 引擎 + 托管原生 PostgreSQL）与对应官方组件做横向对比，明确标注每项能力的 **支持 / 部分支持 / 不支持** 状态与未支持时的协议返回行为，便于在本机开发、内网联调与 CI 集成测试中快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **13 款中间件**（12 款进程内纯 Go 引擎 + 托管原生 PostgreSQL）与对应官方组件做横向对比，明确标注每项能力的 **支持 / 部分支持 / 不支持** 状态与未支持时的协议返回行为，便于在本机开发、内网联调与 CI 集成测试中快速评估兼容性。
 
 > **设计前提（内网 Dev 零鉴权 + 同端口自动 TLS）**
-> MidBox 仅面向本机与内网开发环境，**严禁暴露公网或用于生产**。全部 12 款中间件与控制面均不做鉴权校验，直接放行任意密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 或 AMQP vhost，同时在**同一端口**自动识别明文与 SSL/TLS。替换开发组件时只需改 `host:port`，业务侧认证与 TLS 配置可原样保留。
+> MidBox 仅面向本机与内网开发环境，**严禁暴露公网或用于生产**。全部 13 款中间件与控制面均不做鉴权校验，直接放行任意密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 或 AMQP vhost，同时在**同一端口**自动识别明文与 SSL/TLS。替换开发组件时只需改 `host:port`，业务侧认证与 TLS 配置可原样保留。
 
-**快速导航**：[全局横向速览](#全局横向速览) · [全局通用边界](#全局通用边界) · [1. Redis](#1-redis) · [2. Kafka](#2-kafka) · [3. Elasticsearch](#3-elasticsearch) · [4. MongoDB](#4-mongodb) · [5. S3](#5-s3-storage) · [6. MQTT](#6-mqtt-broker) · [7. SMTP](#7-smtp-mail-catcher) · [8. RabbitMQ](#8-rabbitmq) · [9. NATS](#9-nats) · [10. OTLP](#10-otlp-telemetry) · [11. PostgreSQL](#11-postgresql) · [12. Webhook](#12-webhook-catcher) · [选型建议](#快速选型建议)
+**快速导航**：[全局横向速览](#全局横向速览) · [全局通用边界](#全局通用边界) · [1. Redis](#1-redis) · [2. Kafka](#2-kafka) · [3. Elasticsearch](#3-elasticsearch) · [4. MongoDB](#4-mongodb) · [5. S3](#5-s3-storage) · [6. MQTT](#6-mqtt-broker) · [7. SMTP](#7-smtp-mail-catcher) · [8. RabbitMQ](#8-rabbitmq) · [9. NATS](#9-nats) · [10. OTLP](#10-otlp-telemetry) · [11. PostgreSQL](#11-postgresql) · [12. Webhook](#12-webhook-catcher) · [13. LLM Replay Proxy](#13-llm-replay-proxy) · [选型建议](#快速选型建议)
 
 ## 状态图例
 
@@ -34,14 +34,15 @@
 | **OTLP Telemetry**（`otlp`） | OpenTelemetry Collector + Prom / Loki | `:4318`（HTTP）<br>`:4317`（gRPC） | OTLP HTTP & gRPC（h2c/TLS）+ Prom Remote Write + Loki Push | 紧凑有界环形存储 + JSONL WAL | OTel SDK、Prometheus、Promtail/Alloy、`curl` | OTLP/HTTP `/v1/{traces,metrics,logs}`、OTLP/gRPC `:4317`、Prom Remote Write、Loki Push（JSON & Snappy Protobuf）及零开销自监控；无 PromQL/TraceQL/LogQL、外部导出管线 |
 | **PostgreSQL**（`postgres`） | PostgreSQL 16 / 17 / 18（托管原生） | `:5432` | PG Wire v3（明文 + `SSLRequest` TLS） | 原生 PGDATA + CoW 快照（APFS/reflink） | `psql`、`pgx`、`lib/pq`、`psycopg`、`pg`、JDBC | 100% 原生 SQL/JSONB/事务/外键/索引 + `trust` 零鉴权 + 同端口 SSL/TLS + 亚秒级 CoW 快照与回滚（`clean`/`_last`）；单节点开发态，需本地或自动缓存 PG 运行时 |
 | **Webhook Catcher**（`webhook`） | Webhook.site / RequestBin / Beeceptor | `:9789` | HTTP/1.1 & HTTPS | `bodies/*.bin` + `index.jsonl` + `rules.json` + `targets.json` | `curl`、`fetch`、`net/http`、`requests`、`midbox webhook` | 零配置全量捕获、路径规则（状态码/延迟/`fail_first_n`/Challenge 回显）、持久化 Targets 路径映射与自动转发、签名诊断、一键重放与 `webhook wait`；无公网隧道与重型脚本编排 |
+| **LLM Replay Proxy**（`llmproxy`） | VCR / Hoverfly / WireMock（LLM 录放） | `:20490` | HTTP/1.1 & HTTPS & WS / WSS（RFC 6455） | `cassettes/<sha256>.json` | OpenAI / Anthropic / Gemini SDK、`curl`、标准 WS 客户端 | 协议无关透传（`/v1/chat/completions`、`/v1/responses`、`/v1/messages` 等）、32 KiB 零缓冲 SSE 流式透传、WS 双向帧录放与离线逐轮回放、自动凭据脱敏、`auto/record/replay` 热切；不做模糊语义匹配、gRPC 双向流与生产路由限流 |
 
 ### 全局通用边界
 
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **分布式集群 / 主从复制 / HA** | 分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
-| **TLS / SSL 同端口自动识别** | 独立 TLS 端口与证书配置 | **✅ 已支持** | **全部 12 款引擎与 Console 均支持明文 + SSL/TLS 同端口共存**：<br>• 9 款客户端先发包协议（Redis / Kafka / ES / MongoDB / S3 / MQTT 含 WS / Webhook / RabbitMQ / OTLP HTTP & gRPC）及 Console 自动嗅探 TLS ClientHello；<br>• PostgreSQL 通过 `SSLRequest` 协商、NATS 宣告 `tls_available: true` 原地升级、SMTP 同端口支持隐式 SMTPS 与 `STARTTLS`；<br>• 默认在 `<data_dir>/_tls/ca.crt` 持久化本地 Dev Root CA（可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书，支持自定义 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行 |
-| **鉴权 / 认证 / ACL** | 密码、Token、SigV4、SASL、RBAC/ACL | **🟡 宽松直通** | 全部 12 款中间件与控制面均不做鉴权校验，直接放行任意凭据。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
+| **TLS / SSL 同端口自动识别** | 独立 TLS 端口与证书配置 | **✅ 已支持** | **全部 13 款引擎与 Console 均支持明文 + SSL/TLS 同端口共存**：<br>• 10 款客户端先发包协议（Redis / Kafka / ES / MongoDB / S3 / MQTT 含 WS / Webhook / LLM Replay Proxy 含 WS / RabbitMQ / OTLP HTTP & gRPC）及 Console 自动嗅探 TLS ClientHello；<br>• PostgreSQL 通过 `SSLRequest` 协商、NATS 宣告 `tls_available: true` 原地升级、SMTP 同端口支持隐式 SMTPS 与 `STARTTLS`；<br>• 默认在 `<data_dir>/_tls/ca.crt` 持久化本地 Dev Root CA（可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书，支持自定义 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行 |
+| **鉴权 / 认证 / ACL** | 密码、Token、SigV4、SASL、RBAC/ACL | **🟡 宽松直通** | 全部 13 款中间件与控制面均不做鉴权校验，直接放行任意凭据。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
 | **数据隔离与目录备份** | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷贝目录即可完整备份 |
 
 ---
@@ -267,7 +268,28 @@
 
 ---
 
+## 13. LLM Replay Proxy
+
+- **服务标识与对标**：`llmproxy` · 面向 AI Agent 评测与离线回归的确定性 HTTP / SSE / WebSocket 录放代理 · 默认 `127.0.0.1:20490`（同端口自动支持明文 HTTP/WS 与 HTTPS/WSS，复用 Dev Root CA）
+- **配置参数（`Options`）**：`mode`（`auto`/`record`/`replay`，默认 `auto`）、`upstream_url`（string，支持 `http://`/`https://`/`ws://`/`wss://`，默认空）、`upstream_timeout_sec`（int `5-600`，默认 `120`）、`redact_headers`（string，默认 `Authorization,Proxy-Authorization,X-Api-Key,Api-Key,Cookie,Set-Cookie`）、`allow_insecure_tls`（bool，默认 `false`）
+- **环境变量导出**：`LLMPROXY_HOST`、`LLMPROXY_PORT`、`LLMPROXY_URL`、`LLMPROXY_OPENAI_BASE_URL`（`http://<host>:<port>/v1`）
+- **控制台工作台（`llmproxy`）**：录制条目（`SplitBrowser` + 响应式三列同屏展示请求体 / 响应体 / 脱敏请求与响应头、顶部 `auto`/`record`/`replay` 热切、复制 Key/cURL、发测试请求抽屉、`seed_demo` 与删除/清空）与 Quick Start（实时命中率指标、`curl`/Python OpenAI SDK/`midbox.yaml`/CLI 接入片段）
+
+> **与 `webhook` 的职责划分**：`webhook` 面向回调抓包、路径规则、故障注入与“把旧请求重发给下游”；`llmproxy` 面向**确定性离线回放（不调上游、零费用、自动脱敏凭据）**，两者独立解耦、互不替代。
+
+| 能力模块 | 常见 LLM 网关 / 录放代理能力 | 状态 | 已实现范围 / 边界与不支持说明 |
+| :--- | :--- | :--- | :--- |
+| **HTTP / HTTPS 协议无关透传** | OpenAI `/v1/chat/completions`、`/v1/responses`、`/v1/embeddings`、Anthropic `/v1/messages`、Gemini、自定义 REST 与二进制响应 | **✅ 已支持** | ✅ 不限制路径与 JSON Schema，任意 Method / Path / Query / Body 原样转发；响应体以原始字节 Base64 落盘并原样回放（支持 JSON、SSE、图片/音频等二进制）；`/v1/responses` 等带 `previous_response_id` 的链式调用只要首轮回放返回相同 ID，后续轮次即可稳定命中 |
+| **SSE / Chunked 实时流式透传** | 边收边推（低 TTFT）、中途断流保护 | **✅ 已支持** | ✅ 录制时收到上游响应头后立即写回客户端，按 32 KiB 分块读取并逐块 `http.Flusher.Flush()`，同时旁路缓冲落盘，不拖慢首字耗时（TTFT）；若流中途出错或被客户端取消未读至 `EOF`，不写入半截脏 Cassette |
+| **WebSocket（`ws://` / `wss://`）双向录放** | OpenAI Realtime API、语音/流式双向会话录制与离线回放 | **🟡 部分支持** | ✅ 完整纯 Go RFC 6455 实现：识别 `Upgrade: websocket`，透明握手并支持上游 `ws://` 与 TLS `wss://`，实时双向转发文本/二进制/`Ping`/`Pong`/`Close` 帧并记录带时间戳的完整消息序列；离线 `replay` 模式下本地完成 `101` 握手并按录制轮次逐轮交互回放（支持服务端先推 greeting 与透明应答 `Ping`）<br>⚠️ 为保证帧内容可读且确定性回放，握手时主动剥离 `Sec-WebSocket-Extensions`（不协商 `permessage-deflate` 压缩） |
+| **确定性缓存键与热切模式** | `auto` / `record` / `replay` 切换、忽略 Header 与 JSON 键顺序 | **✅ 已支持** | ✅ HTTP 缓存键为 `SHA-256(METHOD + path + sorted_query + canonical_sorted_JSON_body)`，WS 缓存键为 `SHA-256("WS" + path + sorted_query)`；忽略全部请求头（含 `Authorization`）与 JSON 键序/空白，回放时可传任意假 Key；支持控制台与 `midbox inspect llmproxy set_mode` 运行时热切模式；`auto` 模式下 `upstream_url` 留空亦可正常启动（命中回放、未命中返 `502`）<br>⚠️ 若业务请求体包含动态时间戳、随机 UUID / `request_id` / `tool_call_id`，会导致哈希变化而未命中（评测需固定种子/时钟） |
+| **凭据脱敏与世界快照联动** | 敏感头自动打码、随快照/Fork 隔离复制 | **✅ 已支持** | ✅ 落盘前自动将 `Authorization`、`Proxy-Authorization`、`X-Api-Key`、`Api-Key`、`Cookie`、`Set-Cookie` 及自定义 `redact_headers` 替换为 `[REDACTED]`（不写入明文密钥）；Cassette 存于 `<DataDir>/cassettes/`，自动纳入 `midbox snapshot world`、`ns fork`、`snapshot export/import` 与 `diff` |
+| **文件上传（`multipart/form-data`）回放** | Whisper 语音转写、`/v1/files` 上传 | **🟡 部分支持** | ✅ 在线透传与录制可正常工作<br>❌ 客户端每次随机生成的 `multipart boundary` 会导致非 JSON 请求体原始字节哈希变化，再次请求时回放容易 miss |
+| **高级路由、模糊匹配与 gRPC** | 语义/模板模糊命中、多上游负载均衡、限流计费、HTTP/2 双向 gRPC | **❌ 不支持** | 刻意不做生产 LLM 网关能力：每实例单 `upstream_url`，仅做精确规范化 SHA-256 命中，不支持 HTTP/2 gRPC 双向流、语义相似匹配、密钥池轮询与生产级限流计费 |
+
+---
+
 ## 快速选型建议
 
-- **放心直接使用 MidBox**：本机与内网开发环境联调（仅改 `host:port` 即可替代现有开发组件，业务认证与 TLS 配置零修改）、CI/CD 集成测试（免 Docker、亚秒级全开冷启动）、原型与本地演示。
-- **请切回官方组件**：任何公网暴露或生产环境；需要真实身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS 校验）；跨节点高可用、主从复制或自动故障转移；或强依赖特定引擎高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继、RabbitMQ AMQP 1.0/Quorum/Streams、NATS Object Store/多副本 Raft、OTLP PromQL/TraceQL/LogQL）。
+- **放心直接使用 MidBox**：本机与内网开发环境联调（仅改 `host:port` 即可替代现有开发组件，业务认证与 TLS 配置零修改）、CI/CD 集成测试与 AI Agent 评测（免 Docker、亚秒级全开冷启动、世界状态快照与 `llmproxy` 离线确定性回放）、原型与本地演示。
+- **请切回官方组件**：任何公网暴露或生产环境；需要真实身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS 校验）；跨节点高可用、主从复制或自动故障转移；或强依赖特定引擎高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继、RabbitMQ AMQP 1.0/Quorum/Streams、NATS Object Store/多副本 Raft、OTLP PromQL/TraceQL/LogQL、或生产级 LLM 多上游路由/限流/gRPC 双向流网关）。

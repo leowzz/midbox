@@ -2,9 +2,9 @@
 
 [简体中文](./README.md) | **English**
 
-**A single-binary Go executable bundling 12 real wire-protocol middlewares and a unified web console — replace your local and CI Docker middleware stack with one binary.**
+**A single-binary Go executable bundling 13 real wire-protocol middlewares and a unified web console — replace your local and CI Docker middleware stack with one binary.**
 
-**16.1 MiB Single Binary (Zero CGO)** · **11 Embedded Pure-Go Engines + Managed Native PostgreSQL** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace Isolation** · **Agent-Friendly CLI**
+**16.1 MiB Single Binary (Zero CGO)** · **12 Embedded Pure-Go Engines + Managed Native PostgreSQL** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace Isolation** · **Agent-Friendly CLI**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox Unified Console and Self-Monitoring Dashboard" width="100%" />
@@ -31,9 +31,9 @@ MidBox eliminates the friction of spinning up and maintaining a fleet of local i
 
 ---
 
-## Built-In Middlewares (12)
+## Built-In Middlewares (13)
 
-MidBox uses a dual-engine architecture: **11 in-process pure-Go engines** (zero external binaries, millisecond startup/shutdown) + **1 managed native kernel engine** (`postgres`, caching official binaries separately with instant CoW snapshots). All 12 engines support **automatic plaintext and SSL/TLS detection on the same port**.
+MidBox uses a dual-engine architecture: **12 in-process pure-Go engines** (zero external binaries, millisecond startup/shutdown) + **1 managed native kernel engine** (`postgres`, caching official binaries separately with instant CoW snapshots). All 13 engines support **automatic plaintext and SSL/TLS detection on the same port**.
 
 | Middleware | Default Port | Protocol & Core Capabilities | Storage & Persistence | Console Workbench |
 | :--- | :--- | :--- | :--- | :--- |
@@ -45,6 +45,7 @@ MidBox uses a dual-engine architecture: **11 in-process pure-Go engines** (zero 
 | **MQTT Broker** (`mqtt`) | `:1883` | MQTT v3.1.1 & v5.0 (TCP / `mqtts` / WS `/mqtt` / `wss`) | Topic Trie + `retained.json` & `sessions.json` | Live Stream / Retained / Clients |
 | **SMTP Mail Catcher** (`smtp`) | `:1025` | SMTP / ESMTP (permissive `AUTH` / implicit SMTPS / `STARTTLS`) | Atomic `.eml` files + `index.jsonl` | Inbox (HTML/Text/Attachments/OTP) / Send Test |
 | **Webhook Catcher** (`webhook`) | `:9789` | HTTP / HTTPS (path rules / fault injection / auto-forwarding targets) | `bodies/*.bin` + `index.jsonl` + `rules.json` + `targets.json` | Requests / Targets / Rules / Replay |
+| **LLM Replay Proxy** (`llmproxy`) | `:20490` | HTTP / HTTPS / WS / WSS (real-time SSE streaming passthrough / WS frame replay / credential redaction) | `cassettes/<sha256>.json` (canonical request hash) | Cassettes (3-column) / Hot Mode Switch / Quick Start |
 | **RabbitMQ** (`rabbitmq`) | `:5672` | AMQP 0-9-1 (Exchange/Queue/QoS/DLX/Confirms/`amqps`) | `topology.json` + segmented WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish |
 | **NATS** (`nats`) | `:4222` | Core NATS + JetStream (Streams / Consumers / KV / in-place TLS) | Subject Trie + `history.jsonl` + `jetstream/` persistent streams | Live Stream / Subscriptions / Clients |
 | **OTLP Telemetry** (`otlp`) | `:4318`<br>`:4317` | OTLP HTTP & gRPC + Prom Remote Write + Loki Push | Compact bounded ring storage + `traces`/`metrics`/`logs.jsonl` + self-monitoring | Traces Waterfall / Metrics / Logs |
@@ -74,7 +75,7 @@ make build
 ./dist/midbox serve
 
 # Enable specific middlewares immediately
-./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,rabbitmq,nats,otlp
+./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,llmproxy,rabbitmq,nats,otlp
 
 # Start only the control plane and toggle middlewares manually from the Web UI
 ./dist/midbox serve --no-autostart
@@ -118,9 +119,11 @@ eval "$(./dist/midbox env --format export)"
 ./dist/midbox snapshot apply postgres before-mig    # Sub-second CoW rollback (auto-saves _last)
 ./dist/midbox runtime status postgres --version 18
 ./dist/midbox mail otp                              # Extract verification code from recent emails
-./dist/midbox webhook target add local http://127.0.0.1:8080 --prefix /hooks --auto-forward
+./dist/midbox webhook target add --name local --url http://127.0.0.1:8080 --path /hooks --auto-forward
 ./dist/midbox webhook wait --path /hooks/orders     # Block until a matching HTTP/HTTPS callback arrives
 ./dist/midbox webhook replay last                   # Replay to mapped or default downstream target
+./dist/midbox config set llmproxy --set upstream_url=https://api.openai.com --set mode=auto --enable
+./dist/midbox inspect llmproxy set_mode --param mode=replay  # Hot-switch to offline cassette replay
 ./dist/midbox otlp traces --status error --json     # Inspect error traces and logs
 ./dist/midbox inspect kafka topics --ns default
 
@@ -150,6 +153,7 @@ internal/services/
   ├── mqtt/                 MQTT v3.1.1 & v5.0 / TCP & WS / Topic Trie / persistent sessions
   ├── smtp/                 SMTP & ESMTP / implicit SMTPS & STARTTLS / MIME / OTP extraction
   ├── webhook/              HTTP & HTTPS capture / path rules & fault injection / auto-forwarding targets / Replay
+  ├── llmproxy/             Real-time HTTP/SSE streaming passthrough + WS/WSS frame record/replay + credential redaction
   ├── rabbitmq/             AMQP 0-9-1 / Exchange & Queue / QoS / DLX / Confirms / WAL
   ├── nats/                 Core NATS + JetStream (Streams / Consumers / KV) / in-place TLS
   ├── otlp/                 OTLP HTTP & gRPC / Prom Remote Write / Loki Push / bounded ring store / self-monitoring

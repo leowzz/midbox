@@ -12,7 +12,7 @@
 | `internal/runtime/` | 托管原生二进制运行时解析、下载缓存、离线导入、压缩与系统 PATH 探测 |
 | `internal/snapshot/` | 跨平台 CoW 目录快照与原子回滚引擎（APFS / Linux reflink / 兜底拷贝） |
 | `internal/console/` | 控制面 REST API 与 `embed.FS` 控制台静态托管（`internal/console/dist/` 为前端构建产物） |
-| `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`postgres`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`rabbitmq`、`nats`、`otlp`） |
+| `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`postgres`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`webhook`、`llmproxy`、`rabbitmq`、`nats`、`otlp`） |
 | `web/src/` | React 19 + TypeScript + Vite + Tailwind 控制台前端（`app/`、`api/`、`components/`、`i18n/`、`workbenches/`） |
 | `test/smoke/` | 真实 wire protocol 端到端冒烟测试（区分内置引擎与托管原生引擎两层） |
 | `scripts/` | 零外部依赖的 Go 工程脚本（`dev-reload.go`、`check-filesize.go`、`check-arch.go`、`release.go`） |
@@ -49,7 +49,7 @@ MidBox 同时支持两类中间件实现范式：
 
 | 范式 | 适用引擎 | 核心特征 |
 | :--- | :--- | :--- |
-| **内置纯 Go 引擎（Embedded）** | `redis`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`rabbitmq`、`nats`、`otlp` | 进程内纯 Go 实现，零外部二进制，毫秒级启停，100% 离线可测 |
+| **内置纯 Go 引擎（Embedded）** | `redis`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`webhook`、`llmproxy`、`rabbitmq`、`nats`、`otlp` | 进程内纯 Go 实现，零外部二进制，毫秒级启停，100% 离线可测 |
 | **托管原生运行时引擎（Managed Native）** | `postgres`（当前）及后续 `mysql` 等复杂原生内核 | 主二进制保持零 CGO；由 `internal/runtime` 按需解析/缓存官方二进制，通过子进程生命周期托管与 `internal/snapshot` CoW 快照实现开发态直替 |
 
 **架构解耦硬约束（由 `make check-arch` 强制门禁）**：
