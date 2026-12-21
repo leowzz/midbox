@@ -118,3 +118,43 @@ func (s *Server) handleDeleteProjectMount(w http.ResponseWriter, r *http.Request
 		"deleted": alias,
 	})
 }
+
+func (s *Server) handleExportWorldSnapshot(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r)
+	name := strings.TrimSpace(r.PathValue("name"))
+	var body struct {
+		OutPath string `json:"out_path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	manifest, err := s.supervisor.ExportWorldSnapshot(r.Context(), project, name, body.OutPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, manifest)
+}
+
+func (s *Server) handleImportWorldSnapshot(w http.ResponseWriter, r *http.Request) {
+	project := s.resolveProject(r)
+	var body struct {
+		ArchivePath string `json:"archive_path"`
+		Name        string `json:"name"`
+		Overwrite   bool   `json:"overwrite"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	meta, err := s.supervisor.ImportWorldSnapshot(r.Context(), project, body.ArchivePath, body.Name, body.Overwrite)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"snapshot": meta,
+		"project":  project,
+	})
+}

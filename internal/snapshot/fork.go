@@ -146,3 +146,94 @@ func (m *Manager) ImportAsActive(ctx context.Context, srcDir, localSnapName, eng
 	_ = fsutil.SyncDir(m.serviceDataDir)
 	return &meta, nil
 }
+
+// ImportSnapshotDir clones srcDir into snapshots/<name> atomically and updates meta.json
+// without modifying the live active/ directory.
+func (m *Manager) ImportSnapshotDir(ctx context.Context, srcDir, name, engine, version, desc string, overwrite bool) (*SnapshotMeta, error) {
+	if m.serviceDataDir == "" {
+		return nil, ErrEmptyDataDir
+	}
+	if err := validateCreateName(name); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := os.MkdirAll(m.SnapshotsDir(), 0o755); err != nil {
+		return nil, fmt.Errorf("create snapshots dir: %w", err)
+	}
+	store, err := m.loadMeta()
+	if err != nil {
+		return nil, err
+	}
+	targetDir := filepath.Join(m.SnapshotsDir(), name)
+	_, metaExists := store.Snapshots[name]
+	_, statErr := os.Stat(targetDir)
+	dirExists := statErr == nil
+	if (metaExists || dirExists) && !overwrite {
+		return nil, fmt.Errorf("%w: %s", ErrSnapshotExists, name)
+	}
+
+	stagingDir, err := uniqueTempPath(m.SnapshotsDir(), ".staging-import-")
+	if err != nil {
+		return nil, err
+	}
+	cloneMode, err := m.cloneFn(ctx, filepath.Clean(srcDir), stagingDir)
+	if err != nil {
+		_ = removeAllForce(stagingDir)
+		return nil, fmt.Errorf("clone imported snapshot %q: %w", name, err)
+	}
+	sizeBytes, err := dirSizeBytes(stagingDir)
+	if err != nil {
+		_ = removeAllForce(stagingDir)
+		return nil, err
+	}
+
+	var replacedDir string
+	if dirExists {
+		replacedDir, err = uniqueTempPath(m.SnapshotsDir(), ".replaced-")
+		if err != nil {
+			_ = removeAllForce(stagingDir)
+			return nil, err
+		}
+		if err := os.Rename(targetDir, replacedDir); err != nil {
+			_ = removeAllForce(stagingDir)
+			return nil, fmt.Errorf("stage existing snapshot for overwrite: %w", err)
+		}
+	}
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		_ = removeAllForce(stagingDir)
+		if replacedDir != "" {
+			_ = os.Rename(replacedDir, targetDir)
+		}
+		return nil, fmt.Errorf("commit imported snapshot %q: %w", name, err)
+	}
+
+	meta := SnapshotMeta{
+		Name:        name,
+		Description: desc,
+		Engine:      engine,
+		Version:     version,
+		CreatedAt:   time.Now().UTC(),
+		SizeBytes:   sizeBytes,
+		CloneMode:   cloneMode,
+		Active:      store.ActiveSnapshot == name,
+	}
+	store.Snapshots[name] = meta
+	if err := m.saveMeta(store); err != nil {
+		_ = removeAllForce(targetDir)
+		if replacedDir != "" {
+			_ = os.Rename(replacedDir, targetDir)
+		}
+		return nil, err
+	}
+	if replacedDir != "" {
+		_ = removeAllForce(replacedDir)
+	}
+	_ = fsutil.SyncDir(m.SnapshotsDir())
+	return &meta, nil
+}

@@ -67,6 +67,18 @@ class _MockMidBox:
                 if self.path.endswith("/fork"):
                     self._send(201, {"source": "default", "target": body["target"], "snapshot": body["snapshot"]})
                     return
+                if self.path.startswith("/api/world/diff"):
+                    self._send(200, {"changed": True, "from": body["from"], "to": body["to"]})
+                    return
+                if self.path.startswith("/api/world/canaries"):
+                    self._send(200, {"clean": True, "total_hits": 0, "hits": []})
+                    return
+                if self.path.endswith("/export"):
+                    self._send(200, {"archive_path": body["out_path"], "sha256": "abc"})
+                    return
+                if self.path.startswith("/api/world/snapshots/import"):
+                    self._send(201, {"snapshot": {"name": body["name"] or "imported"}})
+                    return
                 if self.path == "/api/world/snapshots" or self.path.startswith("/api/world/snapshots?"):
                     self._send(201, {"snapshot": {"name": body["name"]}})
                     return
@@ -124,5 +136,17 @@ def test_fork_sandbox_keep_on_fail_preserves_world_snapshot() -> None:
         assert slot_ref.preserved_snapshot.startswith("fail-slot-fail-")
         assert not any(m == "DELETE" and "/api/projects/slot-fail" in p for m, p, _ in mock.requests)
         assert any(m == "POST" and p.startswith("/api/world/snapshots?project=slot-fail") for m, p, _ in mock.requests)
+    finally:
+        mock.close()
+
+
+def test_phase3_diff_canary_export_import() -> None:
+    mock = _MockMidBox()
+    try:
+        client = MidBoxClient(addr=mock.addr)
+        assert client.diff("w1", "active")["changed"] is True
+        assert client.scan_canaries(["secret-canary"])["clean"] is True
+        assert client.export_snapshot("w1", "/tmp/w1.tar.gz")["sha256"] == "abc"
+        assert client.import_snapshot("/tmp/w1.tar.gz", name="w1-copy")["snapshot"]["name"] == "w1-copy"
     finally:
         mock.close()

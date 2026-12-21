@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leo/midbox/internal/core"
 	pgRuntime "github.com/leo/midbox/internal/runtime"
 	"github.com/leo/midbox/internal/snapshot"
 )
@@ -114,6 +115,18 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		return s.inspectExtensions(ctx, optString(params, "database", ""))
 	case "connections.terminate":
 		return s.inspectTerminateConnections(ctx, optString(params, "database", ""))
+	case "state.digest":
+		return s.CaptureStateDigest(ctx)
+	case "canary.scan":
+		rawCanaries := rawToStringSlice(params["canaries"])
+		hits, err := s.ScanCanaries(ctx, rawCanaries, optInt(params, "limit", defaultCanaryScanLim))
+		if err != nil {
+			return nil, err
+		}
+		if hits == nil {
+			hits = []core.CanaryHit{}
+		}
+		return map[string]any{"hits": hits, "total_hits": len(hits), "clean": len(hits) == 0}, nil
 	case "seed":
 		return s.inspectSeed(ctx, optString(params, "database", ""))
 	default:

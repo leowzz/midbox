@@ -137,7 +137,12 @@ func buildFullDescription() fullDescription {
 			{Name: "seed", Usage: "midbox seed <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Seed demo data into running middlewares"},
 			{Name: "redis", Usage: "midbox redis [--db N] [--ns ...] [--json] <CMD> [ARGS...]", Summary: "Run a Redis command via Inspector"},
 			{Name: "pg", Usage: "midbox pg [--db <name>] [--limit N] [--ns ...] [--json] <SQL...>", Summary: "Execute SQL against PostgreSQL via Inspector"},
-			{Name: "snapshot", Usage: "midbox snapshot <list|create|apply|delete> [service|world] [name] [--world] [--desc \"...\"] [--overwrite] [--ns ...] [--json]", Summary: "Manage CoW service snapshots and coordinated namespace world snapshots"},
+			{Name: "snapshot", Usage: "midbox snapshot <list|create|apply|delete|export|import> [service|world] [name] [--world] [--out|--from <file>] [--ns ...] [--json]", Summary: "Manage CoW service snapshots, world snapshots, and portable export/import archives"},
+			{Name: "diff", Usage: "midbox diff <from-snap> [to-snap|active] | --canary c1,c2 [--assert-zero] [--ns ...] [--json]", Summary: "Compute structured world-state diff or scan all stores for canary tokens"},
+			{Name: "canary", Usage: "midbox canary <c1> [c2 ...] [--assert-zero] [--limit N] [--ns ...] [--json]", Summary: "Cross-store canary zero-hit verification probe"},
+			{Name: "bundle", Usage: "midbox bundle export --out <file.tar.gz> [--baseline <snap>] [--canaries c1,c2] [--include-snapshot <name>] [--ns ...] [--json]", Summary: "Export forensic debug bundle with OTLP, webhooks, diff, and snapshots"},
+			{Name: "mcp", Usage: "midbox mcp [--addr <addr>] [--ns <name>] [--timeout 30s]", Summary: "Run built-in stdio JSON-RPC 2.0 MCP server for AI coding agents"},
+			{Name: "proxy", Usage: "midbox proxy --dir <cassettes> [--upstream <url>] [--addr 127.0.0.1:20490] [--mode auto|record|replay]", Summary: "Deterministic HTTP/LLM record-and-replay proxy for offline evals"},
 			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove|compact|ext> [postgres] [--version 18] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes and extension overlays offline"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
 			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
@@ -363,6 +368,8 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "runtime.status", Summary: "Show resolved and cached managed PostgreSQL runtimes"},
 			{Action: "extensions", Params: []string{"database"}, Summary: "List available and installed PostgreSQL extensions (online or offline overlay)"},
 			{Action: "connections.terminate", Params: []string{"database"}, Summary: "Terminate external client connections before quiesce or drop"},
+			{Action: "state.digest", Summary: "Compute row counts and content hashes for all user tables"},
+			{Action: "canary.scan", Params: []string{"canaries", "limit"}, Summary: "Scan text/JSON columns across user tables for canary substrings"},
 			{Action: "seed", Params: []string{"database"}, Summary: "Seed realistic demo users and orders tables"},
 		}
 	default:

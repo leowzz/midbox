@@ -20,6 +20,10 @@ var hoistableClientCommands = map[string]struct{}{
 	"pg":       {},
 	"snapshot": {},
 	"apply":    {},
+	"diff":     {},
+	"canary":   {},
+	"bundle":   {},
+	"mcp":      {},
 	"mail":     {},
 	"webhook":  {},
 	"otlp":     {},
@@ -100,7 +104,7 @@ func hoistLeadingGlobalFlags(args []string) (cmd string, subArgs []string, match
 
 func injectHoistedFlags(cmd string, hoisted, rest []string) []string {
 	switch cmd {
-	case "config", "ns", "project", "snapshot":
+	case "config", "ns", "project", "snapshot", "bundle":
 		if len(rest) == 0 || rest[0] == "-h" || rest[0] == "--help" || rest[0] == "help" || strings.HasPrefix(rest[0], "-") {
 			out := make([]string, 0, len(hoisted)+len(rest))
 			out = append(out, rest...)

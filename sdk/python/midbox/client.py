@@ -349,6 +349,45 @@ class MidBoxClient:
             return self._request("DELETE", f"/api/world/snapshots/{urllib.parse.quote(name)}", query=self._proj_query(ns))
         return self.inspect(service, "snapshots.delete", {"name": name}, ns=ns)
 
+    def export_snapshot(self, name: str, out_path: str, *, ns: str | None = None) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/world/snapshots/{urllib.parse.quote(name)}/export",
+            query=self._proj_query(ns),
+            body={"out_path": out_path},
+        )
+
+    def import_snapshot(
+        self,
+        archive_path: str,
+        *,
+        name: str = "",
+        overwrite: bool = False,
+        ns: str | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/world/snapshots/import",
+            query=self._proj_query(ns),
+            body={"archive_path": archive_path, "name": name, "overwrite": overwrite},
+        )
+
+    def diff(self, from_snap: str, to_snap: str = "active", *, ns: str | None = None) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/world/diff",
+            query=self._proj_query(ns),
+            body={"from": from_snap, "to": to_snap},
+        )
+
+    def scan_canaries(self, canaries: Iterable[str], *, limit: int = 50, ns: str | None = None) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/world/canaries",
+            query=self._proj_query(ns),
+            body={"canaries": list(canaries), "limit": limit},
+        )
+
     def inspect(self, service: str, action: str, params: dict[str, Any] | None = None, ns: str | None = None) -> Any:
         return self._request(
             "POST",

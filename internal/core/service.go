@@ -208,5 +208,40 @@ type Snapshotable interface {
 	ListSnapshots(dataDir string, opts map[string]any) ([]SnapshotMeta, string, error)
 }
 
+// SnapshotArchiveInfo describes a native service snapshot directory for portable export/import.
+type SnapshotArchiveInfo struct {
+	SnapshotDir string            `json:"snapshot_dir,omitempty"`
+	Engine      string            `json:"engine"`
+	Version     string            `json:"version"`
+	Extensions  []string          `json:"extensions,omitempty"`
+	Extra       map[string]string `json:"extra,omitempty"`
+}
+
+// SnapshotArchiveProvider is an optional interface for services whose native snapshots
+// can be exported into portable archives and imported with compatibility validation.
+type SnapshotArchiveProvider interface {
+	ResolveSnapshotArchive(dataDir string, opts map[string]any, name string) (*SnapshotArchiveInfo, error)
+	ImportSnapshotArchive(ctx context.Context, dataDir string, opts map[string]any, name, srcDir string, info SnapshotArchiveInfo, overwrite bool) (*SnapshotMeta, error)
+}
+
+// CanaryHit describes a single occurrence of a canary token found in a service or file.
+type CanaryHit struct {
+	Canary   string `json:"canary"`
+	Location string `json:"location"`
+	Snippet  string `json:"snippet,omitempty"`
+}
+
+// CanaryScanner is an optional interface implemented by services that can scan their
+// live logical contents (tables, keys, documents) for forbidden canary strings.
+type CanaryScanner interface {
+	ScanCanaries(ctx context.Context, canaries []string, limit int) ([]CanaryHit, error)
+}
+
+// StateDigestProvider is an optional interface implemented by services that expose a
+// compact structural digest for world-snapshot diffs.
+type StateDigestProvider interface {
+	CaptureStateDigest(ctx context.Context) (map[string]any, error)
+}
+
 // Factory constructs a fresh instance of a middleware service.
 type Factory func() Service

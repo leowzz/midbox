@@ -112,3 +112,41 @@ func runWorldSnapshotDelete(cf commonClientFlags, name string, streams ioStreams
 	_, _ = fmt.Fprintf(streams.out, "deleted world snapshot %s\n", name)
 	return nil
 }
+
+func runWorldSnapshotExport(cf commonClientFlags, name, outPath string, streams ioStreams) error {
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	res, err := api.ExportWorldSnapshot(context.Background(), cf.resolveNS(), name, outPath)
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writePrettyJSON(streams.out, res)
+	}
+	var sz int64
+	if f, ok := res["size_bytes"].(float64); ok {
+		sz = int64(f)
+	}
+	_, _ = fmt.Fprintf(streams.out, "exported world snapshot %s -> %v (size=%s, sha256=%v)\n",
+		name, res["archive_path"], formatHumanBytes(sz), res["sha256"])
+	return nil
+}
+
+func runWorldSnapshotImport(cf commonClientFlags, fromPath, name string, overwrite bool, streams ioStreams) error {
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	res, err := api.ImportWorldSnapshot(context.Background(), cf.resolveNS(), fromPath, name, overwrite)
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writePrettyJSON(streams.out, res)
+	}
+	snap, _ := res["snapshot"].(map[string]any)
+	_, _ = fmt.Fprintf(streams.out, "imported world snapshot %v into namespace %v\n", snap["name"], res["project"])
+	return nil
+}

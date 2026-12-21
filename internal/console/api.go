@@ -72,8 +72,12 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	// World-state snapshots (namespace-wide coordinated snapshots)
 	mux.HandleFunc("GET /api/world/snapshots", s.handleListWorldSnapshots)
 	mux.HandleFunc("POST /api/world/snapshots", s.handleCreateWorldSnapshot)
+	mux.HandleFunc("POST /api/world/snapshots/import", s.handleImportWorldSnapshot)
 	mux.HandleFunc("POST /api/world/snapshots/{name}/apply", s.handleApplyWorldSnapshot)
+	mux.HandleFunc("POST /api/world/snapshots/{name}/export", s.handleExportWorldSnapshot)
 	mux.HandleFunc("DELETE /api/world/snapshots/{name}", s.handleDeleteWorldSnapshot)
+	mux.HandleFunc("POST /api/world/diff", s.handleWorldDiff)
+	mux.HandleFunc("POST /api/world/canaries", s.handleWorldCanaries)
 
 	// Services lifecycle & inspection
 	mux.HandleFunc("GET /api/services", s.handleListServices)

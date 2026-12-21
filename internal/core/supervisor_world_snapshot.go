@@ -185,6 +185,9 @@ func (s *Supervisor) createWorldSnapshotLocked(ctx context.Context, project, nam
 		}
 	}()
 
+	// Capture live structured state digests before quiescing services (for `midbox diff`).
+	liveDigests := s.captureLiveStateDigests(ctx, project)
+
 	svcResults := make(map[string]WorldServiceSnapshot)
 	var totalBytes int64
 	metas := s.registry.List()
@@ -292,6 +295,9 @@ func (s *Supervisor) createWorldSnapshotLocked(ctx context.Context, project, nam
 			}
 			dirResults[alias] = entry
 		}
+	}
+	if len(liveDigests) > 0 {
+		_ = fsutil.WriteJSONAtomic(filepath.Join(stagingDir, worldDigestsFileName), liveDigests, 0o644)
 	}
 
 	var replacedDir string

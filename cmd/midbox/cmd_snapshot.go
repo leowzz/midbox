@@ -30,9 +30,64 @@ func cmdSnapshot(args []string, streams ioStreams) error {
 		return cmdSnapshotApply(rest, streams)
 	case "delete", "rm":
 		return cmdSnapshotDelete(rest, streams)
+	case "export":
+		return cmdSnapshotExport(rest, streams)
+	case "import":
+		return cmdSnapshotImport(rest, streams)
 	default:
-		return usageError("unknown snapshot subcommand %q (expected: list, create, apply, delete)", sub)
+		return usageError("unknown snapshot subcommand %q (expected: list, create, apply, delete, export, import)", sub)
 	}
+}
+
+func cmdSnapshotExport(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("snapshot export", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	outFlag := fs.String("out", "", "Output .tar.gz archive path")
+	_ = fs.Bool("world", true, "Export a world snapshot archive")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	_, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot export [world] <name> --out <archive.tar.gz> [flags]")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*outFlag) == "" {
+		return usageError("missing required --out <archive.tar.gz> flag")
+	}
+	return runWorldSnapshotExport(cf, name, *outFlag, streams)
+}
+
+func cmdSnapshotImport(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("snapshot import", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	fromFlag := fs.String("from", "", "Source .tar.gz archive path")
+	nameFlag := fs.String("name", "", "Optional target snapshot name (defaults to archive snapshot name)")
+	overwrite := fs.Bool("overwrite", false, "Overwrite an existing snapshot with the same name")
+	_ = fs.Bool("world", true, "Import a world snapshot archive")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printSnapshotHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) > 1 || (len(pos) == 1 && !strings.EqualFold(pos[0], "world")) {
+		return usageError("usage: midbox snapshot import [world] --from <archive.tar.gz> [--name <name>] [--overwrite] [flags]")
+	}
+	if strings.TrimSpace(*fromFlag) == "" {
+		return usageError("missing required --from <archive.tar.gz> flag")
+	}
+	return runWorldSnapshotImport(cf, *fromFlag, *nameFlag, *overwrite, streams)
 }
 
 func printSnapshotHelp(w io.Writer) {
@@ -47,6 +102,8 @@ Subcommands:
                                                   Capture a named snapshot (or full world snapshot)
   apply [service|world] <name> [--world]          Roll back data to a snapshot (auto-backs up _last)
   delete [service|world] <name> [--world]         Delete a stored snapshot
+  export [world] <name> --out <file.tar.gz>       Export a portable world snapshot archive
+  import [world] --from <file.tar.gz> [--name ..] Import a portable world snapshot archive
 
 Examples:
   midbox snapshot list postgres
