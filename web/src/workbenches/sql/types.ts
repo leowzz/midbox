@@ -169,6 +169,7 @@ export interface SqlExtensionEntry {
   installed?: boolean;
   comment?: string;
   source?: "builtin" | "overlay" | string;
+  source_url?: string;
   control_path?: string;
   library_paths?: string[];
   installed_at?: string;

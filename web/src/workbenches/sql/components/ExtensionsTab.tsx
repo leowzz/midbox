@@ -1,20 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   Copy,
   Globe,
   Info,
-  Loader2,
   Plus,
-  PowerOff,
   Puzzle,
   RefreshCw,
   RotateCw,
   Search,
-  Trash2,
 } from "lucide-react";
-import { Button, EmptyState, IconButton } from "@/components/ui";
+import { Button, IconButton } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
 import type {
@@ -29,9 +25,16 @@ import {
   ExtensionInstallDrawer,
   ExtensionRemoveOverlayModal,
 } from "./ExtensionDrawers";
+import { LocalExtensionsTable } from "./LocalExtensionsTable";
 import { RemoteCatalogPanel } from "./RemoteCatalogPanel";
 
-type FilterMode = "all" | "enabled" | "available" | "overlay" | "required";
+type FilterMode =
+  | "all"
+  | "enabled"
+  | "builtin"
+  | "overlay"
+  | "available"
+  | "required";
 
 interface ExtensionsTabProps {
   running: boolean;
@@ -131,15 +134,18 @@ export function ExtensionsTab({
   const stats = useMemo(() => {
     let enabled = 0;
     let overlay = 0;
+    let builtin = 0;
     let pendingRestart = false;
     for (const ext of extensions) {
       if (ext.installed) enabled++;
       if (ext.source === "overlay") overlay++;
+      else builtin++;
       if (ext.pending_restart) pendingRestart = true;
     }
     return {
       enabled,
       total: extensions.length,
+      builtin,
       overlay,
       required: requiredSet.size,
       pendingRestart,
@@ -148,9 +154,10 @@ export function ExtensionsTab({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return extensions.filter((ext) => {
+    const list = extensions.filter((ext) => {
       if (filter === "enabled" && !ext.installed) return false;
       if (filter === "available" && ext.installed) return false;
+      if (filter === "builtin" && ext.source === "overlay") return false;
       if (filter === "overlay" && ext.source !== "overlay") return false;
       if (filter === "required" && !requiredSet.has(ext.name.toLowerCase())) {
         return false;
@@ -161,7 +168,19 @@ export function ExtensionsTab({
         (ext.comment || "").toLowerCase().includes(q)
       );
     });
+    // Surface enabled extensions and marketplace/overlay installs at the top.
+    return [...list].sort((a, b) => {
+      const aScore = (a.installed ? 2 : 0) + (a.source === "overlay" ? 1 : 0);
+      const bScore = (b.installed ? 2 : 0) + (b.source === "overlay" ? 1 : 0);
+      if (aScore !== bScore) return bScore - aScore;
+      return a.name.localeCompare(b.name);
+    });
   }, [extensions, filter, requiredSet, search]);
+
+  const jumpToLocalFilter = (next: FilterMode) => {
+    setView("local");
+    setFilter(next);
+  };
 
   const handleEnable = async (ext: SqlExtensionEntry) => {
     if (!running || enablingName) return;
@@ -257,7 +276,17 @@ export function ExtensionsTab({
     { id: "all", label: wt("ext.filterAll"), count: stats.total },
     ...(running
       ? [
-          { id: "enabled" as const, label: wt("ext.filterEnabled"), count: stats.enabled },
+          {
+            id: "enabled" as const,
+            label: wt("ext.filterEnabled"),
+            count: stats.enabled,
+          },
+        ]
+      : []),
+    { id: "builtin", label: wt("ext.filterBuiltin"), count: stats.builtin },
+    { id: "overlay", label: wt("ext.filterOverlay"), count: stats.overlay },
+    ...(running
+      ? [
           {
             id: "available" as const,
             label: wt("ext.filterAvailable"),
@@ -265,9 +294,14 @@ export function ExtensionsTab({
           },
         ]
       : []),
-    { id: "overlay", label: wt("ext.filterOverlay"), count: stats.overlay },
     ...(stats.required > 0
-      ? [{ id: "required" as const, label: wt("ext.filterRequired"), count: stats.required }]
+      ? [
+          {
+            id: "required" as const,
+            label: wt("ext.filterRequired"),
+            count: stats.required,
+          },
+        ]
       : []),
   ];
 
@@ -312,22 +346,37 @@ export function ExtensionsTab({
           </div>
         </div>
 
-        {/* Summary Metrics */}
+        {/* Clickable Summary Metrics (Quick Filter Shortcuts) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <StatCard
             label={wt("ext.statEnabled")}
             value={running ? String(stats.enabled) : "--"}
             highlight={running && stats.enabled > 0}
+            active={view === "local" && filter === "enabled"}
+            onClick={running ? () => jumpToLocalFilter("enabled") : undefined}
           />
-          <StatCard label={wt("ext.statAvailable")} value={String(stats.total)} />
+          <StatCard
+            label={wt("ext.statAvailable")}
+            value={String(stats.total)}
+            active={view === "local" && filter === "all"}
+            onClick={() => jumpToLocalFilter("all")}
+          />
           <StatCard
             label={wt("ext.statOverlay")}
             value={String(stats.overlay)}
             accent={stats.overlay > 0}
+            active={view === "local" && filter === "overlay"}
+            onClick={() => jumpToLocalFilter("overlay")}
           />
           <StatCard
             label={wt("ext.statRequired")}
             value={String(stats.required)}
+            active={view === "local" && filter === "required"}
+            onClick={
+              stats.required > 0
+                ? () => jumpToLocalFilter("required")
+                : undefined
+            }
           />
         </div>
 
@@ -420,235 +469,71 @@ export function ExtensionsTab({
           />
         ) : (
           <>
-        {/* Search & Filters */}
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="relative flex-1 min-w-[220px] max-w-[380px]">
-            <Search className="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={wt("ext.searchPlaceholder")}
-              className="field-input w-full !pl-8 h-8 text-[12.5px]"
-            />
-          </div>
+            {/* Search & Filters */}
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="relative flex-1 min-w-[220px] max-w-[360px]">
+                <Search className="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={wt("ext.searchPlaceholder")}
+                  className="field-input w-full !pl-8 h-8 text-[12.5px]"
+                />
+              </div>
 
-          <div className="flex items-center gap-1 flex-wrap">
-            {filterPills.map((pill) => {
-              const active = filter === pill.id;
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setFilter(pill.id)}
-                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
-                    active
-                      ? "bg-ink text-surface border-ink"
-                      : "bg-surface text-muted border-line hover:text-ink hover:border-line-strong"
-                  }`}
-                >
-                  <span>{pill.label}</span>
-                  {pill.count !== undefined && (
-                    <span
-                      className={`font-mono text-[10.5px] ${
-                        active ? "opacity-80" : "text-faint"
+              <div className="flex items-center gap-1 flex-wrap">
+                {filterPills.map((pill) => {
+                  const active = filter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setFilter(pill.id)}
+                      className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
+                        active
+                          ? "bg-ink text-surface border-ink"
+                          : "bg-surface text-muted border-line hover:text-ink hover:border-line-strong"
                       }`}
                     >
-                      {pill.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Error Box */}
-        {error && (
-          <div className="px-3.5 py-2.5 rounded-[8px] bg-err-bg border border-err-border text-err text-[12.5px] break-words">
-            {error}
-          </div>
-        )}
-
-        {/* Extensions Table */}
-        {loading && !data ? (
-          <div className="flex items-center justify-center py-14 text-muted text-[13px] gap-2">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>{wt("ext.heroTitle")}</span>
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="rounded-[10px] border border-line bg-surface py-10">
-            <EmptyState
-              icon={<Puzzle className="w-5 h-5" />}
-              title={wt("ext.emptyTitle")}
-              description={wt("ext.emptyDesc")}
-              action={
-                search.trim() ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setCatalogQuery(search.trim());
-                      setView("catalog");
-                    }}
-                  >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>
-                      {wt("ext.searchInCatalogBtn", { q: search.trim() })}
-                    </span>
-                  </Button>
-                ) : undefined
-              }
-            />
-          </div>
-        ) : (
-          <div className="rounded-[10px] border border-line bg-surface overflow-hidden">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b border-line bg-subtle/60 text-[11px] font-semibold uppercase tracking-wider text-faint">
-                  <th className="py-2.5 px-4">{wt("ext.colName")}</th>
-                  <th className="py-2.5 px-3 w-[120px]">{wt("ext.colVersion")}</th>
-                  {running && (
-                    <th className="py-2.5 px-3 w-[110px]">{wt("ext.colStatus")}</th>
-                  )}
-                  <th className="py-2.5 px-4 w-[180px] text-right">
-                    {wt("ext.colActions")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {filtered.map((ext) => {
-                  const isOverlay = ext.source === "overlay";
-                  const isRequired = requiredSet.has(ext.name.toLowerCase());
-                  const verDisplay =
-                    ext.installed_version ||
-                    ext.default_version ||
-                    ext.version ||
-                    "—";
-                  const isEnabling = enablingName === ext.name;
-
-                  return (
-                    <tr
-                      key={ext.name}
-                      className="hover:bg-hover/60 transition-colors"
-                    >
-                      <td className="py-2.5 px-4 align-top">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono text-[13px] font-semibold text-ink">
-                            {ext.name}
-                          </span>
-                          <span
-                            className={`inline-flex items-center h-4.5 px-1.5 rounded-[4px] text-[10.5px] font-medium border ${
-                              isOverlay
-                                ? "bg-accent-soft text-accent border-accent/25"
-                                : "bg-subtle text-muted border-line"
-                            }`}
-                          >
-                            {isOverlay
-                              ? wt("ext.badgeOverlay")
-                              : wt("ext.badgeBuiltin")}
-                          </span>
-                          {isRequired && (
-                            <span className="inline-flex items-center h-4.5 px-1.5 rounded-[4px] text-[10.5px] font-medium bg-subtle text-ink border border-line-strong">
-                              {wt("ext.badgeRequired")}
-                            </span>
-                          )}
-                          {ext.pending_restart && (
-                            <span className="inline-flex items-center h-4.5 px-1.5 rounded-[4px] text-[10.5px] font-medium bg-warn-bg text-warn border border-warn-border">
-                              {wt("ext.badgePendingRestart")}
-                            </span>
-                          )}
-                        </div>
-                        {ext.comment && (
-                          <p className="text-[12px] text-muted mt-0.5 leading-snug">
-                            {ext.comment}
-                          </p>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 align-middle font-mono text-[12px] text-muted whitespace-nowrap">
-                        {verDisplay}
-                      </td>
-
-                      {running && (
-                        <td className="py-2.5 px-3 align-middle whitespace-nowrap">
-                          {ext.installed ? (
-                            <span className="inline-flex items-center gap-1 h-5 px-2 rounded-full text-[11px] font-medium bg-ok-bg text-ok border border-ok-border">
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>{wt("ext.badgeEnabled")}</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center h-5 px-2 rounded-full text-[11px] font-medium bg-subtle text-muted border border-line">
-                              {wt("ext.badgeAvailable")}
-                            </span>
-                          )}
-                        </td>
+                      <span>{pill.label}</span>
+                      {pill.count !== undefined && (
+                        <span
+                          className={`font-mono text-[10.5px] ${
+                            active ? "opacity-80" : "text-faint"
+                          }`}
+                        >
+                          {pill.count}
+                        </span>
                       )}
-
-                      <td className="py-2.5 px-4 align-middle text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {running ? (
-                            ext.installed ? (
-                              <Button
-                                size="sm"
-                                onClick={() => setDisableTarget(ext.name)}
-                              >
-                                <PowerOff className="w-3 h-3 text-err" />
-                                <span>{wt("ext.disableBtn")}</span>
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                disabled={
-                                  Boolean(enablingName) || ext.pending_restart
-                                }
-                                title={
-                                  ext.pending_restart
-                                    ? wt("ext.restartBanner")
-                                    : undefined
-                                }
-                                onClick={() => void handleEnable(ext)}
-                              >
-                                {isEnabling ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Plus className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {isEnabling
-                                    ? wt("ext.enabling")
-                                    : wt("ext.enableBtn")}
-                                </span>
-                              </Button>
-                            )
-                          ) : (
-                            <span
-                              title={wt("ext.requiresRunning")}
-                              className="text-[11px] text-faint mr-1"
-                            >
-                              --
-                            </span>
-                          )}
-
-                          {isOverlay && (
-                            <IconButton
-                              subtle
-                              onClick={() => setRemoveTarget(ext.name)}
-                              title={wt("ext.removeOverlayBtn")}
-                              aria-label={wt("ext.removeOverlayBtn")}
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-err" />
-                            </IconButton>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                    </button>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        )}
+              </div>
+            </div>
+
+            {error && (
+              <div className="px-3.5 py-2.5 rounded-[8px] bg-err-bg border border-err-border text-err text-[12.5px] break-words">
+                {error}
+              </div>
+            )}
+
+            <LocalExtensionsTable
+              running={running}
+              loading={loading}
+              hasData={Boolean(data)}
+              items={filtered}
+              requiredSet={requiredSet}
+              search={search}
+              enablingName={enablingName}
+              onEnable={(ext) => void handleEnable(ext)}
+              onDisable={setDisableTarget}
+              onRemoveOverlay={setRemoveTarget}
+              onSearchInCatalog={(q) => {
+                setCatalogQuery(q);
+                setView("catalog");
+              }}
+            />
           </>
         )}
       </div>
@@ -683,27 +568,36 @@ function StatCard({
   value,
   highlight,
   accent,
+  active,
+  onClick,
 }: {
   label: string;
   value: string;
   highlight?: boolean;
   accent?: boolean;
+  active?: boolean;
+  onClick?: () => void;
 }) {
+  const Tag = onClick ? "button" : "div";
   return (
-    <div className="px-3.5 py-2.5 rounded-[8px] bg-surface border border-line flex flex-col gap-0.5">
+    <Tag
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      className={`px-3.5 py-2.5 rounded-[8px] bg-surface border text-left flex flex-col gap-0.5 transition-colors ${
+        active
+          ? "border-ink shadow-xs"
+          : "border-line"
+      } ${onClick ? "cursor-pointer hover:border-line-strong" : ""}`}
+    >
       <span className="text-[11px] text-faint font-medium">{label}</span>
       <span
         className={`font-mono text-[18px] font-semibold leading-tight ${
-          highlight
-            ? "text-ok"
-            : accent
-              ? "text-accent"
-              : "text-ink"
+          highlight ? "text-ok" : accent ? "text-accent" : "text-ink"
         }`}
       >
         {value}
       </span>
-    </div>
+    </Tag>
   );
 }
 

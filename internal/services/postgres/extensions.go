@@ -272,9 +272,11 @@ ORDER BY a.name`
 		low := strings.ToLower(name)
 		seen[low] = true
 		source := "builtin"
+		sourceURL := ""
 		controlPath := ""
 		if ov, isOv := overlayNames[low]; isOv {
 			source = "overlay"
+			sourceURL = ov.SourceURL
 			controlPath = ov.ControlPath
 		}
 		items = append(items, map[string]any{
@@ -284,6 +286,7 @@ ORDER BY a.name`
 			"installed":         asBool(row[3]),
 			"comment":           asString(row[4]),
 			"source":            source,
+			"source_url":        sourceURL,
 			"control_path":      controlPath,
 		})
 	}
@@ -299,6 +302,7 @@ ORDER BY a.name`
 			"installed":         false,
 			"comment":           "",
 			"source":            "overlay",
+			"source_url":        ov.SourceURL,
 			"control_path":      ov.ControlPath,
 			"pending_restart":   true,
 		})

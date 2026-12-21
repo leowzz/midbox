@@ -33,6 +33,7 @@ type ExtensionInfo struct {
 	Name         string    `json:"name"`
 	Version      string    `json:"version,omitempty"`
 	Source       string    `json:"source"` // "builtin" | "overlay"
+	SourceURL    string    `json:"source_url,omitempty"`
 	ControlPath  string    `json:"control_path,omitempty"`
 	LibraryPaths []string  `json:"library_paths,omitempty"`
 	InstalledAt  time.Time `json:"installed_at,omitempty"`
@@ -279,6 +280,7 @@ func (m *Manager) listOverlayExtensions(cacheDir, engine, major string) []Extens
 				Name:         meta.Name,
 				Version:      meta.Version,
 				Source:       "overlay",
+				SourceURL:    meta.SourceURL,
 				ControlPath:  ctrlPath,
 				LibraryPaths: libs,
 				InstalledAt:  meta.InstalledAt,
