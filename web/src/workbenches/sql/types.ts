@@ -190,6 +190,8 @@ export interface SqlExtensionMutateResult {
   name?: string;
   database?: string;
   installed?: boolean;
+  enabled?: boolean;
+  enable_error?: string;
   removed?: string;
   version?: string;
   build_method?: "prebuilt" | "pgxs" | string;

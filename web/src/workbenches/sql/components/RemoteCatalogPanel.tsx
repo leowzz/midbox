@@ -23,6 +23,8 @@ import type {
 type CategoryFilter = "all" | "vector" | "index" | "ops" | "types" | "analytics";
 
 interface RemoteCatalogPanelProps {
+  running: boolean;
+  activeDb: string;
   scopeKey: string;
   initialQuery?: string;
   pgVersion: string;
@@ -32,6 +34,8 @@ interface RemoteCatalogPanelProps {
 }
 
 export function RemoteCatalogPanel({
+  running,
+  activeDb,
   scopeKey,
   initialQuery = "",
   pgVersion,
@@ -98,6 +102,8 @@ export function RemoteCatalogPanel({
         name: entry.name,
         dist: entry.dist || undefined,
         ext_version: entry.version || undefined,
+        database: running ? activeDb : undefined,
+        enable: running,
       });
       await onInstalled(res, entry);
       await fetchCatalog(query);

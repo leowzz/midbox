@@ -33,9 +33,9 @@ func (s *Service) InspectOffline(ctx context.Context, dataDir string, opts map[s
 	case "extensions.catalog":
 		return s.inspectExtensionsCatalog(ctx, version, optString(opts, "binary_dir", ""), optString(params, "q", ""), optBool(params, "remote", true))
 	case "extensions.import":
-		return s.inspectExtensionImport(ctx, version, optString(params, "name", ""), optString(params, "from", ""))
+		return s.inspectExtensionImport(ctx, version, "", optString(params, "name", ""), optString(params, "from", ""), false)
 	case "extensions.install":
-		return s.inspectExtensionInstall(ctx, version, optString(opts, "binary_dir", ""), optString(params, "name", ""), optString(params, "dist", ""), optString(params, "ext_version", ""), optString(params, "url", ""))
+		return s.inspectExtensionInstall(ctx, version, optString(opts, "binary_dir", ""), "", optString(params, "name", ""), optString(params, "dist", ""), optString(params, "ext_version", ""), optString(params, "url", ""), false)
 	case "extensions.remove":
 		return s.inspectExtensionRemove(version, optString(params, "name", ""))
 	case "snapshots.list":
@@ -63,9 +63,9 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 	case "extensions.catalog":
 		return s.inspectExtensionsCatalog(ctx, optString(params, "version", ""), "", optString(params, "q", ""), optBool(params, "remote", true))
 	case "extensions.import":
-		return s.inspectExtensionImport(ctx, optString(params, "version", ""), optString(params, "name", ""), optString(params, "from", ""))
+		return s.inspectExtensionImport(ctx, optString(params, "version", ""), optString(params, "database", ""), optString(params, "name", ""), optString(params, "from", ""), optBool(params, "enable", true))
 	case "extensions.install":
-		return s.inspectExtensionInstall(ctx, optString(params, "version", ""), "", optString(params, "name", ""), optString(params, "dist", ""), optString(params, "ext_version", ""), optString(params, "url", ""))
+		return s.inspectExtensionInstall(ctx, optString(params, "version", ""), "", optString(params, "database", ""), optString(params, "name", ""), optString(params, "dist", ""), optString(params, "ext_version", ""), optString(params, "url", ""), optBool(params, "enable", true))
 	case "extensions.remove":
 		return s.inspectExtensionRemove(optString(params, "version", ""), optString(params, "name", ""))
 	}

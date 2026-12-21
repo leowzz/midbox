@@ -219,10 +219,21 @@ export function ExtensionsTab({
     const res = await inspect<SqlExtensionMutateResult>("extensions.import", {
       name: params.name,
       from: params.from,
+      database: running ? activeDb : undefined,
+      enable: running,
     });
     const importedName = res.extension?.name || params.name || "extension";
     const ver = res.version || data?.version || pgVersion;
-    onToast(wt("toast.extImported", { name: importedName, version: ver }));
+    if (res.enabled) {
+      onToast(
+        wt("toast.extImportedEnabled", {
+          name: importedName,
+          db: res.database || activeDb,
+        }),
+      );
+    } else {
+      onToast(wt("toast.extImported", { name: importedName, version: ver }));
+    }
     if (res.restart_recommended) setRestartHint(true);
     await loadExtensions();
   };
@@ -231,10 +242,21 @@ export function ExtensionsTab({
     const res = await inspect<SqlExtensionMutateResult>("extensions.install", {
       name: params.name,
       url: params.url,
+      database: running ? activeDb : undefined,
+      enable: running,
     });
     const installedName = res.extension?.name || params.name;
     const ver = res.version || data?.version || pgVersion;
-    onToast(wt("toast.extInstalled", { name: installedName, version: ver }));
+    if (res.enabled) {
+      onToast(
+        wt("toast.extInstalledEnabled", {
+          name: installedName,
+          db: res.database || activeDb,
+        }),
+      );
+    } else {
+      onToast(wt("toast.extInstalled", { name: installedName, version: ver }));
+    }
     if (res.restart_recommended) setRestartHint(true);
     await loadExtensions();
   };
@@ -245,7 +267,16 @@ export function ExtensionsTab({
   ) => {
     const installedName = res.extension?.name || entry.name;
     const ver = res.version || data?.version || pgVersion;
-    onToast(wt("toast.extInstalled", { name: installedName, version: ver }));
+    if (res.enabled) {
+      onToast(
+        wt("toast.extInstalledEnabled", {
+          name: installedName,
+          db: res.database || activeDb,
+        }),
+      );
+    } else {
+      onToast(wt("toast.extInstalled", { name: installedName, version: ver }));
+    }
     if (res.requires_preload && res.preload_library) {
       onToast(
         wt("ext.preloadHintToast", {
@@ -460,6 +491,8 @@ export function ExtensionsTab({
 
         {view === "catalog" ? (
           <RemoteCatalogPanel
+            running={running}
+            activeDb={activeDb}
             scopeKey={scopeKey}
             initialQuery={catalogQuery}
             pgVersion={effectiveVersion}

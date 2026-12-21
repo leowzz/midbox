@@ -369,7 +369,7 @@ func (s *Service) inspectExtensionDisable(ctx context.Context, database, name st
 	}, nil
 }
 
-func (s *Service) inspectExtensionImport(ctx context.Context, overrideVersion, name, fromPath string) (map[string]any, error) {
+func (s *Service) inspectExtensionImport(ctx context.Context, overrideVersion, database, name, fromPath string, autoEnable bool) (map[string]any, error) {
 	if strings.TrimSpace(fromPath) == "" {
 		return nil, fmt.Errorf("from path is required")
 	}
@@ -378,11 +378,18 @@ func (s *Service) inspectExtensionImport(ctx context.Context, overrideVersion, n
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	enabled, targetDB, enableErr, restartRec := s.tryAutoEnableExtension(ctx, database, info.Name, autoEnable, false)
+	out := map[string]any{
 		"extension":           info,
 		"version":             ver,
-		"restart_recommended": s.running.Load(),
-	}, nil
+		"enabled":             enabled,
+		"database":            targetDB,
+		"restart_recommended": restartRec,
+	}
+	if enableErr != "" {
+		out["enable_error"] = enableErr
+	}
+	return out, nil
 }
 
 func (s *Service) inspectExtensionsCatalog(ctx context.Context, overrideVersion, binaryDir, query string, includeRemote bool) (*pgRuntime.RemoteExtensionSearchResult, error) {
@@ -390,7 +397,7 @@ func (s *Service) inspectExtensionsCatalog(ctx context.Context, overrideVersion,
 	return rtMgr.SearchRemoteExtensions(ctx, "postgres", ver, binDir, query, includeRemote)
 }
 
-func (s *Service) inspectExtensionInstall(ctx context.Context, overrideVersion, binaryDir, name, dist, extVersion, customURL string) (map[string]any, error) {
+func (s *Service) inspectExtensionInstall(ctx context.Context, overrideVersion, binaryDir, database, name, dist, extVersion, customURL string, autoEnable bool) (map[string]any, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("extension name is required")
 	}
@@ -404,15 +411,41 @@ func (s *Service) inspectExtensionInstall(ctx context.Context, overrideVersion, 
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	enabled, targetDB, enableErr, restartRec := s.tryAutoEnableExtension(ctx, database, res.Extension.Name, autoEnable, res.RequiresPreload)
+	out := map[string]any{
 		"extension":           res.Extension,
 		"version":             res.Version,
 		"build_method":        res.BuildMethod,
 		"source_url":          res.SourceURL,
 		"requires_preload":    res.RequiresPreload,
 		"preload_library":     res.PreloadLibrary,
-		"restart_recommended": s.running.Load(),
-	}, nil
+		"enabled":             enabled,
+		"database":            targetDB,
+		"restart_recommended": restartRec,
+	}
+	if enableErr != "" {
+		out["enable_error"] = enableErr
+	}
+	return out, nil
+}
+
+func (s *Service) tryAutoEnableExtension(ctx context.Context, database, extName string, autoEnable, requiresPreload bool) (enabled bool, targetDB string, enableErr string, restartRecommended bool) {
+	if !s.running.Load() {
+		return false, "", "", false
+	}
+	if requiresPreload || !autoEnable {
+		return false, "", "", true
+	}
+	targetDB = strings.TrimSpace(database)
+	if targetDB == "" {
+		s.mu.RLock()
+		targetDB = s.database
+		s.mu.RUnlock()
+	}
+	if _, err := s.inspectExtensionEnable(ctx, targetDB, extName, true); err != nil {
+		return false, targetDB, err.Error(), true
+	}
+	return true, targetDB, "", false
 }
 
 func (s *Service) inspectExtensionRemove(overrideVersion, name string) (map[string]any, error) {
