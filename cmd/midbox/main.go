@@ -33,7 +33,7 @@ import (
 	"github.com/leo/midbox/internal/services/webhook"
 )
 
-var version = "0.1.7"
+var version = "0.1.8"
 var commit = ""
 var buildTime = ""
 
