@@ -159,6 +159,7 @@ export default function LlmProxyWorkbench({
             onFilterChange={st.setSearch}
             onFilterSubmit={() => void st.loadList(false)}
             countLabel={`${st.totalCount}`}
+            defaultLeftWidth={328}
             items={browserItems}
             selectedId={st.selectedKey}
             emptyText={lt("empty.title")}

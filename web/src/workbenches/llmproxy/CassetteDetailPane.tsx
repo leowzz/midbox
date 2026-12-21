@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Copy, Trash2 } from "lucide-react";
+import { formatBytes } from "@/api/client";
 import { Button } from "@/components/ui";
 import { JsonCodeBlock, KeyValueTable } from "@/components/workbench";
 import { useScopedT } from "@/i18n";
@@ -99,28 +100,43 @@ interface CassetteDetailBodyProps {
   onCopy: (text: string) => void;
 }
 
+function renderHeaderValue(vals: string[]) {
+  const joined = vals.join(", ");
+  if (joined === "[REDACTED]") {
+    return (
+      <span className="inline-block px-1.5 py-0.5 rounded bg-amber-soft text-amber text-[11px] font-semibold">
+        [REDACTED]
+      </span>
+    );
+  }
+  return joined;
+}
+
 export function CassetteDetailBody({
   detail,
   loading,
   onCopy,
 }: CassetteDetailBodyProps) {
   const lt = useScopedT(llmproxyMessages);
-  const [section, setSection] = useState<"response" | "request" | "headers">("response");
 
   const reqHeaderRows = useMemo(
     () =>
-      Object.entries(detail?.request_headers || {}).map(([k, vals]) => ({
-        key: k,
-        value: vals.join(", "),
-      })),
+      Object.entries(detail?.request_headers || {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, vals]) => ({
+          key: k,
+          value: renderHeaderValue(vals),
+        })),
     [detail],
   );
   const respHeaderRows = useMemo(
     () =>
-      Object.entries(detail?.response_headers || {}).map(([k, vals]) => ({
-        key: k,
-        value: vals.join(", "),
-      })),
+      Object.entries(detail?.response_headers || {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, vals]) => ({
+          key: k,
+          value: renderHeaderValue(vals),
+        })),
     [detail],
   );
 
@@ -139,41 +155,51 @@ export function CassetteDetailBody({
     );
   }
 
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-1.5">
-        {(["response", "request", "headers"] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setSection(tab)}
-            className={`px-2.5 py-1 rounded-[6px] text-[12px] font-medium transition-colors ${
-              section === tab
-                ? "bg-accent text-accent-fg"
-                : "text-muted hover:text-ink hover:bg-hover"
-            }`}
-          >
-            {lt(`detail.${tab}`)}
-          </button>
-        ))}
-      </div>
+  const reqSize = new TextEncoder().encode(detail.request_body || "").length;
+  const respSize = new TextEncoder().encode(detail.response_body || "").length;
 
-      {section === "response" && (
-        <JsonCodeBlock
-          value={detail.response_body || "(empty response body)"}
-          label={detail.stream ? "SSE" : "JSON"}
-          onCopy={onCopy}
-        />
-      )}
-      {section === "request" && (
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(290px,0.72fr)] gap-3.5 items-start">
+      {/* Column 1: Request Body */}
+      <section className="min-w-0 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[12px] font-semibold text-ink">{lt("detail.request")}</h3>
+          <span className="font-mono text-[11px] text-faint">{formatBytes(reqSize)}</span>
+        </div>
         <JsonCodeBlock
           value={detail.request_body || "(empty request body)"}
           label="JSON"
+          maxHeight="lg:max-h-[calc(100vh-280px)]"
           onCopy={onCopy}
         />
-      )}
-      {section === "headers" && (
-        <div className="flex flex-col gap-4">
+      </section>
+
+      {/* Column 2: Response Body */}
+      <section className="min-w-0 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[12px] font-semibold text-ink">{lt("detail.response")}</h3>
+          <span className="font-mono text-[11px] text-faint">
+            {formatBytes(respSize)}
+            {detail.stream ? " · SSE" : ""}
+          </span>
+        </div>
+        <JsonCodeBlock
+          value={detail.response_body || "(empty response body)"}
+          label={detail.stream ? "SSE" : "JSON"}
+          maxHeight="lg:max-h-[calc(100vh-280px)]"
+          onCopy={onCopy}
+        />
+      </section>
+
+      {/* Column 3: Request & Response Headers */}
+      <section className="min-w-0 lg:col-span-2 2xl:col-span-1 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[12px] font-semibold text-ink">{lt("detail.headers")}</h3>
+          <span className="font-mono text-[11px] text-faint">
+            {reqHeaderRows.length} / {respHeaderRows.length}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-1 gap-3 lg:max-h-[calc(100vh-280px)] overflow-y-auto">
           <KeyValueTable
             keyHeader={lt("detail.reqHeaders")}
             valueHeader="Value"
@@ -185,7 +211,7 @@ export function CassetteDetailBody({
             rows={respHeaderRows}
           />
         </div>
-      )}
+      </section>
     </div>
   );
 }
