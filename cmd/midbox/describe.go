@@ -180,7 +180,7 @@ func serviceEnvVarNames(svc string) []string {
 	case "otlp":
 		return []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL"}
 	case "postgres":
-		return []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "POSTGRES_URL", "DATABASE_URL"}
+		return []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "POSTGRES_URL", "POSTGRES_ASYNC_URL", "DATABASE_URL"}
 	default:
 		return nil
 	}
@@ -367,6 +367,7 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "snapshots.delete", Params: []string{"name"}, Summary: "Delete a stored snapshot"},
 			{Action: "runtime.status", Summary: "Show resolved and cached managed PostgreSQL runtimes"},
 			{Action: "extensions", Params: []string{"database"}, Summary: "List available and installed PostgreSQL extensions (online or offline overlay)"},
+			{Action: "extensions.catalog", Params: []string{"q", "remote", "version"}, Summary: "Search curated third-party and PGXN PostgreSQL extensions"},
 			{Action: "extensions.enable", Params: []string{"database", "name", "cascade"}, Summary: "Run CREATE EXTENSION IF NOT EXISTS in the target database"},
 			{Action: "extensions.disable", Params: []string{"database", "name", "cascade"}, Summary: "Run DROP EXTENSION IF EXISTS in the target database"},
 			{Action: "extensions.import", Params: []string{"from", "name", "version"}, Summary: "Import an extension archive or directory into the local overlay"},

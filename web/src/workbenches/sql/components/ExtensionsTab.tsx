@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Globe,
   Info,
   Loader2,
   Plus,
@@ -21,12 +22,14 @@ import type {
   SqlExtensionMutateResult,
   SqlExtensionsResult,
   SqlInspectFn,
+  SqlRemoteExtensionEntry,
 } from "../types";
 import {
   ExtensionDisableModal,
   ExtensionInstallDrawer,
   ExtensionRemoveOverlayModal,
 } from "./ExtensionDrawers";
+import { RemoteCatalogPanel } from "./RemoteCatalogPanel";
 
 type FilterMode = "all" | "enabled" | "available" | "overlay" | "required";
 
@@ -61,6 +64,8 @@ export function ExtensionsTab({
   const [data, setData] = useState<SqlExtensionsResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<"local" | "catalog">("local");
+  const [catalogQuery, setCatalogQuery] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
   const [enablingName, setEnablingName] = useState<string | null>(null);
@@ -72,6 +77,8 @@ export function ExtensionsTab({
   const reqRef = useRef(0);
 
   useEffect(() => {
+    setView("local");
+    setCatalogQuery("");
     setSearch("");
     setFilter("all");
     setError(null);
@@ -209,6 +216,25 @@ export function ExtensionsTab({
     const installedName = res.extension?.name || params.name;
     const ver = res.version || data?.version || pgVersion;
     onToast(wt("toast.extInstalled", { name: installedName, version: ver }));
+    if (res.restart_recommended) setRestartHint(true);
+    await loadExtensions();
+  };
+
+  const handleCatalogInstalled = async (
+    res: SqlExtensionMutateResult,
+    entry: SqlRemoteExtensionEntry,
+  ) => {
+    const installedName = res.extension?.name || entry.name;
+    const ver = res.version || data?.version || pgVersion;
+    onToast(wt("toast.extInstalled", { name: installedName, version: ver }));
+    if (res.requires_preload && res.preload_library) {
+      onToast(
+        wt("ext.preloadHintToast", {
+          name: installedName,
+          lib: res.preload_library,
+        }),
+      );
+    }
     if (res.restart_recommended) setRestartHint(true);
     await loadExtensions();
   };
@@ -353,6 +379,47 @@ export function ExtensionsTab({
           </div>
         )}
 
+        {/* View Switcher */}
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="inline-flex items-center p-0.5 rounded-[7px] bg-subtle border border-line">
+            <button
+              type="button"
+              onClick={() => setView("local")}
+              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-[5px] text-[12px] font-medium transition-colors cursor-pointer ${
+                view === "local"
+                  ? "bg-surface text-ink shadow-xs"
+                  : "text-muted hover:text-ink"
+              }`}
+            >
+              <Puzzle className="w-3.5 h-3.5" />
+              <span>{wt("ext.viewLocal")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setView("catalog")}
+              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-[5px] text-[12px] font-medium transition-colors cursor-pointer ${
+                view === "catalog"
+                  ? "bg-surface text-ink shadow-xs"
+                  : "text-muted hover:text-ink"
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{wt("ext.viewCatalog")}</span>
+            </button>
+          </div>
+        </div>
+
+        {view === "catalog" ? (
+          <RemoteCatalogPanel
+            scopeKey={scopeKey}
+            initialQuery={catalogQuery}
+            pgVersion={effectiveVersion}
+            inspect={inspect}
+            onInstalled={handleCatalogInstalled}
+            onToast={onToast}
+          />
+        ) : (
+          <>
         {/* Search & Filters */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="relative flex-1 min-w-[220px] max-w-[380px]">
@@ -415,6 +482,23 @@ export function ExtensionsTab({
               icon={<Puzzle className="w-5 h-5" />}
               title={wt("ext.emptyTitle")}
               description={wt("ext.emptyDesc")}
+              action={
+                search.trim() ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setCatalogQuery(search.trim());
+                      setView("catalog");
+                    }}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>
+                      {wt("ext.searchInCatalogBtn", { q: search.trim() })}
+                    </span>
+                  </Button>
+                ) : undefined
+              }
             />
           </div>
         ) : (
@@ -564,6 +648,8 @@ export function ExtensionsTab({
               </tbody>
             </table>
           </div>
+        )}
+          </>
         )}
       </div>
 

@@ -191,8 +191,41 @@ export interface SqlExtensionMutateResult {
   installed?: boolean;
   removed?: string;
   version?: string;
+  build_method?: "prebuilt" | "pgxs" | string;
+  source_url?: string;
+  requires_preload?: boolean;
+  preload_library?: string;
   restart_recommended?: boolean;
   extension?: SqlExtensionEntry;
+}
+
+export interface SqlRemoteExtensionEntry {
+  name: string;
+  display_name?: string;
+  aliases?: string[];
+  dist?: string;
+  version?: string;
+  summary: string;
+  category?: string;
+  homepage?: string;
+  author?: string;
+  source: "curated" | "pgxn" | string;
+  install_method: "prebuilt" | "pgxs" | "unavailable" | string;
+  installable: boolean;
+  installed: boolean;
+  requires_preload?: boolean;
+  preload_library?: string;
+}
+
+export interface SqlRemoteCatalogResult {
+  engine: string;
+  version: string;
+  platform: string;
+  query: string;
+  pgxs_available: boolean;
+  pgxs_hint?: string;
+  pgxn_error?: string;
+  items: SqlRemoteExtensionEntry[];
 }
 
 export interface QueryHistoryEntry {

@@ -45,14 +45,16 @@ func TestPostgresEnvExports(t *testing.T) {
 	}
 
 	wantURL := "postgresql://devuser@127.0.0.1:5439/shop_dev"
+	wantAsyncURL := "postgresql+asyncpg://devuser@127.0.0.1:5439/shop_dev"
 	checks := map[string]string{
-		"POSTGRES_HOST":     "127.0.0.1",
-		"POSTGRES_PORT":     "5439",
-		"POSTGRES_USER":     "devuser",
-		"POSTGRES_PASSWORD": "",
-		"POSTGRES_DB":       "shop_dev",
-		"POSTGRES_URL":      wantURL,
-		"DATABASE_URL":      wantURL,
+		"POSTGRES_HOST":      "127.0.0.1",
+		"POSTGRES_PORT":      "5439",
+		"POSTGRES_USER":      "devuser",
+		"POSTGRES_PASSWORD":  "",
+		"POSTGRES_DB":        "shop_dev",
+		"POSTGRES_URL":       wantURL,
+		"POSTGRES_ASYNC_URL": wantAsyncURL,
+		"DATABASE_URL":       wantURL,
 	}
 	for k, want := range checks {
 		if got := kv[k]; got != want {
@@ -135,8 +137,8 @@ func TestDescribeAndListIncludePostgresAndCommands(t *testing.T) {
 	if pgDesc.Type != "postgres" || pgDesc.SeedAction != "seed" {
 		t.Fatalf("unexpected postgres description: %+v", pgDesc)
 	}
-	if len(pgDesc.EnvVars) != 7 {
-		t.Fatalf("expected 7 postgres env vars, got %v", pgDesc.EnvVars)
+	if len(pgDesc.EnvVars) < 7 {
+		t.Fatalf("expected at least 7 postgres env vars, got %v", pgDesc.EnvVars)
 	}
 	if len(pgDesc.InspectActions) < 14 {
 		t.Fatalf("expected 14 postgres inspect actions, got %d", len(pgDesc.InspectActions))

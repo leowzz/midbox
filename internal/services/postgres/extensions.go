@@ -381,18 +381,32 @@ func (s *Service) inspectExtensionImport(ctx context.Context, overrideVersion, n
 	}, nil
 }
 
-func (s *Service) inspectExtensionInstall(ctx context.Context, overrideVersion, name, customURL string) (map[string]any, error) {
+func (s *Service) inspectExtensionsCatalog(ctx context.Context, overrideVersion, binaryDir, query string, includeRemote bool) (*pgRuntime.RemoteExtensionSearchResult, error) {
+	rtMgr, ver, binDir := s.resolveExtRuntimeWithBin(overrideVersion, binaryDir)
+	return rtMgr.SearchRemoteExtensions(ctx, "postgres", ver, binDir, query, includeRemote)
+}
+
+func (s *Service) inspectExtensionInstall(ctx context.Context, overrideVersion, binaryDir, name, dist, extVersion, customURL string) (map[string]any, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("extension name is required")
 	}
-	rtMgr, ver := s.resolveExtRuntime(overrideVersion)
-	info, err := rtMgr.InstallExtension(ctx, "postgres", ver, name, customURL)
+	rtMgr, ver, binDir := s.resolveExtRuntimeWithBin(overrideVersion, binaryDir)
+	res, err := rtMgr.InstallRemoteExtension(ctx, "postgres", ver, binDir, pgRuntime.RemoteExtensionInstallRequest{
+		Name:      name,
+		Dist:      dist,
+		Version:   extVersion,
+		CustomURL: customURL,
+	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"extension":           info,
-		"version":             ver,
+		"extension":           res.Extension,
+		"version":             res.Version,
+		"build_method":        res.BuildMethod,
+		"source_url":          res.SourceURL,
+		"requires_preload":    res.RequiresPreload,
+		"preload_library":     res.PreloadLibrary,
 		"restart_recommended": s.running.Load(),
 	}, nil
 }
@@ -412,12 +426,24 @@ func (s *Service) inspectExtensionRemove(overrideVersion, name string) (map[stri
 }
 
 func (s *Service) resolveExtRuntime(overrideVersion string) (*pgRuntime.Manager, string) {
+	rtMgr, ver, _ := s.resolveExtRuntimeWithBin(overrideVersion, "")
+	return rtMgr, ver
+}
+
+func (s *Service) resolveExtRuntimeWithBin(overrideVersion, overrideBinDir string) (*pgRuntime.Manager, string, string) {
 	s.mu.RLock()
 	rtMgr := s.runtimeMgr
 	ver := s.version
+	binDir := ""
+	if s.resolved != nil {
+		binDir = s.resolved.BinDir
+	}
 	s.mu.RUnlock()
 	if strings.TrimSpace(overrideVersion) != "" {
 		ver = strings.TrimSpace(overrideVersion)
+	}
+	if strings.TrimSpace(overrideBinDir) != "" {
+		binDir = strings.TrimSpace(overrideBinDir)
 	}
 	if ver == "" {
 		ver = defaultPGVersion
@@ -425,7 +451,7 @@ func (s *Service) resolveExtRuntime(overrideVersion string) (*pgRuntime.Manager,
 	if rtMgr == nil {
 		rtMgr = pgRuntime.NewManager(pgRuntime.DefaultCacheDir())
 	}
-	return rtMgr, ver
+	return rtMgr, ver, binDir
 }
 
 func (s *Service) inspectExtensionsOffline(version string, opts map[string]any) (map[string]any, error) {

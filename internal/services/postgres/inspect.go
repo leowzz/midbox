@@ -30,10 +30,12 @@ func (s *Service) InspectOffline(ctx context.Context, dataDir string, opts map[s
 		return s.inspectRuntimeStatusFor(version)
 	case "extensions":
 		return s.inspectExtensionsOffline(version, opts)
+	case "extensions.catalog":
+		return s.inspectExtensionsCatalog(ctx, version, optString(opts, "binary_dir", ""), optString(params, "q", ""), optBool(params, "remote", true))
 	case "extensions.import":
 		return s.inspectExtensionImport(ctx, version, optString(params, "name", ""), optString(params, "from", ""))
 	case "extensions.install":
-		return s.inspectExtensionInstall(ctx, version, optString(params, "name", ""), optString(params, "url", ""))
+		return s.inspectExtensionInstall(ctx, version, optString(opts, "binary_dir", ""), optString(params, "name", ""), optString(params, "dist", ""), optString(params, "ext_version", ""), optString(params, "url", ""))
 	case "extensions.remove":
 		return s.inspectExtensionRemove(version, optString(params, "name", ""))
 	case "snapshots.list":
@@ -58,10 +60,12 @@ func (s *Service) Inspect(ctx context.Context, action string, params map[string]
 		return s.inspectSnapshotsListFor("", "")
 	case "snapshots.delete":
 		return s.inspectSnapshotsDeleteFor("", "", optString(params, "name", ""))
+	case "extensions.catalog":
+		return s.inspectExtensionsCatalog(ctx, optString(params, "version", ""), "", optString(params, "q", ""), optBool(params, "remote", true))
 	case "extensions.import":
 		return s.inspectExtensionImport(ctx, optString(params, "version", ""), optString(params, "name", ""), optString(params, "from", ""))
 	case "extensions.install":
-		return s.inspectExtensionInstall(ctx, optString(params, "version", ""), optString(params, "name", ""), optString(params, "url", ""))
+		return s.inspectExtensionInstall(ctx, optString(params, "version", ""), "", optString(params, "name", ""), optString(params, "dist", ""), optString(params, "ext_version", ""), optString(params, "url", ""))
 	case "extensions.remove":
 		return s.inspectExtensionRemove(optString(params, "version", ""), optString(params, "name", ""))
 	}
