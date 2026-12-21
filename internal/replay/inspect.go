@@ -32,11 +32,13 @@ type Stats struct {
 // CassetteSummary is a lightweight row returned by ListCassettes.
 type CassetteSummary struct {
 	Key          string    `json:"key"`
+	Protocol     string    `json:"protocol"`
 	Method       string    `json:"method"`
 	Path         string    `json:"path"`
 	Query        string    `json:"query,omitempty"`
 	Model        string    `json:"model,omitempty"`
 	Stream       bool      `json:"stream"`
+	WSFrames     int       `json:"ws_frames,omitempty"`
 	StatusCode   int       `json:"status_code"`
 	RequestBytes int       `json:"request_bytes"`
 	ResponseSize int       `json:"response_bytes"`
@@ -49,6 +51,7 @@ type CassetteSummary struct {
 // CassetteDetail contains the full redacted request and decoded response payload.
 type CassetteDetail struct {
 	Key             string              `json:"key"`
+	Protocol        string              `json:"protocol"`
 	Method          string              `json:"method"`
 	Path            string              `json:"path"`
 	Query           string              `json:"query,omitempty"`
@@ -60,6 +63,7 @@ type CassetteDetail struct {
 	ResponseHeaders map[string][]string `json:"response_headers,omitempty"`
 	ResponseBody    string              `json:"response_body"`
 	ResponseBinary  bool                `json:"response_binary"`
+	WSMessages      []WSMessage         `json:"ws_messages,omitempty"`
 	DurationMs      int64               `json:"duration_ms"`
 	RecordedAt      time.Time           `json:"recorded_at"`
 }
@@ -149,14 +153,20 @@ func (s *Server) ListCassettes(q, method string, statusFilter, limit int) ([]Cas
 		if info, err := de.Info(); err == nil {
 			fileBytes = info.Size()
 		}
+		proto := c.Protocol
+		if proto == "" {
+			proto = "http"
+		}
 		rawResp, _ := base64.StdEncoding.DecodeString(c.ResponseBodyB6)
 		items = append(items, CassetteSummary{
 			Key:          c.Key,
+			Protocol:     proto,
 			Method:       c.Method,
 			Path:         c.Path,
 			Query:        c.Query,
 			Model:        model,
 			Stream:       stream,
+			WSFrames:     len(c.WSMessages),
 			StatusCode:   c.StatusCode,
 			RequestBytes: len(c.RequestBody),
 			ResponseSize: len(rawResp),
@@ -209,8 +219,13 @@ func (s *Server) GetCassette(key string) (*CassetteDetail, error) {
 		}
 		model, stream = extractLLMHints([]byte(c.RequestBody), ct)
 	}
+	proto := c.Protocol
+	if proto == "" {
+		proto = "http"
+	}
 	return &CassetteDetail{
 		Key:             c.Key,
+		Protocol:        proto,
 		Method:          c.Method,
 		Path:            c.Path,
 		Query:           c.Query,
@@ -222,6 +237,7 @@ func (s *Server) GetCassette(key string) (*CassetteDetail, error) {
 		ResponseHeaders: c.ResponseHeader,
 		ResponseBody:    respStr,
 		ResponseBinary:  isBin,
+		WSMessages:      c.WSMessages,
 		DurationMs:      c.DurationMs,
 		RecordedAt:      c.RecordedAt,
 	}, nil

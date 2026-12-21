@@ -52,11 +52,11 @@ func (s *Service) Meta() core.ServiceMeta {
 		DisplayName: "LLM Replay Proxy",
 		Category:    "proxy",
 		Engine:      "Cassette Record/Replay + Auto-Redact",
-		Protocol:    "HTTP / HTTPS",
+		Protocol:    "HTTP / HTTPS / WS / WSS",
 		DefaultHost: "127.0.0.1",
 		DefaultPort: 20490,
 		Workbench:   "llmproxy",
-		Description: "Deterministic HTTP/LLM record-and-replay proxy with canonical JSON/SSE cassette caching, automatic credential redaction, and offline replay for Agent evals.",
+		Description: "Deterministic HTTP/SSE/WebSocket record-and-replay proxy with real-time streaming passthrough, automatic credential redaction, and offline replay for Agent evals.",
 		Options: []core.OptionSpec{
 			{
 				Key:         "mode",

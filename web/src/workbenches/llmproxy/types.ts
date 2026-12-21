@@ -21,11 +21,13 @@ export interface LlmProxyOverview {
 
 export interface CassetteSummary {
   key: string;
+  protocol?: string;
   method: string;
   path: string;
   query?: string;
   model?: string;
   stream: boolean;
+  ws_frames?: number;
   status_code: number;
   request_bytes: number;
   response_bytes: number;
@@ -37,6 +39,7 @@ export interface CassetteSummary {
 
 export interface CassetteDetail {
   key: string;
+  protocol?: string;
   method: string;
   path: string;
   query?: string;

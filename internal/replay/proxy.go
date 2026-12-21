@@ -38,9 +38,10 @@ var defaultRedactedHeaders = map[string]bool{
 	"set-cookie":          true,
 }
 
-// Cassette stores one recorded HTTP/LLM request-response pair on disk.
+// Cassette stores one recorded HTTP/LLM or WebSocket session on disk.
 type Cassette struct {
 	Key            string              `json:"key"`
+	Protocol       string              `json:"protocol,omitempty"` // http | websocket
 	Method         string              `json:"method"`
 	Path           string              `json:"path"`
 	Query          string              `json:"query,omitempty"`
@@ -51,6 +52,7 @@ type Cassette struct {
 	StatusCode     int                 `json:"status_code"`
 	ResponseHeader map[string][]string `json:"response_headers,omitempty"`
 	ResponseBodyB6 string              `json:"response_body_b64,omitempty"`
+	WSMessages     []WSMessage         `json:"ws_messages,omitempty"`
 	DurationMs     int64               `json:"duration_ms,omitempty"`
 	RecordedAt     time.Time           `json:"recorded_at"`
 }
@@ -76,6 +78,7 @@ type Server struct {
 	redactHeaders    map[string]bool
 	httpClient       *http.Client
 	allowEmptyUpAuto bool
+	allowInsecureTLS bool
 
 	keyLocksMu sync.Mutex
 	keyLocks   map[string]*sync.Mutex
@@ -133,6 +136,7 @@ func NewServer(cfg Config) (*Server, error) {
 		mode:             mode,
 		redactHeaders:    redact,
 		allowEmptyUpAuto: cfg.AllowEmptyUpAuto,
+		allowInsecureTLS: cfg.AllowInsecureTLS,
 		httpClient:       &http.Client{Timeout: timeout, Transport: transport},
 		keyLocks:         make(map[string]*sync.Mutex),
 	}, nil
@@ -221,6 +225,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isWebSocketUpgrade(r) {
+		s.serveWebSocket(w, r)
+		return
+	}
+
 	s.totalOps.Add(1)
 	s.lastEvent.Store(time.Now().UnixMilli())
 
@@ -264,6 +273,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targetURL := *upstream
+	switch strings.ToLower(targetURL.Scheme) {
+	case "ws":
+		targetURL.Scheme = "http"
+	case "wss":
+		targetURL.Scheme = "https"
+	}
 	targetURL.Path = joinURLPath(upstream.Path, r.URL.Path)
 	targetURL.RawQuery = r.URL.RawQuery
 
@@ -291,17 +306,60 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		s.errors.Add(1)
-		writeProxyJSON(w, http.StatusBadGateway, map[string]any{"error": "read upstream body: " + err.Error()})
-		return
+
+	// Real-time streaming passthrough: forward headers immediately and flush every chunk
+	// to the client while teeing bytes into respBuf for cassette persistence.
+	sanitizedRespHdr := sanitizeHeaders(resp.Header, redact)
+	for k, vals := range sanitizedRespHdr {
+		if redact[strings.ToLower(k)] {
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("X-Midbox-Proxy", "recorded")
+	w.Header().Set("X-Midbox-Cassette-Key", key)
+	w.WriteHeader(resp.StatusCode)
+
+	flusher, canFlush := w.(http.Flusher)
+	if canFlush {
+		flusher.Flush()
+	}
+
+	var respBuf bytes.Buffer
+	chunk := make([]byte, 32*1024)
+	streamOK := true
+	for {
+		n, rerr := resp.Body.Read(chunk)
+		if n > 0 {
+			respBuf.Write(chunk[:n])
+			if _, werr := w.Write(chunk[:n]); werr != nil {
+				streamOK = false
+				break
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				streamOK = false
+				s.errors.Add(1)
+			}
+			break
+		}
 	}
 	durationMs := time.Since(start).Milliseconds()
+
+	if !streamOK {
+		return
+	}
 
 	model, isStream := extractLLMHints(reqBody, resp.Header.Get("Content-Type"))
 	cassette := Cassette{
 		Key:            key,
+		Protocol:       "http",
 		Method:         r.Method,
 		Path:           r.URL.Path,
 		Query:          r.URL.RawQuery,
@@ -310,17 +368,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		RequestHeaders: sanitizeHeaders(r.Header, redact),
 		RequestBody:    string(reqBody),
 		StatusCode:     resp.StatusCode,
-		ResponseHeader: sanitizeHeaders(resp.Header, redact),
-		ResponseBodyB6: base64.StdEncoding.EncodeToString(respBody),
+		ResponseHeader: sanitizedRespHdr,
+		ResponseBodyB6: base64.StdEncoding.EncodeToString(respBuf.Bytes()),
 		DurationMs:     durationMs,
 		RecordedAt:     time.Now().UTC(),
 	}
 	if err := fsutil.WriteJSONAtomic(cassettePath, cassette, 0o644); err == nil {
 		s.recorded.Add(1)
 	}
-	w.Header().Set("X-Midbox-Proxy", "recorded")
-	w.Header().Set("X-Midbox-Cassette-Key", key)
-	writeCassetteResponse(w, &cassette, redact)
 }
 
 func (s *Server) handleStats(w http.ResponseWriter) {

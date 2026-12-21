@@ -13,7 +13,7 @@ import { useLlmProxyState } from "./useLlmProxyState";
 import type { LlmProxyTab, ProxyMode } from "./types";
 
 function statusBadgeClass(code: number): string {
-  if (code >= 200 && code < 300) return "bg-ok-soft text-ok";
+  if (code === 101 || (code >= 200 && code < 300)) return "bg-ok-soft text-ok";
   if (code >= 400) return "bg-err-soft text-err";
   return "bg-amber-soft text-amber";
 }
@@ -56,7 +56,13 @@ export default function LlmProxyWorkbench({
       st.cassettes.map((c) => ({
         id: c.key,
         label: `${c.method} ${c.path}${c.model ? ` · ${c.model}` : ""}`,
-        sublabel: `${c.key.slice(0, 10)} · ${formatBytes(c.response_bytes)} · ${c.duration_ms}ms${c.stream ? " · SSE" : ""}`,
+        sublabel: `${c.key.slice(0, 10)} · ${formatBytes(c.response_bytes)} · ${c.duration_ms}ms${
+          c.protocol === "websocket"
+            ? ` · WS (${c.ws_frames ?? 0})`
+            : c.stream
+              ? " · SSE"
+              : ""
+        }`,
         badge: String(c.status_code),
         badgeClass: statusBadgeClass(c.status_code),
       })),

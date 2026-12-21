@@ -38,7 +38,7 @@ export function CassetteDetailHeader({
     .join(" \\\n");
 
   const statusTone =
-    detail.status_code >= 200 && detail.status_code < 300
+    detail.status_code === 101 || (detail.status_code >= 200 && detail.status_code < 300)
       ? "bg-ok-soft text-ok"
       : detail.status_code >= 400
         ? "bg-err-soft text-err"
@@ -63,10 +63,16 @@ export function CassetteDetailHeader({
               {detail.model}
             </span>
           )}
-          {detail.stream && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-soft text-amber font-medium">
-              {lt("detail.streamBadge")}
+          {detail.protocol === "websocket" ? (
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-ok-soft text-ok font-medium">
+              WebSocket
             </span>
+          ) : (
+            detail.stream && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-soft text-amber font-medium">
+                {lt("detail.streamBadge")}
+              </span>
+            )
           )}
         </div>
         <div className="text-[11.5px] text-muted font-mono mt-1 flex items-center gap-3 flex-wrap">
@@ -185,7 +191,7 @@ export function CassetteDetailBody({
         </div>
         <JsonCodeBlock
           value={detail.response_body || "(empty response body)"}
-          label={detail.stream ? "SSE" : "JSON"}
+          label={detail.protocol === "websocket" ? "WS JSON" : detail.stream ? "SSE" : "JSON"}
           maxHeight="lg:max-h-[calc(100vh-280px)]"
           onCopy={onCopy}
         />
