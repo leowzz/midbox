@@ -425,7 +425,7 @@ export function ServiceConfigDrawer({
                   onClick={() => setAdvancedOpen((v) => !v)}
                   className="flex items-center justify-between gap-2 w-full bg-transparent border-0 p-0 cursor-pointer text-left"
                 >
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-muted hover:text-ink">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-muted hover:text-ink shrink-0 whitespace-nowrap">
                     {advancedOpen ? (
                       <ChevronDown className="w-3.5 h-3.5" />
                     ) : (

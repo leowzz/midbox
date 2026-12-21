@@ -159,6 +159,10 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "持久化邮件",
       description: "在 DataDir 下持久化原始 .eml 文件与 index.jsonl，重启后保留。",
     },
+    "smtp.starttls": {
+      label: "声明 STARTTLS 能力",
+      description: "在 EHLO 响应中宣告 250-STARTTLS（同端口始终接受 STARTTLS 命令与隐式 SMTPS）。",
+    },
 
     // Webhook
     "webhook.max_requests": {
@@ -201,6 +205,10 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     },
 
     // NATS
+    "nats.jetstream": {
+      label: "启用 JetStream",
+      description: "启用内置 JetStream 持久化 Stream、Consumer 与 Key-Value 存储。",
+    },
     "nats.max_payload_kb": {
       label: "最大载荷大小（KB）",
       description: "单条 PUB/HPUB 消息载荷的最大体积，单位 KiB（64 - 65536）。",
@@ -285,6 +293,22 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "最大连接数",
       description: "PostgreSQL 允许的最大并发客户端连接数。",
     },
+    "postgres.durability": {
+      label: "持久化模式",
+      description: "safe 启用 fsync、synchronous_commit 与 full_page_writes；fast 关闭以加速临时开发与 CI 运行。",
+    },
+    "postgres.extensions": {
+      label: "预装扩展",
+      description: "逗号分隔的 PostgreSQL 扩展列表，启动时校验运行时并在默认数据库中自动创建（如 vector,pg_trgm）。",
+    },
+    "postgres.shared_preload_libraries": {
+      label: "预加载共享库",
+      description: "写入 postgresql.conf 的 shared_preload_libraries（逗号分隔，如 pg_stat_statements）。",
+    },
+    "postgres.custom_conf": {
+      label: "自定义 postgresql.conf",
+      description: "追加到 postgresql.conf 的额外 key = value 参数（换行或分号分隔）。",
+    },
   },
   en: {
     "redis.aof_rewrite_min_mb": {
@@ -346,6 +370,30 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "postgres.max_connections": {
       label: "Max Connections",
       description: "Maximum concurrent client connections allowed by PostgreSQL.",
+    },
+    "postgres.durability": {
+      label: "Durability Mode",
+      description: "safe enables fsync, synchronous_commit and full_page_writes; fast disables them for disposable dev/CI runs.",
+    },
+    "postgres.extensions": {
+      label: "Required Extensions",
+      description: "Comma-separated PostgreSQL extensions to verify during runtime resolution and auto-create in the default database (e.g. vector,pg_trgm).",
+    },
+    "postgres.shared_preload_libraries": {
+      label: "Shared Preload Libraries",
+      description: "Comma-separated libraries for postgresql.conf shared_preload_libraries (e.g. pg_stat_statements).",
+    },
+    "postgres.custom_conf": {
+      label: "Custom postgresql.conf",
+      description: "Additional key = value directives appended to postgresql.conf (newline or semicolon separated).",
+    },
+    "nats.jetstream": {
+      label: "Enable JetStream",
+      description: "Enable embedded JetStream persistent streams, consumers, and Key-Value store.",
+    },
+    "smtp.starttls": {
+      label: "Advertise STARTTLS",
+      description: "Advertise 250-STARTTLS in EHLO (STARTTLS command and implicit SMTPS are always accepted on the same port).",
     },
     "webhook.max_requests": {
       label: "Max Requests",
