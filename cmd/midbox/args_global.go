@@ -19,6 +19,7 @@ var hoistableClientCommands = map[string]struct{}{
 	"redis":    {},
 	"pg":       {},
 	"snapshot": {},
+	"apply":    {},
 	"mail":     {},
 	"webhook":  {},
 	"otlp":     {},

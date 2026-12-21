@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/config"
+	"github.com/leo/midbox/internal/snapshot"
 )
 
 // ForkProjectRequest configures Supervisor.ForkProject.
@@ -196,57 +197,216 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 	forked := make(map[string]ForkResult, len(metas))
 	snapshotForkedCount := 0
 	var snapErrors []string
-
-	for _, m := range metas {
-		srcSC := srcProj.Services[m.Type]
-		dstSC := dstProj.Services[m.Type]
-
-		s.mu.RLock()
-		inst, exists := s.instances[instanceKey{project: srcName, service: m.Type}]
-		var liveSvc Service
-		if exists {
-			liveSvc = inst.service
-		}
-		s.mu.RUnlock()
-
-		var forkable Forkable
-		if liveSvc != nil {
-			forkable, _ = liveSvc.(Forkable)
-		} else if probe, err := s.registry.New(m.Type); err == nil {
-			forkable, _ = probe.(Forkable)
-		}
-		if forkable == nil {
-			if srcSC.Enabled {
-				forked[m.Type] = ForkResult{
-					Skipped: true,
-					Reason:  "service does not support fork yet",
+	var worldSnapMeta *WorldSnapshotMeta
+	worldSnapDir := ""
+	if snapName != "" {
+		wsRoot := worldSnapshotsRoot(dataDir, srcName)
+		if wsStore, loadErr := loadWorldMeta(wsRoot); loadErr == nil {
+			if m, ok := wsStore.Snapshots[snapName]; ok {
+				candDir := filepath.Join(wsRoot, snapName)
+				if info, stErr := os.Stat(candDir); stErr == nil && info.IsDir() {
+					cp := m
+					worldSnapMeta = &cp
+					worldSnapDir = candDir
 				}
 			}
-			continue
 		}
+	}
 
-		res, err := forkable.ForkFrom(ctx, ForkRequest{
-			SrcDataDir:   filepath.Join(dataDir, srcName, m.Type),
-			SrcOpts:      mergeDefaults(m, srcSC.Options),
-			SnapshotName: snapName,
-			DstDataDir:   filepath.Join(dataDir, dstName, m.Type),
-			DstOpts:      mergeDefaults(m, dstSC.Options),
-		})
-		if err != nil {
-			if snapName != "" {
-				snapErrors = append(snapErrors, fmt.Sprintf("%s: %v", m.Type, err))
-				forked[m.Type] = ForkResult{Skipped: true, Reason: err.Error()}
+	if worldSnapMeta != nil {
+		// Path A: Fork from a coordinated namespace world snapshot.
+		for _, m := range metas {
+			entry, included := worldSnapMeta.Services[m.Type]
+			if !included {
 				continue
 			}
-			if srcSC.Enabled {
-				return nil, fmt.Errorf("fork service %s: %w", m.Type, err)
+			srcSC := srcProj.Services[m.Type]
+			dstSC := dstProj.Services[m.Type]
+			srcSvcDir := filepath.Join(dataDir, srcName, m.Type)
+			dstSvcDir := filepath.Join(dataDir, dstName, m.Type)
+
+			if entry.Mode == worldModeNative {
+				if entry.Empty {
+					forked[m.Type] = ForkResult{Skipped: true, Reason: "empty in world snapshot"}
+					continue
+				}
+				forkable := s.resolveForkable(srcName, m.Type)
+				if forkable == nil {
+					return nil, fmt.Errorf("service %s does not support fork from native snapshot", m.Type)
+				}
+				res, err := forkable.ForkFrom(ctx, ForkRequest{
+					SrcDataDir:   srcSvcDir,
+					SrcOpts:      mergeDefaults(m, srcSC.Options),
+					SnapshotName: entry.NativeName,
+					DstDataDir:   dstSvcDir,
+					DstOpts:      mergeDefaults(m, dstSC.Options),
+				})
+				if err != nil {
+					return nil, fmt.Errorf("fork native service %s (%s): %w", m.Type, entry.NativeName, err)
+				}
+				forked[m.Type] = res
+				snapshotForkedCount++
+				continue
 			}
-			forked[m.Type] = ForkResult{Skipped: true, Reason: err.Error()}
-			continue
-		}
-		forked[m.Type] = res
-		if snapName != "" && !res.Skipped {
+
+			// Generic service stored inside the world snapshot directory.
+			if entry.Empty {
+				forked[m.Type] = ForkResult{SourceSnapshot: snapName, Skipped: true, Reason: "empty in world snapshot"}
+				snapshotForkedCount++
+				continue
+			}
+			snapSvcDir := filepath.Join(worldSnapDir, "services", m.Type)
+			cloneMode, err := snapshot.CloneDir(ctx, snapSvcDir, dstSvcDir)
+			if err != nil {
+				return nil, fmt.Errorf("fork generic service %s from world snapshot: %w", m.Type, err)
+			}
+			forked[m.Type] = ForkResult{
+				CloneMode:      cloneMode,
+				SourceSnapshot: snapName,
+				LocalSnapshot:  snapName,
+				SizeBytes:      dirSizeBytes(dstSvcDir),
+			}
 			snapshotForkedCount++
+		}
+
+		// Fork mounted external directories into isolated per-namespace mount paths.
+		if len(worldSnapMeta.MountedDirs) > 0 {
+			forkedMounts := make(map[string]string, len(worldSnapMeta.MountedDirs))
+			for alias, entry := range worldSnapMeta.MountedDirs {
+				dstMount := filepath.Join(dataDir, dstName, worldMountsForkDirName, alias)
+				if entry.Empty {
+					if err := os.MkdirAll(dstMount, 0o755); err != nil {
+						return nil, fmt.Errorf("create forked mount dir %s: %w", alias, err)
+					}
+				} else {
+					snapMountDir := filepath.Join(worldSnapDir, "dirs", alias)
+					if err := os.MkdirAll(filepath.Dir(dstMount), 0o755); err != nil {
+						return nil, err
+					}
+					if _, err := snapshot.CloneDir(ctx, snapMountDir, dstMount); err != nil {
+						return nil, fmt.Errorf("fork mounted dir %s: %w", alias, err)
+					}
+				}
+				forkedMounts[alias] = dstMount
+			}
+			if err := s.cfgMgr.Update(func(c *config.Config) error {
+				p := c.Projects[dstName]
+				p.MountedDirs = forkedMounts
+				c.Projects[dstName] = p
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		// Path B (live active full-ns fork) or Path C (single-service native snapshot fork).
+		for _, m := range metas {
+			srcSC := srcProj.Services[m.Type]
+			dstSC := dstProj.Services[m.Type]
+			srcSvcDir := filepath.Join(dataDir, srcName, m.Type)
+			dstSvcDir := filepath.Join(dataDir, dstName, m.Type)
+
+			forkable := s.resolveForkable(srcName, m.Type)
+			if forkable != nil {
+				res, err := forkable.ForkFrom(ctx, ForkRequest{
+					SrcDataDir:   srcSvcDir,
+					SrcOpts:      mergeDefaults(m, srcSC.Options),
+					SnapshotName: snapName,
+					DstDataDir:   dstSvcDir,
+					DstOpts:      mergeDefaults(m, dstSC.Options),
+				})
+				if err != nil {
+					if snapName != "" {
+						snapErrors = append(snapErrors, fmt.Sprintf("%s: %v", m.Type, err))
+						forked[m.Type] = ForkResult{Skipped: true, Reason: err.Error()}
+						continue
+					}
+					if srcSC.Enabled {
+						return nil, fmt.Errorf("fork service %s: %w", m.Type, err)
+					}
+					forked[m.Type] = ForkResult{Skipped: true, Reason: err.Error()}
+					continue
+				}
+				forked[m.Type] = res
+				if snapName != "" && !res.Skipped {
+					snapshotForkedCount++
+				}
+				continue
+			}
+
+			// In Path C (named single-service snapshot), skip non-Forkable services.
+			if snapName != "" {
+				if srcSC.Enabled {
+					forked[m.Type] = ForkResult{
+						Skipped: true,
+						Reason:  "service does not support named snapshot fork without world snapshot",
+					}
+				}
+				continue
+			}
+
+			// Path B: live fork for generic embedded services.
+			wasRunning, _ := s.serviceRuntimeState(srcName, m.Type)
+			if !srcSC.Enabled && !wasRunning && !dirHasEntries(srcSvcDir) {
+				continue
+			}
+			if wasRunning {
+				if err := s.stopService(ctx, srcName, m.Type, false); err != nil {
+					return nil, fmt.Errorf("quiesce source service %s for fork: %w", m.Type, err)
+				}
+			}
+			var res ForkResult
+			var cloneErr error
+			if dirHasEntries(srcSvcDir) {
+				var mode string
+				mode, cloneErr = snapshot.CloneDir(ctx, srcSvcDir, dstSvcDir)
+				if cloneErr == nil {
+					res = ForkResult{
+						CloneMode: mode,
+						SizeBytes: dirSizeBytes(dstSvcDir),
+					}
+				}
+			} else {
+				res = ForkResult{Skipped: true, Reason: "source data directory empty"}
+			}
+			if wasRunning {
+				if restartErr := s.StartService(context.WithoutCancel(ctx), srcName, m.Type); restartErr != nil && cloneErr == nil {
+					return nil, fmt.Errorf("restart source service %s after fork: %w", m.Type, restartErr)
+				}
+			}
+			if cloneErr != nil {
+				return nil, fmt.Errorf("fork service %s data dir: %w", m.Type, cloneErr)
+			}
+			forked[m.Type] = res
+		}
+
+		// Path B: also clone mounted directories into isolated per-namespace mount paths.
+		if snapName == "" && len(srcProj.MountedDirs) > 0 {
+			forkedMounts := make(map[string]string, len(srcProj.MountedDirs))
+			for alias, srcMountPath := range srcProj.MountedDirs {
+				dstMount := filepath.Join(dataDir, dstName, worldMountsForkDirName, alias)
+				if dirHasEntries(srcMountPath) {
+					if err := os.MkdirAll(filepath.Dir(dstMount), 0o755); err != nil {
+						return nil, err
+					}
+					if _, err := snapshot.CloneDir(ctx, srcMountPath, dstMount); err != nil {
+						return nil, fmt.Errorf("fork mounted dir %s: %w", alias, err)
+					}
+				} else {
+					if err := os.MkdirAll(dstMount, 0o755); err != nil {
+						return nil, fmt.Errorf("create forked mount dir %s: %w", alias, err)
+					}
+				}
+				forkedMounts[alias] = dstMount
+			}
+			if err := s.cfgMgr.Update(func(c *config.Config) error {
+				p := c.Projects[dstName]
+				p.MountedDirs = forkedMounts
+				c.Projects[dstName] = p
+				return nil
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -254,7 +414,7 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 		if len(snapErrors) > 0 {
 			return nil, fmt.Errorf("fork snapshot %s@%s failed: %s", srcName, snapName, strings.Join(snapErrors, "; "))
 		}
-		return nil, fmt.Errorf("no forkable service in %q matched snapshot %q", srcName, snapName)
+		return nil, fmt.Errorf("no forkable service or world snapshot in %q matched %q", srcName, snapName)
 	}
 
 	cleanupOnErr = false
@@ -285,6 +445,28 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 	}
 	out.DurationMs = math.Round(float64(time.Since(start).Microseconds())/10.0) / 100.0
 	return out, nil
+}
+
+func (s *Supervisor) resolveForkable(project, svcType string) Forkable {
+	s.mu.RLock()
+	inst, exists := s.instances[instanceKey{project: project, service: svcType}]
+	var liveSvc Service
+	if exists {
+		liveSvc = inst.service
+	}
+	s.mu.RUnlock()
+
+	if liveSvc != nil {
+		if f, ok := liveSvc.(Forkable); ok {
+			return f
+		}
+	}
+	if probe, err := s.registry.New(svcType); err == nil {
+		if f, ok := probe.(Forkable); ok {
+			return f
+		}
+	}
+	return nil
 }
 
 func cloneOptionsMap(src map[string]any) map[string]any {

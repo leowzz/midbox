@@ -164,6 +164,9 @@ func cmdUp(args []string, streams ioStreams) error {
 	pidFileFlag := fs.String("pid-file", "", "PID metadata file path (default: <data_dir>/midbox.pid)")
 	ephemeralFlag := fs.Bool("ephemeral", false, "Run in an isolated temp workspace that auto-cleans on shutdown")
 	ownerPIDFlag := fs.Int("owner-pid", 0, "Shut down cleanly when the specified owner process exits")
+	manifestFlag := fs.String("manifest", "", "Optional path to midbox.yaml profile manifest to apply after startup")
+	profileFlag := fs.String("profile", "", "Profile name to apply from --manifest")
+	skipInitFlag := fs.Bool("skip-init", false, "Skip init commands and snapshot capture when applying --profile/--manifest")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -427,6 +430,18 @@ func cmdUp(args []string, streams ioStreams) error {
 		if err == nil {
 			// Detach from child wait goroutine; child lives independently.
 			api := newAPIClient(baseURL, displayAddr, 15*time.Second)
+			if strings.TrimSpace(*manifestFlag) != "" || strings.TrimSpace(*profileFlag) != "" {
+				mPath := strings.TrimSpace(*manifestFlag)
+				if mPath == "" {
+					mPath = discoverDefaultManifestPath()
+				}
+				if mPath == "" {
+					return usageError("no manifest found for --profile %q (pass --manifest <path>)", *profileFlag)
+				}
+				if _, err := applyProfile(context.Background(), api, mPath, *profileFlag, targetNS, waitLimit, *skipInitFlag, streams); err != nil {
+					return runtimeError("%v", err)
+				}
+			}
 			return printUpResultWithMeta(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, reportedPIDFile, false, targetNS, *ephemeralFlag, absConfig, resolvedData, *ownerPIDFlag)
 		}
 
@@ -547,6 +562,9 @@ Flags:
   --pid-file <path>       PID metadata file (default <data_dir>/midbox.pid)
   --ephemeral             Start in an isolated temp workspace (auto-free port, auto-cleanup on exit)
   --owner-pid <pid>       Shut down cleanly when the specified owner process exits
+  --manifest <path>       Apply a declarative midbox.yaml manifest after startup
+  --profile <name>        Profile name to apply from --manifest
+  --skip-init             Skip init commands when applying --manifest/--profile
   --json                  Emit JSON output
 `)
 }

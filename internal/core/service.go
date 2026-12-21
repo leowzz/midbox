@@ -186,5 +186,27 @@ type Forkable interface {
 	ForkFrom(ctx context.Context, req ForkRequest) (ForkResult, error)
 }
 
+// SnapshotMeta is a service-agnostic snapshot descriptor exposed by Snapshotable services.
+type SnapshotMeta struct {
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Engine      string    `json:"engine,omitempty"`
+	Version     string    `json:"version,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	SizeBytes   int64     `json:"size_bytes"`
+	CloneMode   string    `json:"clone_mode"`
+	System      bool      `json:"system,omitempty"`
+	Active      bool      `json:"active,omitempty"`
+}
+
+// Snapshotable is an optional interface implemented by services that manage native
+// snapshots (for example, quiesced CoW directory snapshots of a managed native process).
+type Snapshotable interface {
+	CreateSnapshot(ctx context.Context, dataDir string, opts map[string]any, name, desc string, overwrite bool) (*SnapshotMeta, error)
+	ApplySnapshot(ctx context.Context, dataDir string, opts map[string]any, name string) (*SnapshotMeta, string, error)
+	DeleteSnapshot(dataDir string, opts map[string]any, name string) error
+	ListSnapshots(dataDir string, opts map[string]any) ([]SnapshotMeta, string, error)
+}
+
 // Factory constructs a fresh instance of a middleware service.
 type Factory func() Service

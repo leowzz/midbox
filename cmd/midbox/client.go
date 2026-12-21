@@ -535,8 +535,9 @@ func (c *apiClient) doJSON(ctx context.Context, method, path string, query url.V
 }
 
 type servicesListResponse struct {
-	Project  string                 `json:"project"`
-	Services []core.ServiceSnapshot `json:"services"`
+	Project     string                 `json:"project"`
+	Services    []core.ServiceSnapshot `json:"services"`
+	MountedDirs map[string]string      `json:"mounted_dirs,omitempty"`
 }
 
 type projectsListResponse struct {

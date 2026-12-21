@@ -28,6 +28,7 @@ type ProjectConfig struct {
 	Name        string                   `json:"name"`
 	Description string                   `json:"description,omitempty"`
 	Services    map[string]ServiceConfig `json:"services"`
+	MountedDirs map[string]string        `json:"mounted_dirs,omitempty"`
 }
 
 // Config is the in-memory aggregated configuration across the root index (midbox.json)

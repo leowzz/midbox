@@ -28,15 +28,21 @@ func cmdNS(args []string, streams ioStreams) error {
 		return cmdNSUse(rest, streams)
 	case "fork", "clone":
 		return cmdNSFork(rest, streams)
+	case "mount":
+		return cmdNSMount(rest, streams)
+	case "unmount":
+		return cmdNSUnmount(rest, streams)
+	case "mounts":
+		return cmdNSMounts(rest, streams)
 	case "delete", "rm":
 		return cmdNSDelete(rest, streams)
 	default:
-		return usageError("unknown ns subcommand %q (expected: list, create, use, fork, delete)", sub)
+		return usageError("unknown ns subcommand %q (expected: list, create, use, fork, mount, unmount, mounts, delete)", sub)
 	}
 }
 
 func printNSHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox ns <list|create|use|fork|delete> [args] [flags]   (alias: project)
+	_, _ = fmt.Fprint(w, `Usage: midbox ns <list|create|use|fork|mount|unmount|mounts|delete> [args] [flags]   (alias: project)
 
 Manage isolated MidBox namespaces (projects).
 
@@ -45,7 +51,10 @@ Subcommands:
   create <name> [--desc ...] [--enable a,b] [--start] [--activate]  Create a new namespace
   use <name>                                                        Switch active namespace and start its enabled services
   fork <src>[@<snapshot>] <dst> [--desc ...] [--no-start] [--activate]
-                                                                    CoW-fork a namespace (or named snapshot) into a new isolated slot
+                                                                    CoW-fork a namespace (or world/native snapshot) into a new isolated slot
+  mount <alias> <dir> [--ns <name>]                                 Mount an external host dir into world snapshots and forks
+  unmount <alias> [--ns <name>]                                     Remove a mounted dir registration (keeps files on disk)
+  mounts [--ns <name>]                                              List registered mounted dirs in a namespace
   delete <name> [--purge]                                           Delete a non-default namespace (--purge removes data dir)
 
 Common flags: --instance, -i, --pid, --addr, --config, --timeout, --json
@@ -251,4 +260,103 @@ func cmdNSDelete(args []string, streams ioStreams) error {
 	}
 	_, _ = fmt.Fprintf(streams.out, "deleted namespace %s\n", pos[0])
 	return nil
+}
+
+func cmdNSMount(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("ns mount", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printNSHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) != 2 {
+		return usageError("usage: midbox ns mount <alias> <dir> [--ns <name>] [--json]")
+	}
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	res, err := api.SetProjectMount(context.Background(), cf.resolveNS(), pos[0], pos[1])
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writePrettyJSON(streams.out, res)
+	}
+	_, _ = fmt.Fprintf(streams.out, "mounted %s -> %s (ns=%s)\n", pos[0], res["path"], res["project"])
+	return nil
+}
+
+func cmdNSUnmount(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("ns unmount", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printNSHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) != 1 {
+		return usageError("usage: midbox ns unmount <alias> [--ns <name>] [--json]")
+	}
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	res, err := api.DeleteProjectMount(context.Background(), cf.resolveNS(), pos[0])
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writePrettyJSON(streams.out, res)
+	}
+	_, _ = fmt.Fprintf(streams.out, "unmounted %s (ns=%s)\n", pos[0], res["project"])
+	return nil
+}
+
+func cmdNSMounts(args []string, streams ioStreams) error {
+	fs := flag.NewFlagSet("ns mounts", flag.ContinueOnError)
+	var cf commonClientFlags
+	cf.register(fs)
+	pos, err := parseInterspersedFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printNSHelp(streams.out)
+		return nil
+	}
+	if err != nil {
+		return usageError("%v", err)
+	}
+	if len(pos) > 0 {
+		return usageError("unexpected arguments: %s", strings.Join(pos, " "))
+	}
+	api, err := cf.newClient()
+	if err != nil {
+		return err
+	}
+	res, err := api.ListProjectMounts(context.Background(), cf.resolveNS())
+	if err != nil {
+		return runtimeError("%v", err)
+	}
+	if cf.jsonOut {
+		return writePrettyJSON(streams.out, res)
+	}
+	mounts, _ := res["mounted_dirs"].(map[string]any)
+	if len(mounts) == 0 {
+		_, _ = fmt.Fprintf(streams.out, "(no mounted dirs in namespace %v)\n", res["project"])
+		return nil
+	}
+	tw := tabwriter.NewWriter(streams.out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "ALIAS\tPATH")
+	for k, v := range mounts {
+		_, _ = fmt.Fprintf(tw, "%s\t%v\n", k, v)
+	}
+	return tw.Flush()
 }

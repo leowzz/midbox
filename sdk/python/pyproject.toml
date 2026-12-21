@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "midbox-sdk"
+version = "0.1.0"
+description = "Lightweight zero-dependency Python client and pytest fixtures for MidBox"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+pytest = ["pytest>=7.0"]
+
+[project.entry-points.pytest11]
+midbox = "midbox.pytest_plugin"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["midbox*"]

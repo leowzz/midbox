@@ -63,8 +63,17 @@ func NewServer(addr string, sup *core.Supervisor, opts ...ServerOption) *Server 
 	mux.HandleFunc("PUT /api/projects/{name}", s.handleUpdateProject)
 	mux.HandleFunc("POST /api/projects/{name}/activate", s.handleActivateProject)
 	mux.HandleFunc("POST /api/projects/{name}/fork", s.handleForkProject)
+	mux.HandleFunc("GET /api/projects/{name}/mounts", s.handleListProjectMounts)
+	mux.HandleFunc("PUT /api/projects/{name}/mounts/{alias}", s.handleSetProjectMount)
+	mux.HandleFunc("DELETE /api/projects/{name}/mounts/{alias}", s.handleDeleteProjectMount)
 	mux.HandleFunc("DELETE /api/projects/{name}", s.handleDeleteProject)
 	mux.HandleFunc("DELETE /api/projects/orphaned-data/{name}", s.handleDeleteOrphanedProjectData)
+
+	// World-state snapshots (namespace-wide coordinated snapshots)
+	mux.HandleFunc("GET /api/world/snapshots", s.handleListWorldSnapshots)
+	mux.HandleFunc("POST /api/world/snapshots", s.handleCreateWorldSnapshot)
+	mux.HandleFunc("POST /api/world/snapshots/{name}/apply", s.handleApplyWorldSnapshot)
+	mux.HandleFunc("DELETE /api/world/snapshots/{name}", s.handleDeleteWorldSnapshot)
 
 	// Services lifecycle & inspection
 	mux.HandleFunc("GET /api/services", s.handleListServices)
@@ -253,11 +262,15 @@ func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"project":       project,
 		"services":      list,
 		"stop_revision": core.StopRevision(project, gen, list),
-	})
+	}
+	if mounts, mErr := s.supervisor.ListProjectMounts(project); mErr == nil && len(mounts) > 0 {
+		payload["mounted_dirs"] = mounts
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleStartAllServices(w http.ResponseWriter, r *http.Request) {

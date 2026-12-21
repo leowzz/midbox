@@ -36,22 +36,23 @@ func cmdSnapshot(args []string, streams ioStreams) error {
 }
 
 func printSnapshotHelp(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: midbox snapshot <list|create|apply|delete> [service] [name] [flags]
+	_, _ = fmt.Fprint(w, `Usage: midbox snapshot <list|create|apply|delete> [service|world] [name] [flags]
 
-Manage instant CoW data snapshots and fast rollback for snapshot-capable middlewares (default service: postgres).
+Manage instant CoW data snapshots and fast rollback for snapshot-capable middlewares (default service: postgres)
+or coordinated namespace-wide world snapshots (target 'world' or pass --world).
 
 Subcommands:
-  list [service]                              List snapshots and show active baseline
-  create [service] <name> [--desc "..."] [--overwrite]
-                                              Quiesce service and capture a named snapshot
-  apply [service] <name>                      Roll back service data to a snapshot (auto-backs up _last)
-  delete [service] <name>                     Delete a stored snapshot
+  list [service|world] [--world]                  List snapshots and show active baseline
+  create [service|world] <name> [--world] [--desc "..."] [--overwrite]
+                                                  Capture a named snapshot (or full world snapshot)
+  apply [service|world] <name> [--world]          Roll back data to a snapshot (auto-backs up _last)
+  delete [service|world] <name> [--world]         Delete a stored snapshot
 
 Examples:
   midbox snapshot list postgres
-  midbox snapshot create postgres before-migration --desc "Baseline after seed"
-  midbox snapshot apply postgres before-migration
-  midbox snapshot delete postgres before-migration
+  midbox snapshot create world memory-seeded --desc "PG + Redis + data_root"
+  midbox snapshot apply --world memory-seeded
+  midbox snapshot delete world memory-seeded
 
 Common flags: --instance, -i, --pid, --addr, --ns, --project, --config, --timeout, --json
 `)
@@ -84,6 +85,7 @@ func cmdSnapshotList(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("snapshot list", flag.ContinueOnError)
 	var cf commonClientFlags
 	cf.register(fs)
+	worldFlag := fs.Bool("world", false, "List namespace-wide world snapshots")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -94,11 +96,14 @@ func cmdSnapshotList(args []string, streams ioStreams) error {
 		return usageError("%v", err)
 	}
 	if len(pos) > 1 {
-		return usageError("usage: midbox snapshot list [service] [flags]")
+		return usageError("usage: midbox snapshot list [service|world] [flags]")
 	}
 	svc := "postgres"
 	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
 		svc = strings.TrimSpace(pos[0])
+	}
+	if *worldFlag || strings.EqualFold(svc, "world") {
+		return runWorldSnapshotList(cf, streams)
 	}
 
 	api, err := cf.newClient()
@@ -158,6 +163,7 @@ func cmdSnapshotCreate(args []string, streams ioStreams) error {
 	fs.StringVar(&desc, "desc", "", "Snapshot description")
 	fs.StringVar(&desc, "description", "", "Alias for --desc")
 	overwrite := fs.Bool("overwrite", false, "Overwrite an existing snapshot with the same name")
+	worldFlag := fs.Bool("world", false, "Create a namespace-wide world snapshot")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -167,12 +173,15 @@ func cmdSnapshotCreate(args []string, streams ioStreams) error {
 	if err != nil {
 		return usageError("%v", err)
 	}
-	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot create [service] <name> [--desc \"...\"] [--overwrite] [flags]")
+	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot create [service|world] <name> [--desc \"...\"] [--overwrite] [flags]")
 	if err != nil {
 		return err
 	}
 	if svc == "" || name == "" {
-		return usageError("usage: midbox snapshot create [service] <name> [--desc \"...\"] [--overwrite] [flags]")
+		return usageError("usage: midbox snapshot create [service|world] <name> [--desc \"...\"] [--overwrite] [flags]")
+	}
+	if *worldFlag || strings.EqualFold(svc, "world") {
+		return runWorldSnapshotCreate(cf, name, desc, *overwrite, streams)
 	}
 
 	api, err := cf.newClient()
@@ -212,6 +221,7 @@ func cmdSnapshotApply(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("snapshot apply", flag.ContinueOnError)
 	var cf commonClientFlags
 	cf.register(fs)
+	worldFlag := fs.Bool("world", false, "Apply a namespace-wide world snapshot")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -221,12 +231,15 @@ func cmdSnapshotApply(args []string, streams ioStreams) error {
 	if err != nil {
 		return usageError("%v", err)
 	}
-	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot apply [service] <name> [flags]")
+	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot apply [service|world] <name> [flags]")
 	if err != nil {
 		return err
 	}
 	if svc == "" || name == "" {
-		return usageError("usage: midbox snapshot apply [service] <name> [flags]")
+		return usageError("usage: midbox snapshot apply [service|world] <name> [flags]")
+	}
+	if *worldFlag || strings.EqualFold(svc, "world") {
+		return runWorldSnapshotApply(cf, name, streams)
 	}
 
 	api, err := cf.newClient()
@@ -264,6 +277,7 @@ func cmdSnapshotDelete(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("snapshot delete", flag.ContinueOnError)
 	var cf commonClientFlags
 	cf.register(fs)
+	worldFlag := fs.Bool("world", false, "Delete a namespace-wide world snapshot")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -273,12 +287,15 @@ func cmdSnapshotDelete(args []string, streams ioStreams) error {
 	if err != nil {
 		return usageError("%v", err)
 	}
-	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot delete [service] <name> [flags]")
+	svc, name, err := resolveSnapshotTarget(pos, "usage: midbox snapshot delete [service|world] <name> [flags]")
 	if err != nil {
 		return err
 	}
 	if svc == "" || name == "" {
-		return usageError("usage: midbox snapshot delete [service] <name> [flags]")
+		return usageError("usage: midbox snapshot delete [service|world] <name> [flags]")
+	}
+	if *worldFlag || strings.EqualFold(svc, "world") {
+		return runWorldSnapshotDelete(cf, name, streams)
 	}
 
 	api, err := cf.newClient()

@@ -226,7 +226,7 @@ func runCLI(args []string, streams ioStreams) int {
 			err := usageError("command %q does not accept a target instance PID", sub)
 			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
 			return exitCodeForError(err)
-		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "mail", "webhook", "otlp", "down":
+		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "apply", "mail", "webhook", "otlp", "down":
 			injected := injectLeadingPID(sub, first, subArgs)
 			if err := dispatchCommand(sub, injected, streams); err != nil {
 				writeErrorOutput(streams.err, wantsJSON(sub, injected), err)
@@ -281,6 +281,8 @@ func dispatchCommand(cmd string, args []string, streams ioStreams) error {
 		return cmdPG(args, streams)
 	case "snapshot":
 		return cmdSnapshot(args, streams)
+	case "apply":
+		return cmdApply(args, streams)
 	case "runtime":
 		return cmdRuntime(args, streams)
 	case "mail":
@@ -426,6 +428,8 @@ func cmdServe(args []string, streams ioStreams) error {
 	}
 	logger := slog.New(slog.NewTextHandler(streams.out, &slog.HandlerOptions{Level: logLevel}))
 
+	_, cfgStatErr := os.Stat(*configPath)
+	isFreshConfig := errors.Is(cfgStatErr, os.ErrNotExist)
 	cfgMgr, err := config.Load(*configPath)
 	if err != nil {
 		return runtimeError("failed to load config: %v", err)
@@ -518,7 +522,13 @@ func cmdServe(args []string, streams ioStreams) error {
 
 	if *enableOnly != "" {
 		active := cfg.ActiveProject
-		for _, svc := range splitCSV(*enableOnly) {
+		enabledList := splitCSV(*enableOnly)
+		if isFreshConfig && *noAutoStart {
+			// On a brand-new ephemeral/explicit config, persist only the requested services as enabled
+			// so subsequent `ns fork` calls do not silently start default unrelated services.
+			_ = supervisor.UpdateProject(ctx, active, nil, &enabledList, false)
+		}
+		for _, svc := range enabledList {
 			if err := supervisor.StartService(ctx, active, svc); err != nil {
 				logger.Warn("failed to start requested service", "service", svc, "err", err)
 			}

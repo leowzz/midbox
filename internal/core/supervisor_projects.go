@@ -17,14 +17,15 @@ var validProjectName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 
 // ProjectSummary summarizes a configured namespace and its active/remembered services.
 type ProjectSummary struct {
-	Name            string   `json:"name"`
-	Description     string   `json:"description,omitempty"`
-	Active          bool     `json:"active"`
-	RunningCount    int      `json:"running_count"`
-	EnabledCount    int      `json:"enabled_count"`
-	EnabledServices []string `json:"enabled_services"`
-	TotalCount      int      `json:"total_count"`
-	ConfigPath      string   `json:"config_path"`
+	Name            string            `json:"name"`
+	Description     string            `json:"description,omitempty"`
+	Active          bool              `json:"active"`
+	RunningCount    int               `json:"running_count"`
+	EnabledCount    int               `json:"enabled_count"`
+	EnabledServices []string          `json:"enabled_services"`
+	MountedDirs     map[string]string `json:"mounted_dirs,omitempty"`
+	TotalCount      int               `json:"total_count"`
+	ConfigPath      string            `json:"config_path"`
 }
 
 // ListProjects returns all configured projects sorted by name.
@@ -54,6 +55,7 @@ func (s *Supervisor) ListProjects() []ProjectSummary {
 			RunningCount:    running,
 			EnabledCount:    len(enabledSvcs),
 			EnabledServices: enabledSvcs,
+			MountedDirs:     cloneStringMap(proj.MountedDirs),
 			TotalCount:      len(metas),
 			ConfigPath:      filepath.Join(cfg.NamespacesDir, name+".json"),
 		})

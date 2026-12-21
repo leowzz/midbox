@@ -337,12 +337,15 @@ func cmdEnv(args []string, streams ioStreams) error {
 	servicesFlag := fs.String("services", "", "Filter to comma-separated middleware names")
 	formatFlag := fs.String("format", "dotenv", "Output format: dotenv | export | json")
 	allFlag := fs.Bool("all", false, "Include all configured services, not only running ones")
+	renderFlag := fs.String("render", "", "Render a template file using ${VAR}, ${VAR:-default}, or Go {{.VAR}} syntax")
+	outFlag := fs.String("out", "", "Output path for --render (defaults to stdout)")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprint(streams.out, `Usage: midbox env [target] [flags]
 
-Emit ready-to-use environment variables / connection strings for running middlewares.
+Emit ready-to-use environment variables / connection strings for running middlewares,
+or render a project config template using --render.
 Pass an optional target (<pid|dir|name|addr>) to export from another instance without -i.
 Use with: eval "$(midbox env --format export)" or eval "$(midbox env 28390 --format export)"
 
@@ -350,6 +353,8 @@ Flags:
   --format <fmt>          Output format: dotenv (default), export, json
   --services <a,b,...>    Emit only specified middlewares
   --all                   Include stopped configured middlewares too
+  --render <template>     Render template with ${VAR} / ${VAR:-default} / {{.VAR}}
+  --out <path>            Write rendered template atomically to file (defaults to stdout)
   --instance, -i <sel>    Target MidBox instance by PID, workdir, basename, or addr (env: MIDBOX_INSTANCE)
   --pid <pid>             Target MidBox instance by PID
   --addr <host:port|url>  Control plane address (env: MIDBOX_ADDR)
@@ -393,6 +398,11 @@ Flags:
 	}
 
 	entries := buildEnvEntries(api.baseURL, resp.Services, filterSet, *allFlag)
+	entries = appendMountEnvEntries(entries, resp.MountedDirs)
+
+	if strings.TrimSpace(*renderFlag) != "" {
+		return runEnvRender(*renderFlag, *outFlag, resp.Project, entries, streams)
+	}
 
 	switch format {
 	case "json":
