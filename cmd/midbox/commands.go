@@ -531,6 +531,14 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "WEBHOOK_PORT", Value: portStr},
 			{Key: "WEBHOOK_URL", Value: "http://" + hostPort},
 		}
+	case "llmproxy":
+		base := "http://" + hostPort
+		return []envEntry{
+			{Key: "LLMPROXY_HOST", Value: host},
+			{Key: "LLMPROXY_PORT", Value: portStr},
+			{Key: "LLMPROXY_URL", Value: base},
+			{Key: "LLMPROXY_OPENAI_BASE_URL", Value: base + "/v1"},
+		}
 	case "rabbitmq":
 		vhost := strings.TrimSpace(optStr(svc.Options, "vhost", "/"))
 		u := url.URL{

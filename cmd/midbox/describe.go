@@ -173,6 +173,8 @@ func serviceEnvVarNames(svc string) []string {
 		return []string{"SMTP_HOST", "SMTP_PORT", "SMTP_URL"}
 	case "webhook":
 		return []string{"WEBHOOK_HOST", "WEBHOOK_PORT", "WEBHOOK_URL"}
+	case "llmproxy":
+		return []string{"LLMPROXY_HOST", "LLMPROXY_PORT", "LLMPROXY_URL", "LLMPROXY_OPENAI_BASE_URL"}
 	case "rabbitmq":
 		return []string{"AMQP_URL", "RABBITMQ_URL"}
 	case "nats":
@@ -194,6 +196,8 @@ func serviceShortcuts(svc string) []string {
 		return []string{"midbox mail [list|get <id>|otp|send|clear]"}
 	case "webhook":
 		return []string{"midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear]"}
+	case "llmproxy":
+		return []string{"midbox inspect llmproxy <overview|cassettes|get|set_mode|send_test|seed_demo|clear>"}
 	case "otlp":
 		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
 	case "postgres":
@@ -313,6 +317,18 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "clear", Summary: "Delete all captured requests"},
 			{Action: "stats", Summary: "Request/rule counters and active config"},
 			{Action: "seed_demo", Summary: "Seed demo webhook rules and sample callbacks"},
+		}
+	case "llmproxy":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Proxy mode, upstream URL, hit/miss counters, and storage metrics"},
+			{Action: "cassettes", Params: []string{"q", "method", "status", "limit"}, Summary: "List recorded HTTP/LLM cassettes (newest first)"},
+			{Action: "get", Params: []string{"key"}, Summary: "Inspect full redacted request and decoded response payload"},
+			{Action: "set_mode", Params: []string{"mode"}, Summary: "Hot-switch proxy mode (auto | record | replay)"},
+			{Action: "set_upstream", Params: []string{"upstream_url"}, Summary: "Update upstream gateway URL at runtime"},
+			{Action: "send_test", Params: []string{"method", "path", "headers", "body"}, Summary: "Send a test HTTP/LLM request through the proxy"},
+			{Action: "delete", Params: []string{"key"}, Summary: "Delete one cassette by SHA-256 key"},
+			{Action: "clear", Summary: "Delete all cassettes and reset hit/miss counters"},
+			{Action: "seed_demo", Summary: "Seed sample OpenAI/SSE redacted cassettes for offline replay"},
 		}
 	case "rabbitmq":
 		return []inspectActionDesc{

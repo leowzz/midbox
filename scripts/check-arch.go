@@ -67,6 +67,7 @@ var (
 		"mqtt":     {},
 		"smtp":     {},
 		"webhook":  {},
+		"llmproxy": {},
 		"rabbitmq": {},
 		"nats":     {},
 		"otlp":     {},

@@ -30,6 +30,7 @@ const WORKBENCH_REGISTRY: Record<string, LazyWorkbench> = {
   pubsub: lazy(() => import("./pubsub/MqttWorkbench")),
   mail: lazy(() => import("./mail/MailWorkbench")),
   webhook: lazy(() => import("./webhook/WebhookWorkbench")),
+  llmproxy: lazy(() => import("./llmproxy/LlmProxyWorkbench")),
   amqp: lazy(() => import("./amqp/RabbitMQWorkbench")),
   nats: lazy(() => import("./nats/NatsWorkbench")),
   observability: lazy(() => import("./observability/OtlpWorkbench")),

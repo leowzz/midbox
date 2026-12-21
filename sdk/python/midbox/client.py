@@ -107,6 +107,14 @@ def _build_env_map(console_url: str, payload: dict[str, Any], services: Iterable
             out.update({"SMTP_HOST": host, "SMTP_PORT": str(port), "SMTP_URL": f"smtp://{host_port}"})
         elif svc_type == "webhook":
             out.update({"WEBHOOK_HOST": host, "WEBHOOK_PORT": str(port), "WEBHOOK_URL": f"http://{host_port}"})
+        elif svc_type == "llmproxy":
+            base = f"http://{host_port}"
+            out.update({
+                "LLMPROXY_HOST": host,
+                "LLMPROXY_PORT": str(port),
+                "LLMPROXY_URL": base,
+                "LLMPROXY_OPENAI_BASE_URL": f"{base}/v1",
+            })
         elif svc_type == "rabbitmq":
             vhost = str(opts.get("vhost") or "/").strip("/")
             path = f"/{urllib.parse.quote(vhost)}" if vhost else "/"

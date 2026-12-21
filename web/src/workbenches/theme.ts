@@ -9,6 +9,7 @@ import {
   Layers,
   Mail,
   Radio,
+  Repeat2,
   Search,
   Send,
   Waves,
@@ -92,6 +93,13 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
     colorVar: "var(--engine-webhook)",
     icon: Webhook,
     primitiveLabel: "SplitBrowser + Rules + Replay",
+  },
+  llmproxy: {
+    shortCode: "LP",
+    navLabel: "LLM Proxy",
+    colorVar: "var(--engine-llmproxy)",
+    icon: Repeat2,
+    primitiveLabel: "SplitBrowser + Cassettes + Replay",
   },
   rabbitmq: {
     shortCode: "RM",

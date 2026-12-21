@@ -177,6 +177,21 @@ export function EngineLogo({ type, size = 20, className = "" }: EngineLogoProps)
         </svg>
       );
 
+    case "llmproxy":
+      // Clean cassette/replay twin-arrow badge on teal-emerald accent
+      return (
+        <svg {...baseProps}>
+          <rect x="3" y="3" width="18" height="18" rx="4.2" fill="#0D9488" />
+          <path
+            d="M7.5 9.5H15.5L13.2 7.2M16.5 14.5H8.5L10.8 16.8"
+            stroke="#FFFFFF"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+
     case "rabbitmq":
     case "amqp":
       // Official-style RabbitMQ iconic twin-ear orange block mark

@@ -2,7 +2,9 @@ package replay
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -27,7 +29,7 @@ const (
 	ModeReplay = "replay"
 )
 
-var redactedHeaders = map[string]bool{
+var defaultRedactedHeaders = map[string]bool{
 	"authorization":       true,
 	"proxy-authorization": true,
 	"x-api-key":           true,
@@ -42,46 +44,55 @@ type Cassette struct {
 	Method         string              `json:"method"`
 	Path           string              `json:"path"`
 	Query          string              `json:"query,omitempty"`
+	Model          string              `json:"model,omitempty"`
+	Stream         bool                `json:"stream,omitempty"`
 	RequestHeaders map[string][]string `json:"request_headers,omitempty"`
 	RequestBody    string              `json:"request_body,omitempty"`
 	StatusCode     int                 `json:"status_code"`
 	ResponseHeader map[string][]string `json:"response_headers,omitempty"`
 	ResponseBodyB6 string              `json:"response_body_b64,omitempty"`
+	DurationMs     int64               `json:"duration_ms,omitempty"`
 	RecordedAt     time.Time           `json:"recorded_at"`
 }
 
 // Config configures the HTTP/LLM record-and-replay proxy.
 type Config struct {
-	UpstreamURL string
-	CassetteDir string
-	Mode        string // auto | record | replay
+	UpstreamURL      string
+	CassetteDir      string
+	Mode             string // auto | record | replay
+	Timeout          time.Duration
+	RedactHeaders    []string
+	AllowEmptyUpAuto bool // allow empty UpstreamURL in auto mode (miss returns 502)
+	AllowInsecureTLS bool
 }
 
 // Server is a deterministic HTTP reverse proxy recording and replaying cassettes.
 type Server struct {
-	upstream   *url.URL
-	dir        string
-	mode       string
-	httpClient *http.Client
+	cfgMu            sync.RWMutex
+	upstream         *url.URL
+	upstreamRaw      string
+	dir              string
+	mode             string
+	redactHeaders    map[string]bool
+	httpClient       *http.Client
+	allowEmptyUpAuto bool
 
 	keyLocksMu sync.Mutex
 	keyLocks   map[string]*sync.Mutex
 
-	hits     atomic.Int64
-	misses   atomic.Int64
-	recorded atomic.Int64
+	hits      atomic.Int64
+	misses    atomic.Int64
+	recorded  atomic.Int64
+	totalOps  atomic.Int64
+	errors    atomic.Int64
+	lastEvent atomic.Int64 // unix milli
 }
 
 // NewServer constructs a replay Server.
 func NewServer(cfg Config) (*Server, error) {
-	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
-	if mode == "" {
-		mode = ModeAuto
-	}
-	switch mode {
-	case ModeAuto, ModeRecord, ModeReplay:
-	default:
-		return nil, fmt.Errorf("invalid proxy mode %q (expected: auto, record, replay)", cfg.Mode)
+	mode, err := normalizeMode(cfg.Mode)
+	if err != nil {
+		return nil, err
 	}
 	dir := filepath.Clean(strings.TrimSpace(cfg.CassetteDir))
 	if dir == "" || dir == "." {
@@ -91,24 +102,102 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("create cassette dir %s: %w", dir, err)
 	}
 
-	var parsed *url.URL
-	if rawUp := strings.TrimSpace(cfg.UpstreamURL); rawUp != "" {
-		u, err := url.Parse(rawUp)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, fmt.Errorf("invalid upstream URL %q", cfg.UpstreamURL)
+	parsed, rawUp, err := parseUpstream(cfg.UpstreamURL, mode, cfg.AllowEmptyUpAuto)
+	if err != nil {
+		return nil, err
+	}
+
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if cfg.AllowInsecureTLS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+
+	redact := make(map[string]bool, len(defaultRedactedHeaders)+len(cfg.RedactHeaders))
+	for k := range defaultRedactedHeaders {
+		redact[k] = true
+	}
+	for _, h := range cfg.RedactHeaders {
+		if trimmed := strings.ToLower(strings.TrimSpace(h)); trimmed != "" {
+			redact[trimmed] = true
 		}
-		parsed = u
-	} else if mode != ModeReplay {
-		return nil, fmt.Errorf("upstream URL is required in %s mode", mode)
 	}
 
 	return &Server{
-		upstream:   parsed,
-		dir:        dir,
-		mode:       mode,
-		httpClient: &http.Client{Timeout: 2 * time.Minute},
-		keyLocks:   make(map[string]*sync.Mutex),
+		upstream:         parsed,
+		upstreamRaw:      rawUp,
+		dir:              dir,
+		mode:             mode,
+		redactHeaders:    redact,
+		allowEmptyUpAuto: cfg.AllowEmptyUpAuto,
+		httpClient:       &http.Client{Timeout: timeout, Transport: transport},
+		keyLocks:         make(map[string]*sync.Mutex),
 	}, nil
+}
+
+func normalizeMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	if mode == "" {
+		mode = ModeAuto
+	}
+	switch mode {
+	case ModeAuto, ModeRecord, ModeReplay:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("invalid proxy mode %q (expected: auto, record, replay)", raw)
+	}
+}
+
+func parseUpstream(raw string, mode string, allowEmptyAuto bool) (*url.URL, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" {
+		u, err := url.Parse(trimmed)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return nil, "", fmt.Errorf("invalid upstream URL %q", raw)
+		}
+		return u, trimmed, nil
+	}
+	if mode == ModeReplay || (mode == ModeAuto && allowEmptyAuto) {
+		return nil, "", nil
+	}
+	return nil, "", fmt.Errorf("upstream URL is required in %s mode", mode)
+}
+
+// SetMode switches the active proxy mode (auto | record | replay) at runtime.
+func (s *Server) SetMode(raw string) (string, error) {
+	mode, err := normalizeMode(raw)
+	if err != nil {
+		return "", err
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if mode == ModeRecord && s.upstream == nil {
+		return "", fmt.Errorf("upstream URL is required before switching to record mode")
+	}
+	s.mode = mode
+	return mode, nil
+}
+
+// SetUpstream updates the upstream gateway base URL at runtime.
+func (s *Server) SetUpstream(raw string) (string, error) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	parsed, cleaned, err := parseUpstream(raw, s.mode, s.allowEmptyUpAuto)
+	if err != nil {
+		return "", err
+	}
+	s.upstream = parsed
+	s.upstreamRaw = cleaned
+	return cleaned, nil
+}
+
+func (s *Server) snapshotConfig() (mode string, upstream *url.URL, upstreamRaw string, redact map[string]bool) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.mode, s.upstream, s.upstreamRaw, s.redactHeaders
 }
 
 func (s *Server) keyLock(key string) *sync.Mutex {
@@ -132,8 +221,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.totalOps.Add(1)
+	s.lastEvent.Store(time.Now().UnixMilli())
+
 	reqBody, err := io.ReadAll(r.Body)
 	if err != nil {
+		s.errors.Add(1)
 		writeProxyJSON(w, http.StatusBadRequest, map[string]any{"error": "read request body: " + err.Error()})
 		return
 	}
@@ -142,31 +235,41 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lk.Lock()
 	defer lk.Unlock()
 
+	mode, upstream, _, redact := s.snapshotConfig()
 	cassettePath := filepath.Join(s.dir, key+".json")
-	if s.mode != ModeRecord {
+	if mode != ModeRecord {
 		if c, ok := loadCassette(cassettePath); ok {
 			s.hits.Add(1)
-			writeCassetteResponse(w, c)
+			w.Header().Set("X-Midbox-Proxy", "hit")
+			w.Header().Set("X-Midbox-Cassette-Key", key)
+			writeCassetteResponse(w, c, redact)
 			return
 		}
 	}
 
 	s.misses.Add(1)
-	if s.mode == ModeReplay || s.upstream == nil {
+	if mode == ModeReplay || upstream == nil {
+		s.errors.Add(1)
+		msg := "cassette miss in replay mode"
+		if mode != ModeReplay && upstream == nil {
+			msg = "cassette miss (no upstream_url configured)"
+		}
+		w.Header().Set("X-Midbox-Proxy", "miss")
 		writeProxyJSON(w, http.StatusBadGateway, map[string]any{
-			"error": "cassette miss in replay mode",
+			"error": msg,
 			"key":   key,
 			"path":  r.URL.Path,
 		})
 		return
 	}
 
-	targetURL := *s.upstream
-	targetURL.Path = joinURLPath(s.upstream.Path, r.URL.Path)
+	targetURL := *upstream
+	targetURL.Path = joinURLPath(upstream.Path, r.URL.Path)
 	targetURL.RawQuery = r.URL.RawQuery
 
 	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), bytes.NewReader(reqBody))
 	if err != nil {
+		s.errors.Add(1)
 		writeProxyJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -178,78 +281,64 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			upReq.Header.Add(k, v)
 		}
 	}
-	upReq.Host = s.upstream.Host
+	upReq.Host = upstream.Host
 
+	start := time.Now()
 	resp, err := s.httpClient.Do(upReq)
 	if err != nil {
+		s.errors.Add(1)
 		writeProxyJSON(w, http.StatusBadGateway, map[string]any{"error": "upstream request failed: " + err.Error()})
 		return
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		s.errors.Add(1)
 		writeProxyJSON(w, http.StatusBadGateway, map[string]any{"error": "read upstream body: " + err.Error()})
 		return
 	}
+	durationMs := time.Since(start).Milliseconds()
 
+	model, isStream := extractLLMHints(reqBody, resp.Header.Get("Content-Type"))
 	cassette := Cassette{
 		Key:            key,
 		Method:         r.Method,
 		Path:           r.URL.Path,
 		Query:          r.URL.RawQuery,
-		RequestHeaders: sanitizeHeaders(r.Header),
+		Model:          model,
+		Stream:         isStream,
+		RequestHeaders: sanitizeHeaders(r.Header, redact),
 		RequestBody:    string(reqBody),
 		StatusCode:     resp.StatusCode,
-		ResponseHeader: sanitizeHeaders(resp.Header),
+		ResponseHeader: sanitizeHeaders(resp.Header, redact),
 		ResponseBodyB6: base64.StdEncoding.EncodeToString(respBody),
+		DurationMs:     durationMs,
 		RecordedAt:     time.Now().UTC(),
 	}
 	if err := fsutil.WriteJSONAtomic(cassettePath, cassette, 0o644); err == nil {
 		s.recorded.Add(1)
 	}
-	writeCassetteResponse(w, &cassette)
+	w.Header().Set("X-Midbox-Proxy", "recorded")
+	w.Header().Set("X-Midbox-Cassette-Key", key)
+	writeCassetteResponse(w, &cassette, redact)
 }
 
 func (s *Server) handleStats(w http.ResponseWriter) {
-	entries, _ := s.listEntries()
+	st := s.Stats()
 	writeProxyJSON(w, http.StatusOK, map[string]any{
-		"mode":     s.mode,
-		"dir":      s.dir,
-		"hits":     s.hits.Load(),
-		"misses":   s.misses.Load(),
-		"recorded": s.recorded.Load(),
-		"entries":  len(entries),
+		"mode":         st.Mode,
+		"upstream_url": st.UpstreamURL,
+		"dir":          st.Dir,
+		"hits":         st.Hits,
+		"misses":       st.Misses,
+		"recorded":     st.Recorded,
+		"entries":      st.Entries,
 	})
 }
 
 func (s *Server) handleEntries(w http.ResponseWriter) {
-	entries, _ := s.listEntries()
+	entries, _, _ := s.ListCassettes("", "", 0, 500)
 	writeProxyJSON(w, http.StatusOK, map[string]any{"entries": entries})
-}
-
-func (s *Server) listEntries() ([]map[string]any, error) {
-	des, err := os.ReadDir(s.dir)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]map[string]any, 0, len(des))
-	for _, de := range des {
-		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
-			continue
-		}
-		c, ok := loadCassette(filepath.Join(s.dir, de.Name()))
-		if !ok {
-			continue
-		}
-		out = append(out, map[string]any{
-			"key":         c.Key,
-			"method":      c.Method,
-			"path":        c.Path,
-			"status_code": c.StatusCode,
-			"recorded_at": c.RecordedAt,
-		})
-	}
-	return out, nil
 }
 
 // RequestKey computes a deterministic SHA-256 cache key for an HTTP request.
@@ -265,6 +354,27 @@ func RequestKey(method, path string, query url.Values, body []byte) string {
 	_, _ = h.Write([]byte{'\n'})
 	_, _ = h.Write(canonBody)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func extractLLMHints(reqBody []byte, respContentType string) (model string, isStream bool) {
+	if strings.Contains(strings.ToLower(respContentType), "text/event-stream") {
+		isStream = true
+	}
+	trimmed := bytes.TrimSpace(reqBody)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return model, isStream
+	}
+	var payload map[string]any
+	if json.Unmarshal(trimmed, &payload) != nil {
+		return model, isStream
+	}
+	if m, ok := payload["model"].(string); ok {
+		model = strings.TrimSpace(m)
+	}
+	if st, ok := payload["stream"].(bool); ok && st {
+		isStream = true
+	}
+	return model, isStream
 }
 
 func canonicalQuery(q url.Values) string {
@@ -308,10 +418,10 @@ func canonicalBody(body []byte) []byte {
 	return trimmed
 }
 
-func sanitizeHeaders(h http.Header) map[string][]string {
+func sanitizeHeaders(h http.Header, redact map[string]bool) map[string][]string {
 	out := make(map[string][]string, len(h))
 	for k, vals := range h {
-		if redactedHeaders[strings.ToLower(k)] {
+		if redact[strings.ToLower(k)] {
 			out[k] = []string{"[REDACTED]"}
 			continue
 		}
@@ -337,9 +447,9 @@ func loadCassette(path string) (*Cassette, bool) {
 	return &c, true
 }
 
-func writeCassetteResponse(w http.ResponseWriter, c *Cassette) {
+func writeCassetteResponse(w http.ResponseWriter, c *Cassette, redact map[string]bool) {
 	for k, vals := range c.ResponseHeader {
-		if redactedHeaders[strings.ToLower(k)] {
+		if redact[strings.ToLower(k)] {
 			continue
 		}
 		for _, v := range vals {
@@ -371,3 +481,47 @@ func writeProxyJSON(w http.ResponseWriter, status int, payload any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
+
+// SendInternalRequest invokes ServeHTTP in-process (used by Inspector send_test).
+func (s *Server) SendInternalRequest(ctx context.Context, method, rawPath string, headers map[string]string, body string) (status int, proxyState string, cassetteKey string, respHeaders map[string][]string, respBody string, durationMs int64) {
+	if strings.TrimSpace(method) == "" {
+		method = http.MethodPost
+	}
+	if strings.TrimSpace(rawPath) == "" {
+		rawPath = "/v1/chat/completions"
+	}
+	if !strings.HasPrefix(rawPath, "/") {
+		rawPath = "/" + rawPath
+	}
+	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(strings.TrimSpace(method)), "http://127.0.0.1"+rawPath, strings.NewReader(body))
+	if err != nil {
+		return http.StatusBadRequest, "error", "", nil, err.Error(), 0
+	}
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	rec := newMemoryResponseWriter()
+	start := time.Now()
+	s.ServeHTTP(rec, req)
+	elapsed := time.Since(start).Milliseconds()
+	return rec.status, rec.header.Get("X-Midbox-Proxy"), rec.header.Get("X-Midbox-Cassette-Key"), rec.header, rec.body.String(), elapsed
+}
+
+type memoryResponseWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	status int
+}
+
+func newMemoryResponseWriter() *memoryResponseWriter {
+	return &memoryResponseWriter{header: make(http.Header), status: http.StatusOK}
+}
+
+func (m *memoryResponseWriter) Header() http.Header         { return m.header }
+func (m *memoryResponseWriter) WriteHeader(code int)        { m.status = code }
+func (m *memoryResponseWriter) Write(p []byte) (int, error) { return m.body.Write(p) }

@@ -10,6 +10,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     mqtt: "内置 MQTT v3.1.1 / v5.0 Broker，支持主题字典树路由、QoS 0/1/2、保留消息持久化、共享订阅与 WebSocket 传输。",
     smtp: "内置 SMTP/ESMTP 邮件捕获器，支持 MIME 解析、附件下载、验证码提取、HTML 预览与 .eml 持久化存储。",
     webhook: "内置 HTTP/HTTPS Webhook 捕获器与轻量响应桩，支持路径规则、延迟与顺序故障注入、Challenge 回显、签名诊断、一键重放与 CLI 阻塞等待。",
+    llmproxy: "内置确定性 HTTP/LLM 录制与离线回放代理，按规范化请求体 SHA-256 命中本地 Cassette，支持流式 SSE、自动脱敏凭据与一键切换录放模式。",
     rabbitmq: "内置 AMQP 0-9-1 Broker，支持 direct/fanout/topic/headers 交换机、持久化队列、QoS 预取、发布确认、死信交换机与 WAL 持久化。",
     nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
     otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
@@ -26,6 +27,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     mqtt: "Embedded MQTT v3.1.1 & v5.0 broker with Topic Trie routing, QoS 0/1/2, retained persistence, shared subscriptions, and WebSocket transport.",
     smtp: "Embedded SMTP/ESMTP mail catcher with MIME parsing, attachment download, OTP code extraction, HTML preview, and persistent .eml storage.",
     webhook: "Embedded HTTP/HTTPS webhook catcher and lightweight response stub with path rules, delay/failure injection, challenge echo, signature diagnostics, replay, and blocking wait.",
+    llmproxy: "Embedded deterministic HTTP/LLM record-and-replay proxy with canonical JSON/SSE cassette caching, automatic credential redaction, and offline replay for Agent evals.",
     rabbitmq: "Embedded AMQP 0-9-1 broker supporting direct/fanout/topic/headers exchanges, durable queues, QoS prefetch, publisher confirms, dead-letter exchanges, and WAL persistence.",
     nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
     otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
@@ -188,6 +190,28 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "webhook.persist": {
       label: "持久化请求与规则",
       description: "将捕获的请求体、index.jsonl 与 rules.json 持久化到 DataDir，重启后保留。",
+    },
+
+    // LLM Replay Proxy
+    "llmproxy.mode": {
+      label: "代理模式",
+      description: "auto 优先命中本地 Cassette、未命中再回源录制；record 强制回源刷新；replay 纯离线回放。",
+    },
+    "llmproxy.upstream_url": {
+      label: "上游网关地址",
+      description: "上游 LLM/HTTP 网关根地址（如 https://api.openai.com），离线 replay 模式下可留空。",
+    },
+    "llmproxy.upstream_timeout_sec": {
+      label: "上游超时（秒）",
+      description: "转发请求至上游网关的 HTTP 超时时长（5 - 600 秒）。",
+    },
+    "llmproxy.redact_headers": {
+      label: "脱敏请求头",
+      description: "逗号分隔的敏感请求头名，写入 Cassette 前自动替换为 [REDACTED]。",
+    },
+    "llmproxy.allow_insecure_tls": {
+      label: "跳过上游 TLS 校验",
+      description: "允许转发至使用自签名证书的上游 HTTPS 网关。",
     },
 
     // RabbitMQ
@@ -418,6 +442,26 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "webhook.persist": {
       label: "Persist Requests & Rules",
       description: "Persist captured request bodies, index.jsonl, and rules.json under DataDir across restarts.",
+    },
+    "llmproxy.mode": {
+      label: "Proxy Mode",
+      description: "auto replays cached cassettes and records misses; record always calls upstream; replay serves strictly offline.",
+    },
+    "llmproxy.upstream_url": {
+      label: "Upstream Base URL",
+      description: "Upstream LLM or HTTP gateway base URL (e.g. https://api.openai.com). Optional in replay/auto mode.",
+    },
+    "llmproxy.upstream_timeout_sec": {
+      label: "Upstream Timeout (s)",
+      description: "HTTP client timeout in seconds when forwarding to upstream (5 - 600).",
+    },
+    "llmproxy.redact_headers": {
+      label: "Redacted Headers",
+      description: "Comma-separated header names automatically redacted to [REDACTED] before persisting cassettes.",
+    },
+    "llmproxy.allow_insecure_tls": {
+      label: "Skip Upstream TLS Verify",
+      description: "Allow forwarding to upstream HTTPS gateways with self-signed certificates.",
     },
   },
 };

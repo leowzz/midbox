@@ -19,6 +19,7 @@ import (
 	"github.com/leo/midbox/internal/core"
 	"github.com/leo/midbox/internal/services/es"
 	"github.com/leo/midbox/internal/services/kafka"
+	"github.com/leo/midbox/internal/services/llmproxy"
 	"github.com/leo/midbox/internal/services/mongo"
 	"github.com/leo/midbox/internal/services/mqtt"
 	"github.com/leo/midbox/internal/services/nats"
@@ -69,6 +70,7 @@ func buildSmokeRegistry() *core.Registry {
 	reg.MustRegister(otlp.New)
 	reg.MustRegister(postgres.New)
 	reg.MustRegister(webhook.New)
+	reg.MustRegister(llmproxy.New)
 	return reg
 }
 
