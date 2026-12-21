@@ -576,6 +576,7 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			u.User = url.UserPassword(user, password)
 		}
 		pgURL := u.String()
+		pgAsyncURL := "postgresql+asyncpg://" + strings.TrimPrefix(pgURL, "postgresql://")
 		return []envEntry{
 			{Key: "POSTGRES_HOST", Value: host},
 			{Key: "POSTGRES_PORT", Value: portStr},
@@ -583,6 +584,7 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "POSTGRES_PASSWORD", Value: password},
 			{Key: "POSTGRES_DB", Value: db},
 			{Key: "POSTGRES_URL", Value: pgURL},
+			{Key: "POSTGRES_ASYNC_URL", Value: pgAsyncURL},
 			{Key: "DATABASE_URL", Value: pgURL},
 		}
 	default:

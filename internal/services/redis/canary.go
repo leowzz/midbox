@@ -92,8 +92,8 @@ func (s *Service) ScanCanaries(_ context.Context, canaries []string, limit int) 
 			}
 			if strings.Contains(low, lowerCanaries[i]) {
 				snip := text
-				if len(snip) > 120 {
-					snip = snip[:120] + "..."
+				if runes := []rune(snip); len(runes) > 120 {
+					snip = string(runes[:120]) + "..."
 				}
 				hits = append(hits, core.CanaryHit{
 					Canary:   c,

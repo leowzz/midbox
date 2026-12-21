@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSnapshotWorldAndMountsCLI(t *testing.T) {
@@ -99,5 +102,53 @@ func TestEnvRenderTemplatesAndMountVars(t *testing.T) {
 	data, _ := os.ReadFile(outPath)
 	if string(data) != "db: postgresql+asyncpg://postgres@127.0.0.1:5433/iris_test\n" {
 		t.Fatalf("unexpected rendered file: %q", string(data))
+	}
+}
+
+func TestApplyProfileInjectsMidboxAddrAndNS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell init hook test")
+	}
+	t.Setenv("MIDBOX_ADDR", "127.0.0.1:20480")
+	t.Setenv("MIDBOX_NS", "wrong-ns")
+	t.Setenv("MIDBOX_INSTANCE", "99999")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/projects":
+			_ = json.NewEncoder(w).Encode(map[string]any{"projects": []map[string]any{{"name": "default"}}})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/projects/default":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "updated"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/services":
+			_ = json.NewEncoder(w).Encode(map[string]any{"project": "default", "services": []any{}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	outFile := filepath.Join(dir, "captured.env")
+	manifestPath := filepath.Join(dir, "midbox.yaml")
+	manifest := "namespace: default\ninit:\n  - \"printf '%s|%s|%s' \\\"$MIDBOX_ADDR\\\" \\\"$MIDBOX_NS\\\" \\\"$MIDBOX_INSTANCE\\\" > " + outFile + "\"\n"
+	if err := os.WriteFile(manifestPath, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, disp := normalizeBaseURL(srv.URL)
+	api := newAPIClient(srv.URL, disp, 5*time.Second)
+	var out, errBuf bytes.Buffer
+	if _, err := applyProfile(context.Background(), api, manifestPath, "", "", 5*time.Second, false, ioStreams{out: &out, err: &errBuf}); err != nil {
+		t.Fatalf("applyProfile failed: %v (err=%s)", err, errBuf.String())
+	}
+
+	gotBytes, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read captured env: %v", err)
+	}
+	want := disp + "|default|"
+	if string(gotBytes) != want {
+		t.Fatalf("init hook env = %q, want %q", string(gotBytes), want)
 	}
 }

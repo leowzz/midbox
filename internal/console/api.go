@@ -331,9 +331,13 @@ func (s *Server) handleStopAllServices(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func isAsyncQuery(r *http.Request) bool {
-	v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("async")))
+func isBoolQuery(r *http.Request, key string) bool {
+	v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get(key)))
 	return v == "1" || v == "true"
+}
+
+func isAsyncQuery(r *http.Request) bool {
+	return isBoolQuery(r, "async")
 }
 
 func (s *Server) handleStartService(w http.ResponseWriter, r *http.Request) {
@@ -362,7 +366,13 @@ func (s *Server) handleStartService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStopService(w http.ResponseWriter, r *http.Request) {
 	project := s.resolveProject(r)
 	svcType := r.PathValue("type")
-	if err := s.supervisor.StopService(r.Context(), project, svcType); err != nil {
+	var err error
+	if isBoolQuery(r, "disable") {
+		err = s.supervisor.DisableService(r.Context(), project, svcType)
+	} else {
+		err = s.supervisor.StopService(r.Context(), project, svcType)
+	}
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

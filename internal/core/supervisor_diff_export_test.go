@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/leo/midbox/internal/config"
 	"github.com/leo/midbox/internal/core"
@@ -117,14 +119,21 @@ func TestWorldExportImportDiffAndCanary(t *testing.T) {
 		t.Fatalf("expected note.txt modified, got %+v", diff.MountedDirs)
 	}
 
-	// Canary scan finds hit inside live service AND mounted file when present.
-	_ = os.WriteFile(filepath.Join(mountDir, "note.txt"), []byte("contains file-canary here"), 0o644)
+	// Canary scan finds hit inside live service AND mounted file when present,
+	// with UTF-8 rune-safe snippet extraction for multi-byte CJK text.
+	cjk := strings.Repeat("中文记忆片段测试数据内容", 10) + "file-canary" + strings.Repeat("后续中文文本防截断乱码测试", 10)
+	_ = os.WriteFile(filepath.Join(mountDir, "note.txt"), []byte(cjk), 0o644)
 	scan, err := sup.ScanWorldCanaries(ctx, "default", []string{"secret-x", "file-canary", "missing-c"}, 10)
 	if err != nil {
 		t.Fatalf("ScanWorldCanaries failed: %v", err)
 	}
 	if scan.Clean || scan.TotalHits != 2 || scan.HitsByCanary["missing-c"] != 0 {
 		t.Fatalf("unexpected canary scan: %+v", scan)
+	}
+	for _, h := range scan.Hits {
+		if !utf8.ValidString(h.Snippet) || strings.ContainsRune(h.Snippet, utf8.RuneError) {
+			t.Fatalf("invalid UTF-8 snippet for %s: %q", h.Location, h.Snippet)
+		}
 	}
 
 	// Export + Import round-trip.

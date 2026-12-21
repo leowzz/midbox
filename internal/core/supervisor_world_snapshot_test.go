@@ -201,6 +201,30 @@ func TestWorldSnapshotCreateApplyAndFork(t *testing.T) {
 		t.Fatalf("slot2 seg.log = %q, want seg-v1", string(b))
 	}
 
+	// Forked slot2 must have a baseline world snapshot "w1" registered so diff and reset work out of the box.
+	slot2Snaps, slot2Active, err := sup.ListWorldSnapshots("slot2")
+	if err != nil || slot2Active != "w1" || len(slot2Snaps) != 1 || slot2Snaps[0].Name != "w1" {
+		t.Fatalf("expected slot2 baseline world snapshot w1, got active=%q snaps=%+v err=%v", slot2Active, slot2Snaps, err)
+	}
+	// Mutate slot2's generic service and mounted dir, verify diff detects changes, then reset to w1.
+	slot2GenericDir := filepath.Join(dataRoot, "slot2", "generic_kv")
+	_ = os.WriteFile(filepath.Join(slot2GenericDir, "kv.aof"), []byte("slot2-mutated"), 0o644)
+	_ = os.WriteFile(filepath.Join(slot2Mounts["data-root"], "seg.log"), []byte("slot2-seg-mutated"), 0o644)
+
+	diffRes, err := sup.DiffWorldState(ctx, "slot2", "w1", "active")
+	if err != nil || !diffRes.Changed {
+		t.Fatalf("expected DiffWorldState on slot2 to detect changes, got diff=%+v err=%v", diffRes, err)
+	}
+	if _, _, _, err := sup.ApplyWorldSnapshot(ctx, "slot2", "w1"); err != nil {
+		t.Fatalf("ApplyWorldSnapshot(slot2, w1) failed: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(slot2GenericDir, "kv.aof")); string(b) != "kv-v1" {
+		t.Fatalf("slot2 generic_kv not reset to w1: %q", string(b))
+	}
+	if b, _ := os.ReadFile(filepath.Join(slot2Mounts["data-root"], "seg.log")); string(b) != "seg-v1" {
+		t.Fatalf("slot2 mounted dir not reset to w1: %q", string(b))
+	}
+
 	// Apply world snapshot rollback on default -> restores all 3 stores and saves _last backup.
 	_, backup, _, err := sup.ApplyWorldSnapshot(ctx, "default", "w1")
 	if err != nil || backup != "_last" {

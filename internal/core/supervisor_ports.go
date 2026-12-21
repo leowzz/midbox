@@ -182,6 +182,86 @@ func (s *Supervisor) reconcileNamespacePorts() {
 
 var errNoConfigChange = fmt.Errorf("no config change")
 
+// AllocateAvailablePorts assigns non-conflicting available TCP ports for every
+// registered service in project (used by ephemeral workspaces so all services
+// cleanly avoid ports occupied by host processes or other MidBox instances).
+func (s *Supervisor) AllocateAvailablePorts(project string, extraReservedPorts ...int) error {
+	metas := s.registry.List()
+	if len(metas) == 0 {
+		return nil
+	}
+	return s.cfgMgr.Update(func(c *config.Config) error {
+		if project == "" {
+			project = c.ActiveProject
+		}
+		proj, ok := c.Projects[project]
+		if !ok {
+			return fmt.Errorf("project %q does not exist", project)
+		}
+		used := make(map[int]bool)
+		for _, p := range extraReservedPorts {
+			if p > 0 {
+				used[p] = true
+			}
+		}
+		for otherName, otherProj := range c.Projects {
+			if otherName == project {
+				continue
+			}
+			for _, m := range metas {
+				if sc, has := otherProj.Services[m.Type]; has && sc.Port > 0 {
+					used[sc.Port] = true
+				} else if m.DefaultPort > 0 {
+					used[m.DefaultPort] = true
+				}
+			}
+			for _, sc := range otherProj.Services {
+				if sc.Port > 0 {
+					used[sc.Port] = true
+				}
+			}
+		}
+		s.mu.RLock()
+		for k, inst := range s.instances {
+			if k.project == project {
+				continue
+			}
+			if (inst.state == StateRunning || inst.state == StateStarting) && inst.port > 0 {
+				used[inst.port] = true
+			}
+		}
+		s.mu.RUnlock()
+
+		if proj.Services == nil {
+			proj.Services = make(map[string]config.ServiceConfig, len(metas))
+		}
+		for _, m := range metas {
+			sc, exists := proj.Services[m.Type]
+			if !exists {
+				sc = defaultServiceConfig(m)
+			}
+			host := sc.Host
+			if host == "" {
+				host = m.DefaultHost
+			}
+			preferred := sc.Port
+			if preferred <= 0 {
+				preferred = m.DefaultPort
+			}
+			port, err := allocateAvailablePort(used, host, preferred)
+			if err != nil {
+				return err
+			}
+			used[port] = true
+			sc.Host = host
+			sc.Port = port
+			proj.Services[m.Type] = sc
+		}
+		c.Projects[project] = proj
+		return nil
+	})
+}
+
 // shouldAutoIncrementOnStart reports whether a service should automatically increment
 // its port when its target port is unavailable at StartService time.
 func shouldAutoIncrementOnStart(meta ServiceMeta, hasExplicitCfg bool) bool {

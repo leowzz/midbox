@@ -232,11 +232,18 @@ func applyProfile(ctx context.Context, api *apiClient, manifestPath, profileName
 		entries := buildEnvEntries(api.baseURL, latestSvcs.Services, nil, false)
 		entries = appendMountEnvEntries(entries, latestSvcs.MountedDirs)
 		vars := buildEnvTemplateVars(targetNS, entries)
-
-		cmdEnv := append([]string(nil), os.Environ()...)
-		for k, v := range vars {
-			cmdEnv = append(cmdEnv, k+"="+v)
+		addrVal := strings.TrimSpace(api.displayAddr)
+		if addrVal == "" {
+			addrVal = stripURLScheme(api.baseURL)
 		}
+		if addrVal != "" {
+			vars["MIDBOX_ADDR"] = addrVal
+		}
+		if targetNS != "" {
+			vars["MIDBOX_NS"] = targetNS
+		}
+
+		cmdEnv := mergeProcessEnv(os.Environ(), vars, "MIDBOX_INSTANCE")
 		for _, line := range spec.Init {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -306,4 +313,34 @@ func waitForServicesRunning(ctx context.Context, api *apiClient, ns string, requ
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+}
+
+func mergeProcessEnv(base []string, overrides map[string]string, unsetKeys ...string) []string {
+	skip := make(map[string]struct{}, len(overrides)+len(unsetKeys))
+	for k := range overrides {
+		skip[k] = struct{}{}
+	}
+	for _, k := range unsetKeys {
+		skip[k] = struct{}{}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		k := entry
+		if eq := strings.IndexByte(entry, '='); eq >= 0 {
+			k = entry[:eq]
+		}
+		if _, omit := skip[k]; omit {
+			continue
+		}
+		out = append(out, entry)
+	}
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+overrides[k])
+	}
+	return out
 }

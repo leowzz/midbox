@@ -55,9 +55,9 @@ func (s *Supervisor) prepareStart(project, serviceType string) (*preparedStart, 
 	mergedOpts := mergeDefaults(meta, svcCfg.Options)
 	key := instanceKey{project: project, service: serviceType}
 
-	// Auto-increment port if the service has no explicit config yet, or when the service
-	// opts into AutoIncrementPortOnConflict and the target port is already occupied.
-	if shouldAutoIncrementOnStart(meta, hasCfg && svcCfg.Port > 0) {
+	// Auto-increment port if the service has no explicit config yet, in ephemeral auto-port mode,
+	// or when the service opts into AutoIncrementPortOnConflict and the target port is already occupied.
+	if s.isAutoPortOnConflict() || shouldAutoIncrementOnStart(meta, hasCfg && svcCfg.Port > 0) {
 		s.mu.RLock()
 		hasManagedCollision := s.portCollisionLocked(key, svcCfg.Host, svcCfg.Port) != nil
 		s.mu.RUnlock()

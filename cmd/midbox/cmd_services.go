@@ -367,9 +367,9 @@ func cmdConfigSet(args []string, streams ioStreams) error {
 		mergedOpts[k] = coerced
 	}
 
-	// If disabling a running service alongside config changes, stop first to avoid an unnecessary restart.
+	// If disabling a running service alongside config changes, stop and disable first to avoid an unnecessary restart.
 	if *disableFlag {
-		if _, err := api.StopService(ctx, ns, svcType); err != nil {
+		if _, err := api.DisableService(ctx, ns, svcType); err != nil {
 			return runtimeError("disable %s: %v", svcType, err)
 		}
 	}

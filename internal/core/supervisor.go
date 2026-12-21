@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leo/midbox/internal/config"
@@ -52,6 +53,17 @@ type Supervisor struct {
 	opsSampleMu        sync.Mutex
 	opsSamples         map[instanceKey]opsRateSample
 	serviceMetricAttrs map[instanceKey]map[string]any
+	autoPortOnConflict atomic.Bool
+}
+
+// SetAutoPortOnConflict enables or disables automatic port re-allocation on
+// bind conflict for all services (used by ephemeral workspaces).
+func (s *Supervisor) SetAutoPortOnConflict(enabled bool) {
+	s.autoPortOnConflict.Store(enabled)
+}
+
+func (s *Supervisor) isAutoPortOnConflict() bool {
+	return s.autoPortOnConflict.Load()
 }
 
 // NewSupervisor creates the control plane orchestrator.
@@ -231,8 +243,13 @@ func (s *Supervisor) StartService(ctx context.Context, project, serviceType stri
 	return s.executePreparedStart(ctx, prep)
 }
 
-// StopService stops a running middleware instance and persists enabled=false.
+// StopService stops a running middleware instance without clearing its remembered enabled state.
 func (s *Supervisor) StopService(ctx context.Context, project, serviceType string) error {
+	return s.stopService(ctx, project, serviceType, false)
+}
+
+// DisableService stops a running middleware instance and persists enabled=false.
+func (s *Supervisor) DisableService(ctx context.Context, project, serviceType string) error {
 	return s.stopService(ctx, project, serviceType, true)
 }
 
@@ -409,7 +426,7 @@ func (s *Supervisor) startAllServices(ctx context.Context, project string, async
 }
 
 // StopAllServices stops every running or starting middleware in project concurrently
-// and persists enabled=false.
+// without clearing remembered enabled flags (so StartEnabledServices can resume them).
 func (s *Supervisor) StopAllServices(ctx context.Context, project string) ([]string, map[string]string, error) {
 	return s.StopAllServicesIfCurrent(ctx, project, "")
 }
@@ -458,7 +475,7 @@ func (s *Supervisor) StopAllServicesIfCurrent(ctx context.Context, project, revi
 			if revision != "" {
 				expected = &target
 			}
-			err := s.stopInstance(ctx, project, svcType, true, expected)
+			err := s.stopInstance(ctx, project, svcType, false, expected)
 			resMu.Lock()
 			if err != nil {
 				errs[svcType] = err.Error()

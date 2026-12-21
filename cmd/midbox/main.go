@@ -266,11 +266,19 @@ Common Commands:
 
 Management Commands:
   config       Get or set middleware host, port, options, and enabled state
-  ns, project  Manage isolated namespaces (list | create | use | delete)
-  snapshot     Manage instant CoW snapshots (list | create | apply | delete)
+  ns, project  Manage isolated namespaces (list | create | use | fork | mount | delete)
+  apply        Reconcile a namespace declaratively from midbox.yaml
+  snapshot     Manage instant CoW snapshots (list | create | apply | delete | export | import)
   runtime      Manage local native runtimes offline (list | status | install | import | remove)
   list         List compiled-in middleware catalog (offline)
   describe     Self-discovery of CLI commands, services, options, and actions
+
+Verification & Agent Commands:
+  diff         Compare world snapshots or scan stores for canary tokens
+  canary       Cross-store canary zero-hit verification probe
+  bundle       Export forensic debug bundle (OTLP, webhooks, diff, snapshots)
+  proxy        Deterministic HTTP/LLM record-and-replay proxy
+  mcp          Run built-in stdio MCP server for AI coding agents
 
 Service Shortcuts:
   redis        Run a Redis command (e.g. midbox redis SET k v)
@@ -397,6 +405,20 @@ func cmdServe(args []string, streams ioStreams) error {
 	registry := buildRegistry()
 	supervisor := core.NewSupervisor(cfgMgr, registry, logger, version)
 	logger = core.WrapLoggerWithTelemetry(logger, supervisor)
+
+	isEphemeral := false
+	if cleanupDir := strings.TrimSpace(*cleanupDirFlag); cleanupDir != "" && isSafeEphemeralCleanupDir(cleanupDir) {
+		isEphemeral = true
+	}
+	if isEphemeral {
+		supervisor.SetAutoPortOnConflict(true)
+		if isFreshConfig {
+			if err := supervisor.AllocateAvailablePorts(cfg.ActiveProject, extractPortFromAddr(displayAddr)); err != nil {
+				logger.Warn("failed to pre-allocate free ports for ephemeral workspace", "err", err)
+			}
+			cfg = cfgMgr.Snapshot()
+		}
+	}
 
 	ns := strings.TrimSpace(*namespaceFlag)
 	if ns == "" {

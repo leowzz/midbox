@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -493,18 +494,47 @@ func scanDirForCanaries(root, locPrefix string, canaries []string, limit int) []
 	return hits
 }
 
-func extractSnippet(text string, byteIdx, matchLen, maxLen int) string {
-	start := byteIdx - 24
-	if start < 0 {
-		start = 0
+func extractSnippet(text string, byteIdx, matchLen, maxRunes int) string {
+	if byteIdx < 0 {
+		byteIdx = 0
 	}
-	end := byteIdx + matchLen + 48
-	if end > len(text) {
-		end = len(text)
+	if byteIdx > len(text) {
+		byteIdx = len(text)
 	}
-	s := strings.ReplaceAll(text[start:end], "\n", " ")
-	if len(s) > maxLen {
-		return s[:maxLen] + "..."
+	for byteIdx > 0 && !utf8.RuneStart(text[byteIdx]) {
+		byteIdx--
+	}
+
+	start := byteIdx
+	for count := 0; count < 24 && start > 0; count++ {
+		_, sz := utf8.DecodeLastRuneInString(text[:start])
+		if sz <= 0 {
+			break
+		}
+		start -= sz
+	}
+
+	matchEnd := byteIdx + matchLen
+	if matchEnd > len(text) {
+		matchEnd = len(text)
+	}
+	for matchEnd < len(text) && !utf8.RuneStart(text[matchEnd]) {
+		matchEnd++
+	}
+
+	end := matchEnd
+	for count := 0; count < 48 && end < len(text); count++ {
+		_, sz := utf8.DecodeRuneInString(text[end:])
+		if sz <= 0 {
+			break
+		}
+		end += sz
+	}
+
+	s := strings.ReplaceAll(strings.ReplaceAll(text[start:end], "\r", " "), "\n", " ")
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
 	}
 	return s
 }

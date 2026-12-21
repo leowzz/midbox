@@ -201,6 +201,17 @@ func cmdUp(args []string, streams ioStreams) error {
 		return usageError("cannot combine --ephemeral with --config, --data, or --pid-file")
 	}
 
+	resolvedManifestPath := ""
+	if strings.TrimSpace(*manifestFlag) != "" || strings.TrimSpace(*profileFlag) != "" {
+		resolvedManifestPath = strings.TrimSpace(*manifestFlag)
+		if resolvedManifestPath == "" {
+			resolvedManifestPath = discoverDefaultManifestPath()
+		}
+		if resolvedManifestPath == "" {
+			return usageError("no manifest found for --profile %q (pass --manifest <path>)", *profileFlag)
+		}
+	}
+
 	targetNS := strings.TrimSpace(*nsFlag)
 	if targetNS == "" {
 		targetNS = strings.TrimSpace(*projectFlag)
@@ -251,6 +262,24 @@ func cmdUp(args []string, streams ioStreams) error {
 			effectiveAddr = *addrFlag
 		}
 	}
+
+	var (
+		cleanupEphemeralOnErr = *ephemeralFlag && isSafeEphemeralCleanupDir(cleanupDir)
+		spawnedPID            int
+		spawnedMeta           pidMetadata
+		spawnedPIDFile        string
+	)
+	defer func() {
+		if !cleanupEphemeralOnErr {
+			return
+		}
+		if spawnedPID > 0 {
+			_, _ = stopMidboxProcess(spawnedPID, spawnedMeta, spawnedPIDFile, 5*time.Second, true)
+		}
+		if isSafeEphemeralCleanupDir(cleanupDir) {
+			_ = os.RemoveAll(cleanupDir)
+		}
+	}()
 
 	baseURL, displayAddr := resolveConsoleAddr(effectiveAddr, absConfig)
 	probeClient := newAPIClient(baseURL, displayAddr, 2*time.Second)
@@ -396,18 +425,21 @@ func cmdUp(args []string, streams ioStreams) error {
 
 	childPID := cmd.Process.Pid
 	reportedPIDFile := ""
+	spawnedMeta = pidMetadata{
+		PID:        childPID,
+		Addr:       displayAddr,
+		WorkDir:    currentWorkDir(),
+		Exe:        resolvedExe,
+		ConfigPath: absConfig,
+		DataDir:    resolvedData,
+		LogFile:    logFile,
+		StartedAt:  time.Now().UTC(),
+	}
+	spawnedPID = childPID
 	if ownsPIDFile {
 		reportedPIDFile = pidFile
-		_ = writePIDFileAtomic(pidFile, pidMetadata{
-			PID:        childPID,
-			Addr:       displayAddr,
-			WorkDir:    currentWorkDir(),
-			Exe:        resolvedExe,
-			ConfigPath: absConfig,
-			DataDir:    resolvedData,
-			LogFile:    logFile,
-			StartedAt:  time.Now().UTC(),
-		})
+		spawnedPIDFile = pidFile
+		_ = writePIDFileAtomic(pidFile, spawnedMeta)
 	}
 
 	exitCh := make(chan error, 1)
@@ -430,19 +462,16 @@ func cmdUp(args []string, streams ioStreams) error {
 		if err == nil {
 			// Detach from child wait goroutine; child lives independently.
 			api := newAPIClient(baseURL, displayAddr, 15*time.Second)
-			if strings.TrimSpace(*manifestFlag) != "" || strings.TrimSpace(*profileFlag) != "" {
-				mPath := strings.TrimSpace(*manifestFlag)
-				if mPath == "" {
-					mPath = discoverDefaultManifestPath()
-				}
-				if mPath == "" {
-					return usageError("no manifest found for --profile %q (pass --manifest <path>)", *profileFlag)
-				}
-				if _, err := applyProfile(context.Background(), api, mPath, *profileFlag, targetNS, waitLimit, *skipInitFlag, streams); err != nil {
+			if resolvedManifestPath != "" {
+				if _, err := applyProfile(context.Background(), api, resolvedManifestPath, *profileFlag, targetNS, waitLimit, *skipInitFlag, streams); err != nil {
 					return runtimeError("%v", err)
 				}
 			}
-			return printUpResultWithMeta(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, reportedPIDFile, false, targetNS, *ephemeralFlag, absConfig, resolvedData, *ownerPIDFlag)
+			if err := printUpResultWithMeta(context.Background(), api, streams, *jsonOut, childPID, displayAddr, baseURL, logFile, reportedPIDFile, false, targetNS, *ephemeralFlag, absConfig, resolvedData, *ownerPIDFlag); err != nil {
+				return err
+			}
+			cleanupEphemeralOnErr = false
+			return nil
 		}
 
 		select {

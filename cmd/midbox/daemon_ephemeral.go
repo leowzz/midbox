@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -59,6 +60,18 @@ func isSafeEphemeralCleanupDir(dir string) bool {
 		return false
 	}
 	return strings.HasPrefix(filepath.Base(cleaned), "midbox-ephemeral-")
+}
+
+func extractPortFromAddr(addr string) int {
+	_, portStr, err := net.SplitHostPort(stripURLScheme(addr))
+	if err != nil {
+		return 0
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 {
+		return 0
+	}
+	return p
 }
 
 // startOwnerPIDWatchdog polls ownerPID and triggers stop() if the owner process exits,

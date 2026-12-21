@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/leo/midbox/internal/config"
+	"github.com/leo/midbox/internal/fsutil"
 	"github.com/leo/midbox/internal/snapshot"
 )
 
@@ -195,6 +196,7 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 	}()
 
 	forked := make(map[string]ForkResult, len(metas))
+	var forkedMounts map[string]string
 	snapshotForkedCount := 0
 	var snapErrors []string
 	var worldSnapMeta *WorldSnapshotMeta
@@ -271,7 +273,7 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 
 		// Fork mounted external directories into isolated per-namespace mount paths.
 		if len(worldSnapMeta.MountedDirs) > 0 {
-			forkedMounts := make(map[string]string, len(worldSnapMeta.MountedDirs))
+			forkedMounts = make(map[string]string, len(worldSnapMeta.MountedDirs))
 			for alias, entry := range worldSnapMeta.MountedDirs {
 				dstMount := filepath.Join(dataDir, dstName, worldMountsForkDirName, alias)
 				if entry.Empty {
@@ -382,7 +384,7 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 
 		// Path B: also clone mounted directories into isolated per-namespace mount paths.
 		if snapName == "" && len(srcProj.MountedDirs) > 0 {
-			forkedMounts := make(map[string]string, len(srcProj.MountedDirs))
+			forkedMounts = make(map[string]string, len(srcProj.MountedDirs))
 			for alias, srcMountPath := range srcProj.MountedDirs {
 				dstMount := filepath.Join(dataDir, dstName, worldMountsForkDirName, alias)
 				if dirHasEntries(srcMountPath) {
@@ -417,6 +419,11 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 		return nil, fmt.Errorf("no forkable service or world snapshot in %q matched %q", srcName, snapName)
 	}
 
+	baselineWorldSnapDir, err := s.registerForkBaselineWorldSnapshot(ctx, dataDir, srcName, dstName, snapName, worldSnapMeta, worldSnapDir, dstProj, forked, forkedMounts)
+	if err != nil {
+		return nil, fmt.Errorf("register baseline world snapshot in %q: %w", dstName, err)
+	}
+
 	cleanupOnErr = false
 
 	if req.Activate {
@@ -442,9 +449,180 @@ func (s *Supervisor) ForkProject(ctx context.Context, req ForkProjectRequest) (r
 		if len(startErrs) > 0 {
 			out.StartErrors = startErrs
 		}
+		if baselineWorldSnapDir != "" {
+			digestPath := filepath.Join(baselineWorldSnapDir, worldDigestsFileName)
+			if _, statErr := os.Stat(digestPath); os.IsNotExist(statErr) {
+				if liveDigests := s.captureLiveStateDigests(ctx, dstName); len(liveDigests) > 0 {
+					_ = fsutil.WriteJSONAtomic(digestPath, liveDigests, 0o644)
+				}
+			}
+		}
 	}
 	out.DurationMs = math.Round(float64(time.Since(start).Microseconds())/10.0) / 100.0
 	return out, nil
+}
+
+func (s *Supervisor) registerForkBaselineWorldSnapshot(
+	ctx context.Context,
+	dataDir, srcName, dstName, snapName string,
+	worldSnapMeta *WorldSnapshotMeta,
+	worldSnapDir string,
+	dstProj config.ProjectConfig,
+	forked map[string]ForkResult,
+	forkedMounts map[string]string,
+) (string, error) {
+	localName := snapName
+	if localName == "" || localName == worldBackupName {
+		localName = "fork-base"
+	}
+
+	dstWorldRoot := worldSnapshotsRoot(dataDir, dstName)
+	if err := os.MkdirAll(dstWorldRoot, 0o755); err != nil {
+		return "", err
+	}
+	dstSnapDir := filepath.Join(dstWorldRoot, localName)
+
+	desc := fmt.Sprintf("Forked from %s", srcName)
+	if snapName != "" {
+		desc = fmt.Sprintf("Forked from %s@%s", srcName, snapName)
+	}
+
+	var (
+		dstServices map[string]WorldServiceSnapshot
+		dstMounts   map[string]WorldDirSnapshot
+		totalBytes  int64
+	)
+
+	if worldSnapMeta != nil {
+		if _, err := snapshot.CloneDir(ctx, worldSnapDir, dstSnapDir); err != nil {
+			return "", fmt.Errorf("clone world snapshot dir: %w", err)
+		}
+		dstServices = make(map[string]WorldServiceSnapshot, len(worldSnapMeta.Services))
+		for svcType, entry := range worldSnapMeta.Services {
+			cp := entry
+			if cp.Mode == worldModeNative && !cp.Empty {
+				if fr, ok := forked[svcType]; ok && fr.LocalSnapshot != "" {
+					cp.NativeName = fr.LocalSnapshot
+				}
+			}
+			dstServices[svcType] = cp
+		}
+		if len(worldSnapMeta.MountedDirs) > 0 {
+			dstMounts = make(map[string]WorldDirSnapshot, len(worldSnapMeta.MountedDirs))
+			for alias, entry := range worldSnapMeta.MountedDirs {
+				cp := entry
+				if p, ok := forkedMounts[alias]; ok && p != "" {
+					cp.OriginalPath = p
+				}
+				dstMounts[alias] = cp
+			}
+		}
+		totalBytes = worldSnapMeta.SizeBytes
+	} else {
+		if err := os.MkdirAll(dstSnapDir, 0o755); err != nil {
+			return "", err
+		}
+		dstServices = make(map[string]WorldServiceSnapshot)
+		for _, m := range s.registry.List() {
+			fr, hasForked := forked[m.Type]
+			if hasForked && !fr.Skipped && fr.LocalSnapshot != "" {
+				dstServices[m.Type] = WorldServiceSnapshot{
+					Service:    m.Type,
+					Mode:       worldModeNative,
+					NativeName: fr.LocalSnapshot,
+					CloneMode:  fr.CloneMode,
+					SizeBytes:  fr.SizeBytes,
+				}
+				totalBytes += fr.SizeBytes
+				continue
+			}
+			if hasForked && !fr.Skipped {
+				dstSvcDir := filepath.Join(dataDir, dstName, m.Type)
+				if dirHasEntries(dstSvcDir) {
+					snapSvcDst := filepath.Join(dstSnapDir, "services", m.Type)
+					if err := os.MkdirAll(filepath.Dir(snapSvcDst), 0o755); err != nil {
+						return "", err
+					}
+					mode, err := snapshot.CloneDir(ctx, dstSvcDir, snapSvcDst)
+					if err != nil {
+						return "", fmt.Errorf("clone service %s baseline snapshot: %w", m.Type, err)
+					}
+					sz := dirSizeBytes(snapSvcDst)
+					dstServices[m.Type] = WorldServiceSnapshot{
+						Service:   m.Type,
+						Mode:      worldModeGeneric,
+						CloneMode: mode,
+						SizeBytes: sz,
+					}
+					totalBytes += sz
+					continue
+				}
+			}
+			if dstProj.Services[m.Type].Enabled {
+				dstServices[m.Type] = WorldServiceSnapshot{
+					Service: m.Type,
+					Mode:    worldModeGeneric,
+					Empty:   true,
+				}
+			}
+		}
+		if len(forkedMounts) > 0 {
+			dstMounts = make(map[string]WorldDirSnapshot, len(forkedMounts))
+			aliases := make([]string, 0, len(forkedMounts))
+			for alias := range forkedMounts {
+				aliases = append(aliases, alias)
+			}
+			sort.Strings(aliases)
+			for _, alias := range aliases {
+				dstMount := forkedMounts[alias]
+				if dirHasEntries(dstMount) {
+					snapMountDst := filepath.Join(dstSnapDir, "dirs", alias)
+					if err := os.MkdirAll(filepath.Dir(snapMountDst), 0o755); err != nil {
+						return "", err
+					}
+					mode, err := snapshot.CloneDir(ctx, dstMount, snapMountDst)
+					if err != nil {
+						return "", fmt.Errorf("clone mount %s baseline snapshot: %w", alias, err)
+					}
+					sz := dirSizeBytes(snapMountDst)
+					dstMounts[alias] = WorldDirSnapshot{
+						Alias:        alias,
+						OriginalPath: dstMount,
+						CloneMode:    mode,
+						SizeBytes:    sz,
+					}
+					totalBytes += sz
+				} else {
+					dstMounts[alias] = WorldDirSnapshot{
+						Alias:        alias,
+						OriginalPath: dstMount,
+						Empty:        true,
+					}
+				}
+			}
+		}
+	}
+
+	meta := WorldSnapshotMeta{
+		Name:        localName,
+		Description: desc,
+		Project:     dstName,
+		CreatedAt:   time.Now().UTC(),
+		SizeBytes:   totalBytes,
+		Active:      true,
+		Services:    dstServices,
+		MountedDirs: dstMounts,
+	}
+	store := &worldMetaStore{
+		ActiveSnapshot: localName,
+		Snapshots: map[string]WorldSnapshotMeta{
+			localName: meta,
+		},
+	}
+	if err := saveWorldMeta(dstWorldRoot, store); err != nil {
+		return "", err
+	}
+	return dstSnapDir, nil
 }
 
 func (s *Supervisor) resolveForkable(project, svcType string) Forkable {

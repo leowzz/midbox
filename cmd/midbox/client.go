@@ -628,6 +628,17 @@ func (c *apiClient) StopService(ctx context.Context, ns, svc string) (map[string
 	return out, err
 }
 
+func (c *apiClient) DisableService(ctx context.Context, ns, svc string) (map[string]any, error) {
+	q := projectQuery(ns)
+	if q == nil {
+		q = url.Values{}
+	}
+	q.Set("disable", "true")
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/services/"+url.PathEscape(svc)+"/stop", q, nil, &out)
+	return out, err
+}
+
 func (c *apiClient) RestartService(ctx context.Context, ns, svc string) (map[string]any, error) {
 	var out map[string]any
 	err := c.doJSON(ctx, http.MethodPost, "/api/services/"+url.PathEscape(svc)+"/restart", projectQuery(ns), nil, &out)
@@ -672,7 +683,7 @@ func writePrettyJSON(w io.Writer, v any) error {
 }
 
 func writeErrorOutput(w io.Writer, jsonOut bool, err error) {
-	if err == nil {
+	if err == nil || strings.TrimSpace(err.Error()) == "" {
 		return
 	}
 	if jsonOut {

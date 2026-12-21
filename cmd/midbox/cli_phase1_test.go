@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -159,5 +164,128 @@ func TestEphemeralSafetyAndRuntimeExtCLI(t *testing.T) {
 	code = runCLI([]string{"runtime", "ext", "list", "postgres", "--version", "18", "--cache-dir", t.TempDir(), "--json"}, ioStreams{out: &out, err: &errBuf})
 	if code != exitOK {
 		t.Fatalf("runtime ext list failed: code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+}
+
+func TestEphemeralAutoPortsStopResumeAndInitFailCleanupE2E(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping E2E in short mode")
+	}
+	bin := buildMidboxTestBin(t)
+	regDir := t.TempDir()
+	neutralDir := t.TempDir()
+	env := append(os.Environ(), "MIDBOX_REGISTRY_DIR="+regDir, "MIDBOX_DISCOVERY_SCOPE=registry")
+
+	runBin := func(args ...string) ([]byte, error) {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = neutralDir
+		cmd.Env = env
+		return cmd.CombinedOutput()
+	}
+
+	// Best-effort occupy default ports so ephemeral must auto-allocate free ports for non-PG services.
+	var listeners []net.Listener
+	for _, port := range []int{6379, 4222, 4318, 9789} {
+		if ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+			listeners = append(listeners, ln)
+		}
+	}
+	defer func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}()
+
+	// 1. Ephemeral up with multiple non-PG services must succeed without port conflicts.
+	upOut, err := runBin("up", "--ephemeral", "--enable", "redis,nats,otlp,webhook", "--wait", "15s", "--json")
+	if err != nil {
+		t.Fatalf("up --ephemeral failed: %v\n%s", err, string(upOut))
+	}
+	var upResp struct {
+		PID      int    `json:"pid"`
+		Addr     string `json:"addr"`
+		Services []struct {
+			Meta struct {
+				Type string `json:"type"`
+			} `json:"meta"`
+			State string `json:"state"`
+			Port  int    `json:"port"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(upOut, &upResp); err != nil {
+		t.Fatalf("decode up json: %v\n%s", err, string(upOut))
+	}
+	defer func() {
+		_, _ = runBin("down", "--addr", upResp.Addr, "--json")
+	}()
+
+	stateBySvc := make(map[string]string)
+	for _, s := range upResp.Services {
+		stateBySvc[s.Meta.Type] = s.State
+	}
+	for _, wantSvc := range []string{"redis", "nats", "otlp", "webhook"} {
+		if stateBySvc[wantSvc] != "running" {
+			t.Fatalf("expected %s running in ephemeral mode, got %q (all=%+v)", wantSvc, stateBySvc[wantSvc], stateBySvc)
+		}
+	}
+
+	// 2. stop all must preserve enabled bits so start --enabled restores all 4 services.
+	if out, err := runBin("--addr", upResp.Addr, "stop", "all", "--json"); err != nil {
+		t.Fatalf("stop all failed: %v\n%s", err, string(out))
+	}
+	startOut, err := runBin("--addr", upResp.Addr, "start", "--enabled", "--json")
+	if err != nil {
+		t.Fatalf("start --enabled failed: %v\n%s", err, string(startOut))
+	}
+	var startResp struct {
+		Started []string `json:"started"`
+	}
+	if err := json.Unmarshal(startOut, &startResp); err != nil {
+		t.Fatalf("decode start --enabled: %v\n%s", err, string(startOut))
+	}
+	if len(startResp.Started) != 4 {
+		t.Fatalf("expected 4 services resumed by start --enabled after stop all, got %v", startResp.Started)
+	}
+
+	if out, err := runBin("down", "--addr", upResp.Addr, "--json"); err != nil {
+		t.Fatalf("down ephemeral failed: %v\n%s", err, string(out))
+	}
+
+	// 3. Ephemeral up --manifest with failing init hook must inject MIDBOX_ADDR/MIDBOX_NS and NOT leak daemon.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	mDir := t.TempDir()
+	capturedFile := filepath.Join(mDir, "hook.env")
+	manifestPath := filepath.Join(mDir, "midbox.yaml")
+	manifest := "namespace: default\nservices:\n  redis:\n    enabled: true\ninit:\n  - \"printf '%s|%s' \\\"$MIDBOX_ADDR\\\" \\\"$MIDBOX_NS\\\" > " + capturedFile + " && exit 1\"\n"
+	if err := os.WriteFile(manifestPath, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failOut, failErr := runBin("up", "--ephemeral", "--manifest", manifestPath, "--wait", "15s", "--json")
+	if failErr == nil {
+		t.Fatalf("expected up --ephemeral --manifest with failing init to fail, got:\n%s", string(failOut))
+	}
+	hookEnv, err := os.ReadFile(capturedFile)
+	if err != nil {
+		t.Fatalf("expected init hook to run and write %s: %v", capturedFile, err)
+	}
+	parts := strings.Split(string(hookEnv), "|")
+	if len(parts) != 2 || parts[0] == "" || parts[0] == "127.0.0.1:20480" || parts[1] != "default" {
+		t.Fatalf("unexpected init hook MIDBOX_ADDR|MIDBOX_NS = %q", string(hookEnv))
+	}
+	// Verify no leaked ephemeral daemon remains registered/alive in isolated registry.
+	psOut, err := runBin("ps", "-a", "--json")
+	if err != nil {
+		t.Fatalf("ps -a failed: %v\n%s", err, string(psOut))
+	}
+	var psResp struct {
+		Count int `json:"count"`
+	}
+	if err := json.Unmarshal(psOut, &psResp); err != nil {
+		t.Fatalf("decode ps -a: %v\n%s", err, string(psOut))
+	}
+	if psResp.Count != 0 {
+		t.Fatalf("expected 0 leaked midbox instances after failed ephemeral manifest init, got %d:\n%s", psResp.Count, string(psOut))
 	}
 }

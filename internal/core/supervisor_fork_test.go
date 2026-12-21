@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,5 +123,63 @@ func TestSupervisorForkProjectAndRollback(t *testing.T) {
 	}
 	if len(started) != 1 || started[0] != "alpha" {
 		t.Fatalf("StartEnabledServices started=%v, want [alpha]", started)
+	}
+
+	// Native-only snapshot fork (Path C) also registers same-name world snapshot in slot2.
+	slot2Snaps, activeSnap, err := sup.ListWorldSnapshots("slot2")
+	if err != nil || activeSnap != "snap1" || len(slot2Snaps) != 1 || slot2Snaps[0].Name != "snap1" {
+		t.Fatalf("expected slot2 world snapshot snap1, got active=%q snaps=%+v err=%v", activeSnap, slot2Snaps, err)
+	}
+
+	// StopAllServices and StopService must preserve enabled=true so StartEnabledServices resumes them.
+	if stopped, stopErrs, err := sup.StopAllServices(context.Background(), "slot2"); err != nil || len(stopErrs) > 0 || len(stopped) != 1 {
+		t.Fatalf("StopAllServices(slot2) = (%v, %v, %v)", stopped, stopErrs, err)
+	}
+	resumed, resumeErrs, err := sup.StartEnabledServices(context.Background(), "slot2")
+	if err != nil || len(resumeErrs) > 0 || len(resumed) != 1 || resumed[0] != "alpha" {
+		t.Fatalf("StartEnabledServices after StopAllServices = (%v, %v, %v), want [alpha]", resumed, resumeErrs, err)
+	}
+
+	// DisableService explicitly persists enabled=false.
+	if err := sup.DisableService(context.Background(), "slot2", "alpha"); err != nil {
+		t.Fatalf("DisableService failed: %v", err)
+	}
+	resumedAfterDisable, _, err := sup.StartEnabledServices(context.Background(), "slot2")
+	if err != nil || len(resumedAfterDisable) != 0 {
+		t.Fatalf("expected 0 started after DisableService, got %v err=%v", resumedAfterDisable, err)
+	}
+}
+
+func TestAllocateAvailablePortsAvoidsOccupiedHostPorts(t *testing.T) {
+	// Occupy a real TCP port on 127.0.0.1 to simulate a host MidBox holding a service's default port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	busyPort := ln.Addr().(*net.TCPAddr).Port
+
+	dir := t.TempDir()
+	cfgMgr, err := config.Load(filepath.Join(dir, "midbox.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := core.NewRegistry()
+	reg.MustRegister(func() core.Service { return &stubForkService{svcType: "busy_svc", port: busyPort} })
+	reg.MustRegister(func() core.Service { return &stubForkService{svcType: "other_svc", port: busyPort + 1} })
+
+	sup := core.NewSupervisor(cfgMgr, reg, slog.New(slog.NewTextHandler(io.Discard, nil)), "0.1.7")
+	defer sup.Shutdown(context.Background())
+
+	reservedConsolePort := busyPort + 1
+	if err := sup.AllocateAvailablePorts("default", reservedConsolePort); err != nil {
+		t.Fatalf("AllocateAvailablePorts failed: %v", err)
+	}
+	svcs := cfgMgr.Snapshot().Projects["default"].Services
+	if svcs["busy_svc"].Port == busyPort || svcs["busy_svc"].Port == reservedConsolePort {
+		t.Fatalf("busy_svc port %d collided with busy=%d or reserved=%d", svcs["busy_svc"].Port, busyPort, reservedConsolePort)
+	}
+	if svcs["other_svc"].Port == reservedConsolePort || svcs["other_svc"].Port == svcs["busy_svc"].Port {
+		t.Fatalf("other_svc port %d collided with reserved=%d or busy_svc=%d", svcs["other_svc"].Port, reservedConsolePort, svcs["busy_svc"].Port)
 	}
 }
