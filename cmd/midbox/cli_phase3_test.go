@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -80,5 +81,57 @@ func TestPhase3DiffCanaryExportImportAndBundleCLI(t *testing.T) {
 		if !bytes.Contains(helpOut.Bytes(), []byte("  "+cmdName+" ")) {
 			t.Fatalf("midbox --help missing command %q:\n%s", cmdName, helpOut.String())
 		}
+	}
+}
+
+func TestWorldSnapshotExportImportResolvesRelativePathsFromCallerCWD(t *testing.T) {
+	var gotExportOut, gotImportFrom string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/api/world/snapshots/w1/export":
+			gotExportOut, _ = body["out_path"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{"archive_path": gotExportOut, "size_bytes": 128, "sha256": "abc"})
+		case "/api/world/snapshots/import":
+			gotImportFrom, _ = body["archive_path"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{"project": "default", "snapshot": map[string]any{"name": "imp"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	relPath := filepath.Join("runtime", "midbox", "snap.tar.gz")
+	wantAbs, err := filepath.Abs(relPath)
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := runCLI([]string{"--addr", srv.URL, "snapshot", "export", "world", "w1", "--out", relPath, "--json"}, ioStreams{out: &out, err: &errBuf}); code != exitOK {
+		t.Fatalf("export failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if gotExportOut != wantAbs {
+		t.Fatalf("export output_path = %q, want %q", gotExportOut, wantAbs)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"--addr", srv.URL, "snapshot", "import", "world", "--from", relPath, "--name", "imp", "--json"}, ioStreams{out: &out, err: &errBuf}); code != exitOK {
+		t.Fatalf("import failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if gotImportFrom != wantAbs {
+		t.Fatalf("import archive_path = %q, want %q", gotImportFrom, wantAbs)
 	}
 }

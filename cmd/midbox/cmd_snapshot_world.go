@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"text/tabwriter"
 	"time"
 
@@ -114,11 +115,15 @@ func runWorldSnapshotDelete(cf commonClientFlags, name string, streams ioStreams
 }
 
 func runWorldSnapshotExport(cf commonClientFlags, name, outPath string, streams ioStreams) error {
+	absOut, err := filepath.Abs(outPath)
+	if err != nil {
+		return runtimeError("resolve --out path: %v", err)
+	}
 	api, err := cf.newClient()
 	if err != nil {
 		return err
 	}
-	res, err := api.ExportWorldSnapshot(context.Background(), cf.resolveNS(), name, outPath)
+	res, err := api.ExportWorldSnapshot(context.Background(), cf.resolveNS(), name, absOut)
 	if err != nil {
 		return runtimeError("%v", err)
 	}
@@ -135,11 +140,15 @@ func runWorldSnapshotExport(cf commonClientFlags, name, outPath string, streams 
 }
 
 func runWorldSnapshotImport(cf commonClientFlags, fromPath, name string, overwrite bool, streams ioStreams) error {
+	absFrom, err := filepath.Abs(fromPath)
+	if err != nil {
+		return runtimeError("resolve --from path: %v", err)
+	}
 	api, err := cf.newClient()
 	if err != nil {
 		return err
 	}
-	res, err := api.ImportWorldSnapshot(context.Background(), cf.resolveNS(), fromPath, name, overwrite)
+	res, err := api.ImportWorldSnapshot(context.Background(), cf.resolveNS(), absFrom, name, overwrite)
 	if err != nil {
 		return runtimeError("%v", err)
 	}
