@@ -24,13 +24,14 @@ var (
 
 // Manager resolves, caches, downloads, imports, and removes native runtimes.
 type Manager struct {
-	cacheDir     string
-	baseURL      string
-	httpClient   *http.Client
-	goos         string
-	goarch       string
-	lookPath     func(file string) (string, error)
-	probeVersion func(ctx context.Context, binPath string) (string, error)
+	cacheDir       string
+	baseURL        string
+	livekitBaseURL string
+	httpClient     *http.Client
+	goos           string
+	goarch         string
+	lookPath       func(file string) (string, error)
+	probeVersion   func(ctx context.Context, binPath string) (string, error)
 
 	mu sync.Mutex
 }
@@ -46,14 +47,16 @@ func NewManager(cacheDir string) *Manager {
 	if baseURL == "" {
 		baseURL = DefaultRuntimeBaseURL
 	}
+	livekitBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("MIDBOX_LIVEKIT_BASE_URL")), "/")
 	return &Manager{
-		cacheDir:     filepath.Clean(dir),
-		baseURL:      strings.TrimRight(baseURL, "/"),
-		httpClient:   &http.Client{Timeout: 10 * time.Minute},
-		goos:         goruntime.GOOS,
-		goarch:       goruntime.GOARCH,
-		lookPath:     exec.LookPath,
-		probeVersion: defaultProbeVersion,
+		cacheDir:       filepath.Clean(dir),
+		baseURL:        strings.TrimRight(baseURL, "/"),
+		livekitBaseURL: livekitBaseURL,
+		httpClient:     &http.Client{Timeout: 10 * time.Minute},
+		goos:           goruntime.GOOS,
+		goarch:         goruntime.GOARCH,
+		lookPath:       exec.LookPath,
+		probeVersion:   defaultProbeVersion,
 	}
 }
 
@@ -69,9 +72,11 @@ func (m *Manager) SetBaseURL(baseURL string) {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
 		m.baseURL = DefaultRuntimeBaseURL
+		m.livekitBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MIDBOX_LIVEKIT_BASE_URL")), "/")
 		return
 	}
 	m.baseURL = trimmed
+	m.livekitBaseURL = trimmed
 }
 
 // ResolveDownloadInfo returns the resolved major version, full version, download URL,
@@ -81,11 +86,28 @@ func (m *Manager) ResolveDownloadInfo(engine, version, customURL string) (major,
 	if err != nil {
 		return "", "", "", "", err
 	}
-	major, fullVersion, downloadURL, err = resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
+	major, fullVersion, downloadURL, err = m.resolveEngineDownloadURL(eng, customURL, version)
 	if err != nil {
 		return "", "", "", "", err
 	}
 	return major, fullVersion, downloadURL, m.installDir(m.cacheDir, eng, major), nil
+}
+
+func (m *Manager) resolveEngineDownloadURL(engine, customURL, version string) (major, fullVersion, downloadURL string, err error) {
+	switch engine {
+	case EnginePostgres:
+		return resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
+	case EngineLiveKit:
+		return resolveLiveKitDownloadURL(m.getLiveKitBaseURL(), customURL, m.goos, m.goarch, version)
+	default:
+		return "", "", "", fmt.Errorf("%w: %q", ErrUnsupportedEngine, engine)
+	}
+}
+
+func (m *Manager) getLiveKitBaseURL() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.livekitBaseURL
 }
 
 func (m *Manager) getBaseURL() string {
@@ -148,7 +170,7 @@ func (m *Manager) Resolve(ctx context.Context, spec Spec) (*Resolved, error) {
 	}
 
 	requestedMajor := ""
-	cacheMajor := postgresDefaultMajor()
+	cacheMajor := defaultMajorForEngine(engine)
 	if strings.TrimSpace(spec.Version) != "" {
 		major, err := resolveRequestedMajor(engine, spec.Version)
 		if err != nil {
@@ -217,7 +239,7 @@ func (m *Manager) Status(engine, version string) (*Resolved, error) {
 		return nil, err
 	}
 	requestedMajor := ""
-	cacheMajor := postgresDefaultMajor()
+	cacheMajor := defaultMajorForEngine(eng)
 	if strings.TrimSpace(version) != "" {
 		major, err := resolveRequestedMajor(eng, version)
 		if err != nil {
@@ -343,15 +365,15 @@ func (m *Manager) resolveExplicit(ctx context.Context, engine, requestedVersion,
 		return nil, err
 	}
 
-	pgBin := filepath.Join(cleaned, binaryName("postgres", m.goos))
+	primaryBin := filepath.Join(cleaned, primaryBinaryForEngine(engine, m.goos))
 	var installedAt time.Time
-	if st, err := os.Stat(pgBin); err == nil {
+	if st, err := os.Stat(primaryBin); err == nil {
 		installedAt = st.ModTime().UTC()
 	}
 
 	ver := strings.TrimSpace(requestedVersion)
-	if out, err := m.probeVersion(ctx, pgBin); err == nil {
-		if parsedFull, _, ok := parsePostgresVersionOutput(out); ok {
+	if out, err := m.probeVersion(ctx, primaryBin); err == nil {
+		if parsedFull, _, ok := parseVersionOutputForEngine(engine, out); ok {
 			ver = parsedFull
 		}
 	}
@@ -404,17 +426,21 @@ func (m *Manager) detectSystem(ctx context.Context, engine, requestedMajor strin
 }
 
 func (m *Manager) detectSystemCandidates(ctx context.Context, engine, requestedMajor string) []*Resolved {
-	if engine != EnginePostgres || m.lookPath == nil {
+	if m.lookPath == nil {
+		return nil
+	}
+	primaryBinName := primaryBinaryForEngine(engine, m.goos)
+	if primaryBinName == "" {
 		return nil
 	}
 	seenDirs := make(map[string]struct{})
 	var out []*Resolved
 
-	addCandidate := func(pgPath string) {
-		binDir := filepath.Dir(pgPath)
+	addCandidate := func(binPath string) {
+		binDir := filepath.Dir(binPath)
 		requiredBins := requiredBinariesForEngine(engine, m.goos)
 		if err := validateBinDir(binDir, m.goos, requiredBins); err != nil {
-			resolvedPath, symErr := filepath.EvalSymlinks(pgPath)
+			resolvedPath, symErr := filepath.EvalSymlinks(binPath)
 			if symErr != nil {
 				return
 			}
@@ -422,7 +448,7 @@ func (m *Manager) detectSystemCandidates(ctx context.Context, engine, requestedM
 			if err := validateBinDir(binDir, m.goos, requiredBins); err != nil {
 				return
 			}
-			pgPath = filepath.Join(binDir, binaryName("postgres", m.goos))
+			binPath = filepath.Join(binDir, primaryBinName)
 		}
 		cleanBin := filepath.Clean(binDir)
 		if _, dup := seenDirs[cleanBin]; dup {
@@ -430,11 +456,11 @@ func (m *Manager) detectSystemCandidates(ctx context.Context, engine, requestedM
 		}
 		seenDirs[cleanBin] = struct{}{}
 
-		probeOut, err := m.probeVersion(ctx, pgPath)
+		probeOut, err := m.probeVersion(ctx, binPath)
 		if err != nil {
 			return
 		}
-		fullVer, majorVer, ok := parsePostgresVersionOutput(probeOut)
+		fullVer, majorVer, ok := parseVersionOutputForEngine(engine, probeOut)
 		if !ok {
 			return
 		}
@@ -442,7 +468,7 @@ func (m *Manager) detectSystemCandidates(ctx context.Context, engine, requestedM
 			return
 		}
 		var installedAt time.Time
-		if st, err := os.Stat(pgPath); err == nil {
+		if st, err := os.Stat(binPath); err == nil {
 			installedAt = st.ModTime().UTC()
 		}
 		out = append(out, &Resolved{
@@ -454,16 +480,16 @@ func (m *Manager) detectSystemCandidates(ctx context.Context, engine, requestedM
 		})
 	}
 
-	if pgPath, err := m.lookPath(binaryName("postgres", m.goos)); err == nil && strings.TrimSpace(pgPath) != "" {
-		addCandidate(pgPath)
+	if binPath, err := m.lookPath(primaryBinName); err == nil && strings.TrimSpace(binPath) != "" {
+		addCandidate(binPath)
 	}
 
 	// Scan well-known OS package dirs only when using real exec.LookPath so mocked tests stay isolated.
-	if requestedMajor != "" && isDefaultLookPath(m.lookPath) {
-		for _, dir := range wellKnownPostgresBinDirs(requestedMajor, m.goos) {
-			pgPath := filepath.Join(dir, binaryName("postgres", m.goos))
-			if st, err := os.Stat(pgPath); err == nil && !st.IsDir() {
-				addCandidate(pgPath)
+	if isDefaultLookPath(m.lookPath) {
+		for _, dir := range wellKnownBinDirsForEngine(engine, requestedMajor, m.goos) {
+			binPath := filepath.Join(dir, primaryBinName)
+			if st, err := os.Stat(binPath); err == nil && !st.IsDir() {
+				addCandidate(binPath)
 			}
 		}
 	}
@@ -495,6 +521,9 @@ func wellKnownPostgresBinDirs(major, goos string) []string {
 }
 
 func (m *Manager) enrichAndCheckExtensions(ctx context.Context, cacheDir string, res *Resolved, major string, required []string) []string {
+	if res == nil || res.Engine != EnginePostgres {
+		return nil
+	}
 	builtins, shareDir, libDir := DiscoverPostgresExtensions(ctx, res.BinDir)
 	res.ShareDir = shareDir
 	res.LibDir = libDir
@@ -546,7 +575,7 @@ func requestedOrResolvedMajor(engine, requested, resolved string) string {
 	if m, err := resolveRequestedMajor(engine, requested); err == nil && m != "" {
 		return m
 	}
-	return postgresDefaultMajor()
+	return defaultMajorForEngine(engine)
 }
 
 func missingExtensionsError(engine, major string, res *Resolved, missing []string) error {
@@ -571,6 +600,62 @@ func requiredBinariesForEngine(engine, goos string) []string {
 	switch engine {
 	case EnginePostgres:
 		return postgresRequiredBinaries(goos)
+	case EngineLiveKit:
+		return livekitRequiredBinaries(goos)
+	default:
+		return nil
+	}
+}
+
+func defaultMajorForEngine(engine string) string {
+	switch engine {
+	case EnginePostgres:
+		return postgresDefaultMajor()
+	case EngineLiveKit:
+		return livekitDefaultMajor()
+	default:
+		return ""
+	}
+}
+
+func primaryBinaryForEngine(engine, goos string) string {
+	switch engine {
+	case EnginePostgres:
+		return binaryName("postgres", goos)
+	case EngineLiveKit:
+		return binaryName("livekit-server", goos)
+	default:
+		return ""
+	}
+}
+
+func parseVersionOutputForEngine(engine, output string) (full string, major string, ok bool) {
+	switch engine {
+	case EnginePostgres:
+		return parsePostgresVersionOutput(output)
+	case EngineLiveKit:
+		return parseLiveKitVersionOutput(output)
+	default:
+		return "", "", false
+	}
+}
+
+func wellKnownBinDirsForEngine(engine, major, goos string) []string {
+	switch engine {
+	case EnginePostgres:
+		if major == "" {
+			return nil
+		}
+		return wellKnownPostgresBinDirs(major, goos)
+	case EngineLiveKit:
+		switch goos {
+		case "darwin":
+			return []string{"/opt/homebrew/bin", "/usr/local/bin"}
+		case "linux":
+			return []string{"/usr/local/bin", "/usr/bin"}
+		default:
+			return nil
+		}
 	default:
 		return nil
 	}
@@ -578,11 +663,12 @@ func requiredBinariesForEngine(engine, goos string) []string {
 
 func resolveRequestedMajor(engine, version string) (string, error) {
 	switch engine {
-	case EnginePostgres:
+	case EnginePostgres, EngineLiveKit:
 		if strings.TrimSpace(version) == "" {
-			return postgresDefaultMajor(), nil
+			return defaultMajorForEngine(engine), nil
 		}
-		major, err := parseMajorVersion(version)
+		trimmed := strings.TrimPrefix(strings.TrimSpace(version), "v")
+		major, err := parseMajorVersion(trimmed)
 		if err != nil {
 			return "", err
 		}

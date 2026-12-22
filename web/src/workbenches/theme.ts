@@ -101,6 +101,13 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
     icon: Repeat2,
     primitiveLabel: "SplitBrowser + Cassettes + Replay",
   },
+  livekit: {
+    shortCode: "LK",
+    navLabel: "LiveKit",
+    colorVar: "var(--engine-livekit)",
+    icon: Radio,
+    primitiveLabel: "Managed Native SFU + Rooms",
+  },
   rabbitmq: {
     shortCode: "RM",
     navLabel: "RabbitMQ",

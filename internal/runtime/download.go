@@ -56,7 +56,7 @@ func (m *Manager) inspectPartialInCache(cacheDir, engine, version, customURL str
 	if err != nil {
 		return nil, err
 	}
-	major, fullVersion, downloadURL, err := resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
+	major, fullVersion, downloadURL, err := m.resolveEngineDownloadURL(eng, customURL, version)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func (m *Manager) discardPartialInCache(cacheDir, engine, version string) error 
 	if err != nil {
 		return err
 	}
-	major, _, _, err := resolvePostgresDownloadURL(m.getBaseURL(), "", m.goos, m.goarch, version)
+	major, _, _, err := m.resolveEngineDownloadURL(eng, "", version)
 	if err != nil {
 		return err
 	}
@@ -225,6 +225,10 @@ func (m *Manager) downloadFileResumable(
 			return "", fmt.Errorf("build download request: %w", err)
 		}
 		req.Header.Set("User-Agent", "midbox-runtime-manager/1.0")
+		if strings.EqualFold(req.URL.Host, "ghcr.io") {
+			// Anonymous public token required by ghcr.io for Homebrew Core bottle blobs.
+			req.Header.Set("Authorization", "Bearer QQ==")
+		}
 		if existingSize > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existingSize))
 			if existingMeta != nil {

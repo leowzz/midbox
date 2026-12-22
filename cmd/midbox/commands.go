@@ -539,6 +539,27 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "LLMPROXY_URL", Value: base},
 			{Key: "LLMPROXY_OPENAI_BASE_URL", Value: base + "/v1"},
 		}
+	case "livekit":
+		apiKey := strings.TrimSpace(optStr(svc.Options, "api_key", "devkey"))
+		if apiKey == "" {
+			apiKey = "devkey"
+		}
+		apiSecret := strings.TrimSpace(optStr(svc.Options, "api_secret", "secret"))
+		if apiSecret == "" {
+			apiSecret = "secret"
+		}
+		entries := []envEntry{
+			{Key: "LIVEKIT_HOST", Value: host},
+			{Key: "LIVEKIT_PORT", Value: portStr},
+			{Key: "LIVEKIT_URL", Value: "ws://" + hostPort},
+			{Key: "LIVEKIT_HTTP_URL", Value: "http://" + hostPort},
+			{Key: "LIVEKIT_API_KEY", Value: apiKey},
+			{Key: "LIVEKIT_API_SECRET", Value: apiSecret},
+		}
+		if tcpPort := optStr(svc.Options, "rtc_tcp_port", "7881"); tcpPort != "" && tcpPort != "0" {
+			entries = append(entries, envEntry{Key: "LIVEKIT_RTC_TCP_PORT", Value: tcpPort})
+		}
+		return entries
 	case "rabbitmq":
 		vhost := strings.TrimSpace(optStr(svc.Options, "vhost", "/"))
 		u := url.URL{

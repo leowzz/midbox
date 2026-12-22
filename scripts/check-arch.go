@@ -68,6 +68,7 @@ var (
 		"smtp":     {},
 		"webhook":  {},
 		"llmproxy": {},
+		"livekit":  {},
 		"rabbitmq": {},
 		"nats":     {},
 		"otlp":     {},

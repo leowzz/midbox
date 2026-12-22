@@ -45,17 +45,17 @@ func cmdRuntime(args []string, streams ioStreams) error {
 func printRuntimeHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove|compact|ext> [engine] [flags]
 
-Manage local managed native runtimes (e.g. PostgreSQL 18/17/16) directly on disk.
-Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR, MIDBOX_RUNTIME_BASE_URL).
+Manage local managed native runtimes (e.g. PostgreSQL 18/17/16, LiveKit 1) directly on disk.
+Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR, MIDBOX_RUNTIME_BASE_URL, MIDBOX_LIVEKIT_BASE_URL).
 
 Subcommands:
   list [engine] [--cache-dir <dir>] [--json]
                                     List installed runtimes in the local cache
-  status [engine] [--version 18] [--cache-dir <dir>] [--json]
+  status [engine] [--version <ver>] [--cache-dir <dir>] [--json]
                                     Check whether a runtime is available in cache or system PATH
-  install [engine] [--version 18] [--cache-dir <dir>] [--json]
-                                    Download and cache a managed native runtime (default: GitHub Releases)
-  import [engine] --from <archive|dir> [--version 18] [--cache-dir <dir>] [--json]
+  install [engine] [--version <ver>] [--cache-dir <dir>] [--json]
+                                    Download and cache a managed native runtime (postgres | livekit)
+  import [engine] --from <archive|dir> [--version <ver>] [--cache-dir <dir>] [--json]
                                     Import a local .tar.gz/.tar.xz/.zip/.jar archive or bin directory
   remove [engine] --version <ver> [--cache-dir <dir>] [--json]
                                     Remove a cached runtime version from disk
@@ -67,9 +67,10 @@ Subcommands:
 Examples:
   midbox runtime list
   midbox runtime status postgres --version 18 --json
+  midbox runtime install livekit
   midbox runtime install postgres --version 18
   midbox runtime import postgres --version 17 --from ~/Downloads/postgresql-17.12.0-aarch64-apple-darwin.tar.gz
-  midbox runtime remove postgres --version 16
+  midbox runtime remove livekit --version 1
   midbox runtime compact
 `)
 }
@@ -116,12 +117,12 @@ func cmdRuntimeList(args []string, streams ioStreams) error {
 	}
 
 	if *jsonOut {
-		supported := map[string][]string{
-			pgRuntime.EnginePostgres: pgRuntime.SupportedVersions(pgRuntime.EnginePostgres),
-		}
+		supported := make(map[string][]string)
 		if engine != "" {
-			supported = map[string][]string{
-				engine: pgRuntime.SupportedVersions(engine),
+			supported[engine] = pgRuntime.SupportedVersions(engine)
+		} else {
+			for _, eng := range pgRuntime.SupportedEngines() {
+				supported[eng] = pgRuntime.SupportedVersions(eng)
 			}
 		}
 		return writePrettyJSON(streams.out, map[string]any{
@@ -210,7 +211,7 @@ func cmdRuntimeStatus(args []string, streams ioStreams) error {
 
 func cmdRuntimeInstall(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("runtime install", flag.ContinueOnError)
-	versionFlag := fs.String("version", "18", "Major version to install (e.g. 18, 17, 16)")
+	versionFlag := fs.String("version", "", "Major version to install (default: latest supported for engine)")
 	cacheDir := fs.String("cache-dir", "", "Override runtime cache directory")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
 
@@ -222,9 +223,15 @@ func cmdRuntimeInstall(args []string, streams ioStreams) error {
 	if err != nil {
 		return usageError("%v", err)
 	}
-	engine, err := resolveRuntimeEngineArg(pos, pgRuntime.EnginePostgres, "usage: midbox runtime install [postgres] [--version 18] [--cache-dir <dir>] [--json]")
+	engine, err := resolveRuntimeEngineArg(pos, pgRuntime.EnginePostgres, "usage: midbox runtime install [postgres|livekit] [--version <ver>] [--cache-dir <dir>] [--json]")
 	if err != nil {
 		return err
+	}
+	targetVer := strings.TrimSpace(*versionFlag)
+	if targetVer == "" {
+		if vers := pgRuntime.SupportedVersions(engine); len(vers) > 0 {
+			targetVer = vers[0]
+		}
 	}
 
 	mgr := pgRuntime.NewManager(*cacheDir)
@@ -240,15 +247,15 @@ func cmdRuntimeInstall(args []string, streams ioStreams) error {
 			if total > 0 {
 				pct := float64(downloaded) * 100 / float64(total)
 				_, _ = fmt.Fprintf(streams.err, "downloading %s %s: %s / %s (%.0f%%)\n",
-					engine, *versionFlag, formatHumanBytes(downloaded), formatHumanBytes(total), pct)
+					engine, targetVer, formatHumanBytes(downloaded), formatHumanBytes(total), pct)
 			} else {
 				_, _ = fmt.Fprintf(streams.err, "downloading %s %s: %s\n",
-					engine, *versionFlag, formatHumanBytes(downloaded))
+					engine, targetVer, formatHumanBytes(downloaded))
 			}
 		}
 	}
 
-	resolved, err := mgr.Install(context.Background(), engine, *versionFlag, progressFn)
+	resolved, err := mgr.Install(context.Background(), engine, targetVer, progressFn)
 	if err != nil {
 		return runtimeError("%v", err)
 	}
@@ -262,7 +269,7 @@ func cmdRuntimeInstall(args []string, streams ioStreams) error {
 
 func cmdRuntimeImport(args []string, streams ioStreams) error {
 	fs := flag.NewFlagSet("runtime import", flag.ContinueOnError)
-	versionFlag := fs.String("version", "18", "Major version label for imported runtime (e.g. 18, 17, 16)")
+	versionFlag := fs.String("version", "", "Major version label for imported runtime (default: latest supported for engine)")
 	fromFlag := fs.String("from", "", "Path to local archive (.jar/.zip/.tar.xz/.txz/.tar.gz/.tgz) or extracted directory")
 	cacheDir := fs.String("cache-dir", "", "Override runtime cache directory")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
@@ -275,7 +282,7 @@ func cmdRuntimeImport(args []string, streams ioStreams) error {
 	if err != nil {
 		return usageError("%v", err)
 	}
-	engine, err := resolveRuntimeEngineArg(pos, pgRuntime.EnginePostgres, "usage: midbox runtime import [postgres] --from <archive> [--version 18] [--cache-dir <dir>] [--json]")
+	engine, err := resolveRuntimeEngineArg(pos, pgRuntime.EnginePostgres, "usage: midbox runtime import [postgres|livekit] --from <archive> [--version <ver>] [--cache-dir <dir>] [--json]")
 	if err != nil {
 		return err
 	}

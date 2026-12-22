@@ -20,6 +20,7 @@ import (
 	"github.com/leo/midbox/internal/core"
 	"github.com/leo/midbox/internal/services/es"
 	"github.com/leo/midbox/internal/services/kafka"
+	"github.com/leo/midbox/internal/services/livekit"
 	"github.com/leo/midbox/internal/services/llmproxy"
 	"github.com/leo/midbox/internal/services/mongo"
 	"github.com/leo/midbox/internal/services/mqtt"
@@ -123,7 +124,7 @@ func runCLI(args []string, streams ioStreams) int {
 			err := usageError("command %q does not accept a target instance PID", sub)
 			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
 			return exitCodeForError(err)
-		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "apply", "diff", "canary", "bundle", "mcp", "mail", "webhook", "otlp", "down":
+		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "apply", "diff", "canary", "bundle", "mcp", "mail", "webhook", "otlp", "tls", "down":
 			injected := injectLeadingPID(sub, first, subArgs)
 			if err := dispatchCommand(sub, injected, streams); err != nil {
 				writeErrorOutput(streams.err, wantsJSON(sub, injected), err)
@@ -192,6 +193,8 @@ func dispatchCommand(cmd string, args []string, streams ioStreams) error {
 		return cmdProxy(args, streams)
 	case "runtime":
 		return cmdRuntime(args, streams)
+	case "tls":
+		return cmdTLS(args, streams)
 	case "mail":
 		return cmdMail(args, streams)
 	case "webhook":
@@ -215,7 +218,7 @@ func wantsJSONLeadingPID(rest []string) bool {
 
 func injectLeadingPID(sub, pidStr string, subArgs []string) []string {
 	switch sub {
-	case "config", "ns", "project", "snapshot":
+	case "config", "ns", "project", "snapshot", "tls":
 		if len(subArgs) == 0 {
 			return subArgs
 		}
@@ -271,6 +274,7 @@ Management Commands:
   apply        Reconcile a namespace declaratively from midbox.yaml
   snapshot     Manage instant CoW snapshots (list | create | apply | delete | export | import)
   runtime      Manage local native runtimes offline (list | status | install | import | remove)
+  tls          Trust or inspect MidBox local Dev Root CA (trust | untrust | status | ca)
   list         List compiled-in middleware catalog (offline)
   describe     Self-discovery of CLI commands, services, options, and actions
 
@@ -566,6 +570,7 @@ func buildRegistry() *core.Registry {
 	reg.MustRegister(nats.New)
 	reg.MustRegister(otlp.New)
 	reg.MustRegister(postgres.New)
+	reg.MustRegister(livekit.New)
 	reg.MustRegister(webhook.New)
 	reg.MustRegister(llmproxy.New)
 	return reg

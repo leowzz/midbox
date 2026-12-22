@@ -33,6 +33,7 @@ const TYPE_PRIORITY: Record<string, number> = {
   rabbitmq: 31,
   nats: 32,
   mqtt: 33,
+  livekit: 34,
   otlp: 40,
   smtp: 41,
   webhook: 42,
@@ -50,6 +51,7 @@ function resolveGroupId(category: string): ServiceGroupId {
     case "vector":
       return "search_storage";
     case "queue":
+    case "rtc":
       return "messaging";
     default:
       return "obs_mail";

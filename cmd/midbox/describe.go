@@ -143,7 +143,8 @@ func buildFullDescription() fullDescription {
 			{Name: "bundle", Usage: "midbox bundle export --out <file.tar.gz> [--baseline <snap>] [--canaries c1,c2] [--include-snapshot <name>] [--ns ...] [--json]", Summary: "Export forensic debug bundle with OTLP, webhooks, diff, and snapshots"},
 			{Name: "mcp", Usage: "midbox mcp [--addr <addr>] [--ns <name>] [--timeout 30s]", Summary: "Run built-in stdio JSON-RPC 2.0 MCP server for AI coding agents"},
 			{Name: "proxy", Usage: "midbox proxy --dir <cassettes> [--upstream <url>] [--addr 127.0.0.1:20490] [--mode auto|record|replay]", Summary: "Deterministic HTTP/LLM record-and-replay proxy for offline evals"},
-			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove|compact|ext> [postgres] [--version 18] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes and extension overlays offline"},
+			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove|compact|ext> [postgres|livekit] [--version <ver>] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes and extension overlays offline"},
+			{Name: "tls", Usage: "midbox tls <trust|untrust|status|ca> [--system] [--cert <path>] [--data <dir>] [--pem] [--json]", Summary: "Install, remove, or inspect MidBox local Dev Root CA trust in the OS certificate store"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
 			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
@@ -175,6 +176,8 @@ func serviceEnvVarNames(svc string) []string {
 		return []string{"WEBHOOK_HOST", "WEBHOOK_PORT", "WEBHOOK_URL"}
 	case "llmproxy":
 		return []string{"LLMPROXY_HOST", "LLMPROXY_PORT", "LLMPROXY_URL", "LLMPROXY_OPENAI_BASE_URL"}
+	case "livekit":
+		return []string{"LIVEKIT_HOST", "LIVEKIT_PORT", "LIVEKIT_URL", "LIVEKIT_HTTP_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "LIVEKIT_RTC_TCP_PORT"}
 	case "rabbitmq":
 		return []string{"AMQP_URL", "RABBITMQ_URL"}
 	case "nats":
@@ -198,6 +201,11 @@ func serviceShortcuts(svc string) []string {
 		return []string{"midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear]"}
 	case "llmproxy":
 		return []string{"midbox inspect llmproxy <overview|cassettes|get|set_mode|send_test|seed_demo|clear>"}
+	case "livekit":
+		return []string{
+			"midbox inspect livekit <overview|rooms|room.create|room.delete|participants|token.mint|runtime.status|seed_demo>",
+			"midbox runtime <list|status|install|import|remove> livekit [--version 1]",
+		}
 	case "otlp":
 		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
 	case "postgres":
@@ -329,6 +337,18 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "delete", Params: []string{"key"}, Summary: "Delete one cassette by SHA-256 key"},
 			{Action: "clear", Summary: "Delete all cassettes and reset hit/miss counters"},
 			{Action: "seed_demo", Summary: "Seed sample OpenAI/SSE redacted cassettes for offline replay"},
+		}
+	case "livekit":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "LiveKit version, runtime source, WS/HTTP/RTC ports, API keys, and active room counts"},
+			{Action: "rooms", Params: []string{"name"}, Summary: "List active LiveKit rooms via Twirp RoomService"},
+			{Action: "room.create", Params: []string{"name", "empty_timeout", "max_participants", "metadata"}, Summary: "Create a LiveKit room"},
+			{Action: "room.delete", Params: []string{"room"}, Summary: "Delete an active LiveKit room"},
+			{Action: "participants", Params: []string{"room"}, Summary: "List participants currently in a room"},
+			{Action: "participant.remove", Params: []string{"room", "identity"}, Summary: "Disconnect and remove a participant from a room"},
+			{Action: "token.mint", Params: []string{"room", "identity", "name", "ttl_sec", "can_publish", "can_subscribe", "can_publish_data", "room_admin"}, Summary: "Mint a signed HS256 LiveKit participant access JWT"},
+			{Action: "runtime.status", Summary: "Show resolved and cached managed LiveKit runtimes (online or offline)"},
+			{Action: "seed_demo", Summary: "Create sample voice-lobby and agent-debug rooms"},
 		}
 	case "rabbitmq":
 		return []inspectActionDesc{

@@ -12,6 +12,7 @@ import (
 
 const (
 	EnginePostgres = "postgres"
+	EngineLiveKit  = "livekit"
 
 	SourceExplicit   = "explicit"
 	SourceCache      = "cache"
@@ -124,12 +125,19 @@ func DefaultCacheDir() string {
 	return filepath.Join(home, ".midbox", "runtimes")
 }
 
+// SupportedEngines returns all managed native runtime engine names.
+func SupportedEngines() []string {
+	return []string{EnginePostgres, EngineLiveKit}
+}
+
 // SupportedVersions returns the ordered list of supported major versions
 // for the given engine (newest first).
 func SupportedVersions(engine string) []string {
 	switch normalizeEngine(engine) {
 	case EnginePostgres:
 		return []string{"18", "17", "16"}
+	case EngineLiveKit:
+		return []string{"1"}
 	default:
 		return nil
 	}

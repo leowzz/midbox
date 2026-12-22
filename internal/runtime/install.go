@@ -36,7 +36,7 @@ func (m *Manager) installToCache(ctx context.Context, cacheDir, engine, version,
 		return nil, err
 	}
 
-	major, fullVersion, downloadURL, err := resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
+	major, fullVersion, downloadURL, err := m.resolveEngineDownloadURL(eng, customURL, version)
 	if err != nil {
 		return nil, err
 	}
@@ -195,9 +195,9 @@ func (m *Manager) stageAndSwap(ctx context.Context, cacheDir, parentDir, targetD
 }
 
 func resolveImportVersion(engine, version string) (major, stored string, err error) {
-	trimmed := strings.TrimSpace(version)
+	trimmed := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if trimmed == "" {
-		major = postgresDefaultMajor()
+		major = defaultMajorForEngine(engine)
 		return major, major, nil
 	}
 	major, err = parseMajorVersion(trimmed)

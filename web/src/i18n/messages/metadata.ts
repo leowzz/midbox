@@ -11,6 +11,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     smtp: "内置 SMTP/ESMTP 邮件捕获器，支持 MIME 解析、附件下载、验证码提取、HTML 预览与 .eml 持久化存储。",
     webhook: "内置 HTTP/HTTPS Webhook 捕获器与轻量响应桩，支持路径规则、延迟与顺序故障注入、Challenge 回显、签名诊断、一键重放与 CLI 阻塞等待。",
     llmproxy: "内置确定性 HTTP/SSE/WebSocket 录制与离线回放代理，支持流式零缓冲透传、WebSocket 双向帧录放、自动脱敏凭据与一键切换录放模式。",
+    livekit: "零 Docker 原生托管 LiveKit WebRTC SFU 服务端，支持 HTTP/WS 信令、ICE/TCP 回环、单端口 UDP Mux、RoomService 实时巡检与 JWT 签发。",
     rabbitmq: "内置 AMQP 0-9-1 Broker，支持 direct/fanout/topic/headers 交换机、持久化队列、QoS 预取、发布确认、死信交换机与 WAL 持久化。",
     nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
     otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
@@ -28,6 +29,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     smtp: "Embedded SMTP/ESMTP mail catcher with MIME parsing, attachment download, OTP code extraction, HTML preview, and persistent .eml storage.",
     webhook: "Embedded HTTP/HTTPS webhook catcher and lightweight response stub with path rules, delay/failure injection, challenge echo, signature diagnostics, replay, and blocking wait.",
     llmproxy: "Embedded deterministic HTTP/SSE/WebSocket record-and-replay proxy with real-time streaming passthrough, bidirectional WS frame replay, and automatic credential redaction.",
+    livekit: "Zero-Docker managed native LiveKit WebRTC SFU server with HTTP/WS signaling, localhost ICE/TCP, single-port UDP mux, RoomService inspector, and JWT minting.",
     rabbitmq: "Embedded AMQP 0-9-1 broker supporting direct/fanout/topic/headers exchanges, durable queues, QoS prefetch, publisher confirms, dead-letter exchanges, and WAL persistence.",
     nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
     otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
@@ -212,6 +214,52 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "llmproxy.allow_insecure_tls": {
       label: "跳过上游 TLS 校验",
       description: "允许转发至使用自签名证书的上游 HTTPS 网关。",
+    },
+
+    // LiveKit
+    "livekit.version": {
+      label: "LiveKit 版本",
+      description: "托管原生 livekit-server 主版本。",
+    },
+    "livekit.api_key": {
+      label: "API Key",
+      description: "用于签发 JWT 与调用 RoomService API 的开发态 API Key。",
+    },
+    "livekit.api_secret": {
+      label: "API Secret",
+      description: "与 API Key 配对的开发态密钥（development 模式下允许短密钥）。",
+    },
+    "livekit.rtc_tcp_port": {
+      label: "WebRTC TCP 端口",
+      description: "WebRTC ICE over TCP 监听端口（设为 0 禁用；本机语音调试免配 coturn）。",
+    },
+    "livekit.rtc_udp_port": {
+      label: "WebRTC UDP Mux 端口",
+      description: "单端口 UDP 多路复用媒体端口（设为 0 禁用）。",
+    },
+    "livekit.node_ip": {
+      label: "宣告节点 IP",
+      description: "写入 ICE 候选的节点 IP（默认 127.0.0.1，支持纯离线本机回环）。",
+    },
+    "livekit.log_level": {
+      label: "日志级别",
+      description: "LiveKit 服务端日志输出详细程度。",
+    },
+    "livekit.binary_dir": {
+      label: "自定义二进制目录",
+      description: "可选，显式指定本地包含 livekit-server 的目录路径。",
+    },
+    "livekit.download_url": {
+      label: "自定义下载 URL",
+      description: "可选，填写归档直链（.tar.gz/.zip）或镜像前缀。",
+    },
+    "livekit.auto_download": {
+      label: "自动下载运行时",
+      description: "当本机未命中缓存或系统 PATH 时，自动下载对应平台的 livekit-server 二进制。",
+    },
+    "livekit.custom_yaml": {
+      label: "自定义 livekit.yaml",
+      description: "可选，追加到 livekit.yaml 末尾的额外顶级 YAML 配置。",
     },
 
     // RabbitMQ
@@ -462,6 +510,50 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "llmproxy.allow_insecure_tls": {
       label: "Skip Upstream TLS Verify",
       description: "Allow forwarding to upstream HTTPS gateways with self-signed certificates.",
+    },
+    "livekit.version": {
+      label: "LiveKit Version",
+      description: "Managed native livekit-server major version.",
+    },
+    "livekit.api_key": {
+      label: "API Key",
+      description: "Dev API key used for JWT signing and RoomService calls.",
+    },
+    "livekit.api_secret": {
+      label: "API Secret",
+      description: "Dev API secret paired with api_key (short secrets allowed in development mode).",
+    },
+    "livekit.rtc_tcp_port": {
+      label: "WebRTC TCP Port",
+      description: "WebRTC ICE over TCP port (0 disables TCP listener; ideal for localhost voice dev).",
+    },
+    "livekit.rtc_udp_port": {
+      label: "WebRTC UDP Mux Port",
+      description: "Single-port UDP mux for media traffic (0 disables UDP mux).",
+    },
+    "livekit.node_ip": {
+      label: "Advertised Node IP",
+      description: "IP advertised in ICE candidates (default 127.0.0.1 for offline loopback).",
+    },
+    "livekit.log_level": {
+      label: "Log Level",
+      description: "LiveKit server log verbosity.",
+    },
+    "livekit.binary_dir": {
+      label: "Custom Binary Dir",
+      description: "Optional explicit path to a local directory containing livekit-server.",
+    },
+    "livekit.download_url": {
+      label: "Custom Download URL",
+      description: "Optional direct archive URL (.tar.gz/.zip) or releases mirror prefix.",
+    },
+    "livekit.auto_download": {
+      label: "Auto-download Runtime",
+      description: "Automatically download livekit-server if not cached or on PATH.",
+    },
+    "livekit.custom_yaml": {
+      label: "Custom livekit.yaml",
+      description: "Optional extra top-level YAML lines appended to livekit.yaml.",
     },
   },
 };

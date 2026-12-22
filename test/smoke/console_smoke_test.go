@@ -20,15 +20,15 @@ func TestSmokeConsole(t *testing.T) {
 			t.Fatalf("GET /api/catalog status=%d", status)
 		}
 		regList, ok := cat["registered"].([]any)
-		if !ok || len(regList) != 13 {
-			t.Fatalf("expected 13 registered middlewares, got %+v", cat["registered"])
+		if !ok || len(regList) != 14 {
+			t.Fatalf("expected 14 registered middlewares, got %+v", cat["registered"])
 		}
 		seen := map[string]bool{}
 		for _, item := range regList {
 			m := item.(map[string]any)
 			seen[m["type"].(string)] = true
 		}
-		for _, want := range []string{"es", "kafka", "llmproxy", "mongo", "mqtt", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"} {
+		for _, want := range []string{"es", "kafka", "livekit", "llmproxy", "mongo", "mqtt", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"} {
 			if !seen[want] {
 				t.Fatalf("missing middleware %q in catalog: %+v", want, seen)
 			}
@@ -43,8 +43,8 @@ func TestSmokeConsole(t *testing.T) {
 		if ov["active_project"] != "default" {
 			t.Fatalf("expected active_project=default, got %v", ov["active_project"])
 		}
-		if int(ov["total_services"].(float64)) != 13 {
-			t.Fatalf("expected total_services=13, got %v", ov["total_services"])
+		if int(ov["total_services"].(float64)) != 14 {
+			t.Fatalf("expected total_services=14, got %v", ov["total_services"])
 		}
 		if !strings.HasPrefix(ov["data_dir"].(string), env.tempDir) {
 			t.Fatalf("expected isolated data_dir under %s, got %v", env.tempDir, ov["data_dir"])
@@ -163,14 +163,21 @@ func TestSmokeConsole(t *testing.T) {
 	})
 
 	t.Run("services/start_all_and_stop_all", func(t *testing.T) {
-		allServices := []string{"es", "kafka", "llmproxy", "mongo", "mqtt", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"}
+		allServices := []string{"es", "kafka", "livekit", "llmproxy", "mongo", "mqtt", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"}
 		for _, svc := range allServices {
 			p := allocFreePort(t)
 			env.ports[svc] = p
-			status, _ := env.apiPut(t, "/api/services/"+svc+"/config", map[string]any{
+			body := map[string]any{
 				"host": "127.0.0.1",
 				"port": p,
-			})
+			}
+			if svc == "livekit" {
+				body["options"] = map[string]any{
+					"rtc_tcp_port": allocFreePort(t),
+					"rtc_udp_port": allocFreePort(t),
+				}
+			}
+			status, _ := env.apiPut(t, "/api/services/"+svc+"/config", body)
 			if status != http.StatusOK {
 				t.Fatalf("assign free port for %s: status=%d", svc, status)
 			}

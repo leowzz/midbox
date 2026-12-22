@@ -125,6 +125,14 @@ class ForkedSlot:
         return self.env().get("LLMPROXY_OPENAI_BASE_URL", "")
 
     @property
+    def livekit_url(self) -> str:
+        return self.env().get("LIVEKIT_URL", "")
+
+    @property
+    def livekit_http_url(self) -> str:
+        return self.env().get("LIVEKIT_HTTP_URL", "")
+
+    @property
     def mounts(self) -> dict[str, str]:
         return self.client.list_mounts(ns=self.ns)
 

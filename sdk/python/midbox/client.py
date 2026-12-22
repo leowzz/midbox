@@ -115,6 +115,20 @@ def _build_env_map(console_url: str, payload: dict[str, Any], services: Iterable
                 "LLMPROXY_URL": base,
                 "LLMPROXY_OPENAI_BASE_URL": f"{base}/v1",
             })
+        elif svc_type == "livekit":
+            api_key = str(opts.get("api_key") or "devkey")
+            api_secret = str(opts.get("api_secret") or "secret")
+            out.update({
+                "LIVEKIT_HOST": host,
+                "LIVEKIT_PORT": str(port),
+                "LIVEKIT_URL": f"ws://{host_port}",
+                "LIVEKIT_HTTP_URL": f"http://{host_port}",
+                "LIVEKIT_API_KEY": api_key,
+                "LIVEKIT_API_SECRET": api_secret,
+            })
+            tcp_port = opts.get("rtc_tcp_port", 7881)
+            if tcp_port not in (None, "", 0, "0"):
+                out["LIVEKIT_RTC_TCP_PORT"] = str(tcp_port)
         elif svc_type == "rabbitmq":
             vhost = str(opts.get("vhost") or "/").strip("/")
             path = f"/{urllib.parse.quote(vhost)}" if vhost else "/"

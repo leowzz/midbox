@@ -192,6 +192,18 @@ export function EngineLogo({ type, size = 20, className = "" }: EngineLogoProps)
         </svg>
       );
 
+    case "livekit":
+      // Clean LiveKit geometric broadcast-matrix emblem on cyan-indigo badge
+      return (
+        <svg {...baseProps}>
+          <rect x="3" y="3" width="18" height="18" rx="4.2" fill="#1D4ED8" />
+          <rect x="6.8" y="6.8" width="2.8" height="10.4" rx="0.8" fill="#FFFFFF" />
+          <rect x="10.8" y="14.4" width="6.4" height="2.8" rx="0.8" fill="#FFFFFF" />
+          <rect x="11.2" y="10.2" width="2.6" height="2.6" rx="0.6" fill="#93C5FD" />
+          <rect x="14.6" y="6.8" width="2.6" height="2.6" rx="0.6" fill="#38BDF8" />
+        </svg>
+      );
+
     case "rabbitmq":
     case "amqp":
       // Official-style RabbitMQ iconic twin-ear orange block mark
