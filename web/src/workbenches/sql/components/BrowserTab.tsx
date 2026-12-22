@@ -286,7 +286,8 @@ export function BrowserTab({
       sortedFilteredTables.map((tbl) => ({
         id: `${tbl.schema}.${tbl.name}`,
         label: tbl.schema && tbl.schema !== "public" ? `${tbl.schema}.${tbl.name}` : tbl.name,
-        sublabel: `${wt("browser.rowsBadge", { count: (tbl.row_estimate ?? 0).toLocaleString() })} · ${formatBytes(tbl.size_bytes ?? 0)}`,
+        sublabel: wt("browser.rowsBadge", { count: (tbl.row_estimate ?? 0).toLocaleString() }),
+        sublabelRight: formatBytes(tbl.size_bytes ?? 0),
         badge:
           tbl.type &&
           tbl.type.toUpperCase() !== "BASE TABLE" &&

@@ -8,6 +8,7 @@ export interface BrowserItem {
   id: string;
   label: string;
   sublabel?: string;
+  sublabelRight?: string;
   badge?: string;
   badgeClass?: string;
 }
@@ -181,8 +182,13 @@ export function SplitBrowser({
                       <span className="font-mono text-[12px] truncate" title={item.label}>
                         {item.label}
                       </span>
-                      {item.sublabel && (
-                        <span className="text-[10.5px] text-faint truncate">{item.sublabel}</span>
+                      {(item.sublabel || item.sublabelRight) && (
+                        <span className="flex items-center justify-between gap-2 text-[10.5px] text-faint tnum">
+                          <span className="truncate">{item.sublabel}</span>
+                          {item.sublabelRight && (
+                            <span className="font-mono shrink-0">{item.sublabelRight}</span>
+                          )}
+                        </span>
                       )}
                     </span>
                     {item.badge && (
