@@ -1834,6 +1834,20 @@ func BenchmarkTopicRouterMatch(b *testing.B) {
 	}
 }
 
+func TestMQTT5ConnAckOmitsMaximumQoSWhenQoS2Supported(t *testing.T) {
+	_, addr := startTestBroker(t, t.TempDir(), nil)
+	c := dialMQTT(t, addr, Proto5)
+	defer c.close()
+
+	ack := c.connect(&ConnectPacket{ClientID: "v5-max-qos-check", CleanStart: true})
+	if ack.ReasonCode != ReasonSuccess {
+		t.Fatalf("expected CONNACK success, got 0x%02x", ack.ReasonCode)
+	}
+	if ack.Props != nil && ack.Props.MaximumQoS != nil {
+		t.Fatalf("MQTT 5.0 §3.2.2.3.4 forbids sending MaximumQoS=2 (only 0 or 1 allowed); got %d", *ack.Props.MaximumQoS)
+	}
+}
+
 func BenchmarkBrokerFanOut(b *testing.B) {
 	for _, subCount := range []int{1, 10, 50} {
 		b.Run(fmt.Sprintf("subs=%d", subCount), func(b *testing.B) {

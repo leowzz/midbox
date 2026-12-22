@@ -165,12 +165,12 @@ func (b *Broker) handleRawConn(raw net.Conn) {
 		ReasonCode:     ReasonSuccess,
 	}
 	if c.protoVersion == Proto5 {
-		maxQoS := byte(2)
+		// MQTT 5.0 §3.2.2.3.4: Maximum QoS MUST only be 0 or 1; when the broker
+		// supports QoS 2, Maximum QoS MUST be omitted (sending 2 is a Protocol Error).
 		avail := byte(1)
 		aliasMax := uint16(topicAliasMax)
 		connAck.Props = &Properties{
 			AssignedClientID:     assignedClientID,
-			MaximumQoS:           &maxQoS,
 			RetainAvailable:      &avail,
 			WildcardSubAvailable: &avail,
 			SubIDAvailable:       &avail,
