@@ -18,8 +18,10 @@ func TestSmokeLiveKit(t *testing.T) {
 		"api_secret":    "secret",
 		"rtc_tcp_port":  tcpPort,
 		"rtc_udp_port":  udpPort,
+		"rtc_force_tcp": true,
 		"node_ip":       "127.0.0.1",
 		"auto_download": true,
+		"custom_yaml":   "rtc:\n  use_ice_lite: true",
 	})
 
 	t.Run("protocol/http_health", func(t *testing.T) {

@@ -44,6 +44,7 @@ type Service struct {
 	nodeIP        string
 	tcpPort       int
 	udpPort       int
+	forceTCP      bool
 	logLevel      string
 	binaryDir     string
 	downloadURL   string
@@ -124,11 +125,18 @@ func (s *Service) Meta() core.ServiceMeta {
 				Description: "Single-port UDP mux for WebRTC media traffic (0 disables single-port UDP mux).",
 			},
 			{
+				Key:         "rtc_force_tcp",
+				Label:       "Force WebRTC TCP",
+				Type:        "bool",
+				Default:     false,
+				Description: "Force WebRTC ICE over TCP instead of UDP (useful for localhost loopback voice dev without coturn).",
+			},
+			{
 				Key:         "node_ip",
 				Label:       "Advertised Node IP",
 				Type:        "string",
 				Default:     defaultLKNodeIP,
-				Description: "IP address advertised in ICE candidates (127.0.0.1 works offline on localhost without STUN).",
+				Description: "IP address advertised in ICE candidates (loopback IPs auto-enable enable_loopback_candidate).",
 			},
 			{
 				Key:         "log_level",
@@ -164,7 +172,7 @@ func (s *Service) Meta() core.ServiceMeta {
 				Label:       "Custom livekit.yaml",
 				Type:        "string",
 				Default:     "",
-				Description: "Optional additional top-level YAML lines appended to livekit.yaml.",
+				Description: "Optional YAML snippet deep-merged into generated livekit.yaml (supports overriding nested keys such as rtc/room/turn).",
 				Advanced:    true,
 			},
 		},
@@ -206,6 +214,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	binaryDir := strings.TrimSpace(optString(opts.Options, "binary_dir", ""))
 	downloadURL := strings.TrimSpace(optString(opts.Options, "download_url", ""))
 	autoDownload := optBool(opts.Options, "auto_download", true)
+	forceTCP := optBool(opts.Options, "rtc_force_tcp", false)
 	customYAML := optString(opts.Options, "custom_yaml", "")
 
 	tcpPortOpt, tcpExplicit := optIntExplicit(opts.Options, "rtc_tcp_port", defaultLKTCPPort)
@@ -255,6 +264,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 		NodeIP:     nodeIP,
 		TCPPort:    tcpPort,
 		UDPPort:    udpPort,
+		ForceTCP:   forceTCP,
 		LogLevel:   logLevel,
 		CustomYAML: customYAML,
 	})
@@ -289,6 +299,7 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	s.nodeIP = nodeIP
 	s.tcpPort = tcpPort
 	s.udpPort = udpPort
+	s.forceTCP = forceTCP
 	s.logLevel = logLevel
 	s.binaryDir = binaryDir
 	s.downloadURL = downloadURL
@@ -359,6 +370,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 	}
 	tcpPort := s.tcpPort
 	udpPort := s.udpPort
+	forceTCP := s.forceTCP
 	apiKey := s.apiKey
 	var pid int
 	if s.proc != nil {
@@ -386,6 +398,7 @@ func (s *Service) Metrics() core.ServiceMetrics {
 			"runtime_source": runtimeSource,
 			"rtc_tcp_port":   tcpPort,
 			"rtc_udp_port":   udpPort,
+			"rtc_force_tcp":  forceTCP,
 			"api_key":        apiKey,
 			"rooms":          s.roomCount.Load(),
 			"participants":   s.partCount.Load(),

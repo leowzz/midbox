@@ -31,16 +31,12 @@ func darwinTargetKeychain(opts TrustOptions) (keychainPath, storeLabel, scope st
 	return loginDB, "macOS login Keychain", "user", nil
 }
 
-func darwinDumpHasCert(ctx context.Context, runner trustCmdRunner, adminDomain bool, sha1Hex string) bool {
-	args := []string{"dump-trust-settings"}
-	if adminDomain {
-		args = append(args, "-d")
-	}
-	out, err := runner(ctx, nil, "security", args...)
-	if err != nil {
-		return false
-	}
-	return strings.Contains(strings.ToUpper(string(out)), strings.ToUpper(sha1Hex))
+// darwinVerifyCertTrusted runs macOS Security.framework trust evaluation against certPath.
+// Unlike substring checks on dump-trust-settings, verify-cert rejects certificates that
+// are untrusted, expired, or explicitly set to Deny / Never Trust.
+func darwinVerifyCertTrusted(ctx context.Context, runner trustCmdRunner, certPath string) bool {
+	_, err := runner(ctx, false, "security", "verify-cert", "-c", certPath)
+	return err == nil
 }
 
 func darwinKeychainHasCert(ctx context.Context, runner trustCmdRunner, keychainPath, subject, sha1Hex string) bool {
@@ -51,7 +47,7 @@ func darwinKeychainHasCert(ctx context.Context, runner trustCmdRunner, keychainP
 	if strings.TrimSpace(keychainPath) != "" {
 		args = append(args, keychainPath)
 	}
-	out, err := runner(ctx, nil, "security", args...)
+	out, err := runner(ctx, false, "security", args...)
 	if err != nil {
 		return false
 	}
@@ -68,18 +64,14 @@ func checkTrustStatusWithRunner(ctx context.Context, certPath string, opts Trust
 		return nil, err
 	}
 
-	// Check requested domain first; also recognize system trust when checking user status.
+	verified := darwinVerifyCertTrusted(ctx, runner, info.CertPath)
 	trusted := false
-	if opts.System {
-		trusted = darwinDumpHasCert(ctx, runner, true, info.FingerprintSHA1) &&
-			darwinKeychainHasCert(ctx, runner, keychainPath, info.Subject, info.FingerprintSHA1)
-	} else {
-		userTrusted := darwinDumpHasCert(ctx, runner, false, info.FingerprintSHA1) &&
-			darwinKeychainHasCert(ctx, runner, keychainPath, info.Subject, info.FingerprintSHA1)
-		if userTrusted {
+	if verified {
+		if opts.System {
+			trusted = darwinKeychainHasCert(ctx, runner, keychainPath, info.Subject, info.FingerprintSHA1)
+		} else if darwinKeychainHasCert(ctx, runner, keychainPath, info.Subject, info.FingerprintSHA1) {
 			trusted = true
-		} else if darwinDumpHasCert(ctx, runner, true, info.FingerprintSHA1) &&
-			darwinKeychainHasCert(ctx, runner, darwinSystemKeychain, info.Subject, info.FingerprintSHA1) {
+		} else if darwinKeychainHasCert(ctx, runner, darwinSystemKeychain, info.Subject, info.FingerprintSHA1) {
 			trusted = true
 			storeLabel = "macOS System Keychain"
 			scope = "system"
@@ -115,8 +107,9 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 	}
 
 	var (
-		cmdName string
-		cmdArgs []string
+		cmdName     string
+		cmdArgs     []string
+		interactive bool
 	)
 	if opts.System {
 		if os.Geteuid() == 0 {
@@ -125,6 +118,7 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 		} else {
 			cmdName = "sudo"
 			cmdArgs = []string{"security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychainPath, status.CertPath}
+			interactive = true
 		}
 	} else {
 		cmdName = "security"
@@ -132,7 +126,7 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 	}
 
 	cmdStr := formatCommandLine(cmdName, cmdArgs...)
-	out, err := runner(ctx, nil, cmdName, cmdArgs...)
+	out, err := runner(ctx, interactive, cmdName, cmdArgs...)
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
 		hint := ""
@@ -147,7 +141,10 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 
 	status.Store = storeLabel
 	status.Scope = scope
-	status.Trusted = true
+	status.Trusted = darwinVerifyCertTrusted(ctx, runner, status.CertPath)
+	if !status.Trusted {
+		return nil, fmt.Errorf("command %s completed but macOS still does not trust %s", cmdStr, status.CertPath)
+	}
 	return &TrustActionResult{
 		TrustStatus: *status,
 		Action:      "trusted",
@@ -175,8 +172,9 @@ func untrustCACertWithRunner(ctx context.Context, certPath string, opts TrustOpt
 	}
 
 	var (
-		cmdName string
-		cmdArgs []string
+		cmdName     string
+		cmdArgs     []string
+		interactive bool
 	)
 	if useSystem {
 		if os.Geteuid() == 0 {
@@ -185,6 +183,7 @@ func untrustCACertWithRunner(ctx context.Context, certPath string, opts TrustOpt
 		} else {
 			cmdName = "sudo"
 			cmdArgs = []string{"security", "remove-trusted-cert", "-d", status.CertPath}
+			interactive = true
 		}
 	} else {
 		cmdName = "security"
@@ -193,7 +192,7 @@ func untrustCACertWithRunner(ctx context.Context, certPath string, opts TrustOpt
 
 	cmdStr := formatCommandLine(cmdName, cmdArgs...)
 	if status.Trusted {
-		if out, err := runner(ctx, nil, cmdName, cmdArgs...); err != nil {
+		if out, err := runner(ctx, interactive, cmdName, cmdArgs...); err != nil {
 			detail := strings.TrimSpace(string(out))
 			if detail != "" {
 				return nil, fmt.Errorf("remove trust via %s failed: %w: %s", cmdStr, err, detail)
@@ -205,9 +204,9 @@ func untrustCACertWithRunner(ctx context.Context, certPath string, opts TrustOpt
 	// Best-effort cleanup of the certificate record from the keychain itself.
 	if inKeychain {
 		if useSystem && os.Geteuid() != 0 {
-			_, _ = runner(ctx, nil, "sudo", "security", "delete-certificate", "-Z", status.FingerprintSHA1, keychainPath)
+			_, _ = runner(ctx, true, "sudo", "security", "delete-certificate", "-Z", status.FingerprintSHA1, keychainPath)
 		} else {
-			_, _ = runner(ctx, nil, "security", "delete-certificate", "-Z", status.FingerprintSHA1, keychainPath)
+			_, _ = runner(ctx, false, "security", "delete-certificate", "-Z", status.FingerprintSHA1, keychainPath)
 		}
 	}
 

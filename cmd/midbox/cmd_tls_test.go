@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -73,6 +74,59 @@ func TestCLITLSCAAndStatus(t *testing.T) {
 	}
 }
 
+func TestCLITLSCrossDirectoryInstanceDiscovery(t *testing.T) {
+	emptyCwd := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(emptyCwd); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Setenv("MIDBOX_CONFIG", "")
+	t.Setenv("MIDBOX_HOME", "")
+
+	// Prepare an external running instance's data dir + CA.
+	extDataDir := filepath.Join(t.TempDir(), "ext-data")
+	extMgr, err := core.NewTLSManager(extDataDir, "", "")
+	if err != nil {
+		t.Fatalf("init external CA: %v", err)
+	}
+
+	origDiscover := discoverTLSInstances
+	t.Cleanup(func() { discoverTLSInstances = origDiscover })
+
+	// 1. Single running instance in another directory -> automatically reuses its CA.
+	discoverTLSInstances = func(_ context.Context) []discoveredInstance {
+		return []discoveredInstance{
+			{PID: 4242, Addr: "127.0.0.1:20480", WorkDir: "/tmp/doudouai2", DataDir: extDataDir},
+		}
+	}
+	code, out, errOut := runTLSTestCLI("tls", "ca")
+	if code != exitOK {
+		t.Fatalf("tls ca cross-dir failed (code=%d): err=%s", code, errOut)
+	}
+	if strings.TrimSpace(out) != extMgr.CACertPath() {
+		t.Fatalf("expected external instance CA %q, got %q", extMgr.CACertPath(), strings.TrimSpace(out))
+	}
+	if _, err := os.Stat(filepath.Join(emptyCwd, ".midbox")); !os.IsNotExist(err) {
+		t.Fatalf("should not create stray .midbox/ in current directory when reusing running instance")
+	}
+
+	// 2. Multiple running instances with no local .midbox/ -> refuses with clear disambiguation error.
+	discoverTLSInstances = func(_ context.Context) []discoveredInstance {
+		return []discoveredInstance{
+			{PID: 1001, Addr: "127.0.0.1:20480", WorkDir: "/tmp/app-a", DataDir: extDataDir},
+			{PID: 1002, Addr: "127.0.0.1:20481", WorkDir: "/tmp/app-b", DataDir: extDataDir},
+		}
+	}
+	code, _, errOut = runTLSTestCLI("tls", "ca")
+	if code != exitUsage || !strings.Contains(errOut, "multiple running MidBox instances") {
+		t.Fatalf("expected usage error for ambiguous instances, got code=%d err=%q", code, errOut)
+	}
+}
+
 func TestCLIDescribeAndEnvIncludesLiveKitAndTLS(t *testing.T) {
 	code, out, errOut := runTLSTestCLI("describe", "--json")
 	if code != exitOK {
@@ -107,15 +161,23 @@ func TestCLIDescribeAndEnvIncludesLiveKitAndTLS(t *testing.T) {
 		t.Fatalf("expected 'livekit' service in describe output")
 	}
 
-	// Verify env var generation for livekit.
+	// Verify env var generation prefers live Metrics.Extra RTC ports when shifted on conflict.
 	entries := buildServiceEnvVars(core.ServiceSnapshot{
-		Host: "127.0.0.1",
-		Port: 27880,
-		Meta: core.ServiceMeta{Type: "livekit", DefaultPort: 7880},
+		Host:  "127.0.0.1",
+		Port:  27880,
+		State: core.StateRunning,
+		Meta:  core.ServiceMeta{Type: "livekit", DefaultPort: 7880},
 		Options: map[string]any{
 			"api_key":      "mykey",
 			"api_secret":   "mysecret",
-			"rtc_tcp_port": 27881,
+			"rtc_tcp_port": 7881,
+			"rtc_udp_port": 7882,
+		},
+		Metrics: core.ServiceMetrics{
+			Extra: map[string]any{
+				"rtc_tcp_port": float64(27881),
+				"rtc_udp_port": float64(27882),
+			},
 		},
 	})
 	kv := make(map[string]string, len(entries))
@@ -126,7 +188,8 @@ func TestCLIDescribeAndEnvIncludesLiveKitAndTLS(t *testing.T) {
 		kv["LIVEKIT_HTTP_URL"] != "http://127.0.0.1:27880" ||
 		kv["LIVEKIT_API_KEY"] != "mykey" ||
 		kv["LIVEKIT_API_SECRET"] != "mysecret" ||
-		kv["LIVEKIT_RTC_TCP_PORT"] != "27881" {
+		kv["LIVEKIT_RTC_TCP_PORT"] != "27881" ||
+		kv["LIVEKIT_RTC_UDP_PORT"] != "27882" {
 		t.Fatalf("unexpected livekit env vars: %+v", kv)
 	}
 }

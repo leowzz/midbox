@@ -126,9 +126,14 @@ def _build_env_map(console_url: str, payload: dict[str, Any], services: Iterable
                 "LIVEKIT_API_KEY": api_key,
                 "LIVEKIT_API_SECRET": api_secret,
             })
-            tcp_port = opts.get("rtc_tcp_port", 7881)
+            extra = (svc.get("metrics") or {}).get("extra") or {}
+            running = svc.get("state") == "running"
+            tcp_port = extra.get("rtc_tcp_port") if (running and "rtc_tcp_port" in extra) else opts.get("rtc_tcp_port", 7881)
             if tcp_port not in (None, "", 0, "0"):
-                out["LIVEKIT_RTC_TCP_PORT"] = str(tcp_port)
+                out["LIVEKIT_RTC_TCP_PORT"] = str(int(tcp_port))
+            udp_port = extra.get("rtc_udp_port") if (running and "rtc_udp_port" in extra) else opts.get("rtc_udp_port", 7882)
+            if udp_port not in (None, "", 0, "0"):
+                out["LIVEKIT_RTC_UDP_PORT"] = str(int(udp_port))
         elif svc_type == "rabbitmq":
             vhost = str(opts.get("vhost") or "/").strip("/")
             path = f"/{urllib.parse.quote(vhost)}" if vhost else "/"

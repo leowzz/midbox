@@ -32,10 +32,11 @@ type ProfileSpec struct {
 
 // ServiceProfileSpec declares desired configuration for a single middleware service.
 type ServiceProfileSpec struct {
-	Enabled *bool          `json:"enabled,omitempty"`
-	Host    string         `json:"host,omitempty"`
-	Port    int            `json:"port,omitempty"`
-	Options map[string]any `json:"options,omitempty"`
+	Enabled    *bool          `json:"enabled,omitempty"`
+	Host       string         `json:"host,omitempty"`
+	Port       int            `json:"port,omitempty"`
+	Options    map[string]any `json:"options,omitempty"`
+	Extensions []string       `json:"extensions,omitempty"`
 }
 
 // IsEnabled reports whether the service should be enabled (defaults to true when omitted).

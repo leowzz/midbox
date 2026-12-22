@@ -80,13 +80,13 @@ func checkTrustStatusWithRunner(_ context.Context, certPath string, _ TrustOptio
 	}, nil
 }
 
-func runLinuxPrivileged(ctx context.Context, runner trustCmdRunner, stdin []byte, name string, args ...string) (string, []byte, error) {
+func runLinuxPrivileged(ctx context.Context, runner trustCmdRunner, name string, args ...string) (string, []byte, error) {
 	if os.Geteuid() == 0 {
-		out, err := runner(ctx, stdin, name, args...)
+		out, err := runner(ctx, false, name, args...)
 		return formatCommandLine(name, args...), out, err
 	}
 	sudoArgs := append([]string{name}, args...)
-	out, err := runner(ctx, stdin, "sudo", sudoArgs...)
+	out, err := runner(ctx, true, "sudo", sudoArgs...)
 	return formatCommandLine("sudo", sudoArgs...), out, err
 }
 
@@ -109,13 +109,13 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 	if err != nil {
 		return nil, err
 	}
-	pemBytes, err := os.ReadFile(status.CertPath)
-	if err != nil {
-		return nil, fmt.Errorf("read CA certificate %s: %w", status.CertPath, err)
-	}
 	anchorPath := linuxAnchorFilePath(backend, status.FingerprintSHA256)
 
 	if os.Geteuid() == 0 {
+		pemBytes, err := os.ReadFile(status.CertPath)
+		if err != nil {
+			return nil, fmt.Errorf("read CA certificate %s: %w", status.CertPath, err)
+		}
 		if err := os.MkdirAll(backend.anchorDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create CA anchor dir %s: %w", backend.anchorDir, err)
 		}
@@ -123,15 +123,19 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 			return nil, fmt.Errorf("write CA anchor %s: %w", anchorPath, err)
 		}
 	} else {
-		if _, out, err := runLinuxPrivileged(ctx, runner, nil, "mkdir", "-p", backend.anchorDir); err != nil {
+		if _, out, err := runLinuxPrivileged(ctx, runner, "mkdir", "-p", backend.anchorDir); err != nil {
 			return nil, fmt.Errorf("create CA anchor dir %s: %w: %s", backend.anchorDir, err, strings.TrimSpace(string(out)))
 		}
-		if _, out, err := runLinuxPrivileged(ctx, runner, pemBytes, "tee", anchorPath); err != nil {
-			return nil, fmt.Errorf("write CA anchor %s: %w: %s", anchorPath, err, strings.TrimSpace(string(out)))
+		// Copy directly from certPath so stdin remains free for sudo password prompts.
+		if _, out, err := runLinuxPrivileged(ctx, runner, "cp", status.CertPath, anchorPath); err != nil {
+			return nil, fmt.Errorf("copy CA anchor to %s: %w: %s", anchorPath, err, strings.TrimSpace(string(out)))
+		}
+		if _, out, err := runLinuxPrivileged(ctx, runner, "chmod", "0644", anchorPath); err != nil {
+			return nil, fmt.Errorf("chmod CA anchor %s: %w: %s", anchorPath, err, strings.TrimSpace(string(out)))
 		}
 	}
 
-	cmdStr, out, err := runLinuxPrivileged(ctx, runner, nil, backend.updateCmd[0], backend.updateCmd[1:]...)
+	cmdStr, out, err := runLinuxPrivileged(ctx, runner, backend.updateCmd[0], backend.updateCmd[1:]...)
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
@@ -172,12 +176,12 @@ func untrustCACertWithRunner(ctx context.Context, certPath string, opts TrustOpt
 			return nil, fmt.Errorf("remove CA anchor %s: %w", anchorPath, err)
 		}
 	} else {
-		if _, out, err := runLinuxPrivileged(ctx, runner, nil, "rm", "-f", anchorPath); err != nil {
+		if _, out, err := runLinuxPrivileged(ctx, runner, "rm", "-f", anchorPath); err != nil {
 			return nil, fmt.Errorf("remove CA anchor %s: %w: %s", anchorPath, err, strings.TrimSpace(string(out)))
 		}
 	}
 
-	cmdStr, out, err := runLinuxPrivileged(ctx, runner, nil, backend.updateCmd[0], backend.updateCmd[1:]...)
+	cmdStr, out, err := runLinuxPrivileged(ctx, runner, backend.updateCmd[0], backend.updateCmd[1:]...)
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {

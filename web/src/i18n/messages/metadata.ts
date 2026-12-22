@@ -237,9 +237,13 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "WebRTC UDP Mux 端口",
       description: "单端口 UDP 多路复用媒体端口（设为 0 禁用）。",
     },
+    "livekit.rtc_force_tcp": {
+      label: "强制 WebRTC TCP",
+      description: "强制媒体流量走 ICE/TCP（本机回环语音调试免配 coturn 时推荐开启）。",
+    },
     "livekit.node_ip": {
       label: "宣告节点 IP",
-      description: "写入 ICE 候选的节点 IP（默认 127.0.0.1，支持纯离线本机回环）。",
+      description: "写入 ICE 候选的节点 IP（回环地址自动启用 enable_loopback_candidate）。",
     },
     "livekit.log_level": {
       label: "日志级别",
@@ -259,7 +263,7 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     },
     "livekit.custom_yaml": {
       label: "自定义 livekit.yaml",
-      description: "可选，追加到 livekit.yaml 末尾的额外顶级 YAML 配置。",
+      description: "可选，深度合并进生成的 livekit.yaml（支持覆写 rtc / room / turn 等嵌套配置）。",
     },
 
     // RabbitMQ
@@ -531,9 +535,13 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "WebRTC UDP Mux Port",
       description: "Single-port UDP mux for media traffic (0 disables UDP mux).",
     },
+    "livekit.rtc_force_tcp": {
+      label: "Force WebRTC TCP",
+      description: "Force WebRTC ICE over TCP instead of UDP (recommended for localhost loopback dev).",
+    },
     "livekit.node_ip": {
       label: "Advertised Node IP",
-      description: "IP advertised in ICE candidates (default 127.0.0.1 for offline loopback).",
+      description: "IP advertised in ICE candidates (loopback IPs auto-enable enable_loopback_candidate).",
     },
     "livekit.log_level": {
       label: "Log Level",
@@ -553,7 +561,7 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     },
     "livekit.custom_yaml": {
       label: "Custom livekit.yaml",
-      description: "Optional extra top-level YAML lines appended to livekit.yaml.",
+      description: "Optional YAML snippet deep-merged into generated livekit.yaml (supports nested rtc/room/turn overrides).",
     },
   },
 };

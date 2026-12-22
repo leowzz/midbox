@@ -20,7 +20,7 @@ func windowsVerifyCert(ctx context.Context, runner trustCmdRunner, system bool, 
 	if !system {
 		args = append([]string{"-user"}, args...)
 	}
-	out, err := runner(ctx, nil, "certutil", args...)
+	out, err := runner(ctx, false, "certutil", args...)
 	if err != nil {
 		return false
 	}
@@ -72,7 +72,7 @@ func trustCACertWithRunner(ctx context.Context, certPath string, opts TrustOptio
 		args = append([]string{"-user"}, args...)
 	}
 	cmdStr := formatCommandLine("certutil", args...)
-	out, err := runner(ctx, nil, "certutil", args...)
+	out, err := runner(ctx, false, "certutil", args...)
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
@@ -110,7 +110,7 @@ func untrustCACertWithRunner(ctx context.Context, certPath string, opts TrustOpt
 		args = append([]string{"-user"}, args...)
 	}
 	cmdStr := formatCommandLine("certutil", args...)
-	out, err := runner(ctx, nil, "certutil", args...)
+	out, err := runner(ctx, false, "certutil", args...)
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {

@@ -95,6 +95,8 @@ type rootTLSConfigMeta struct {
 	TLSKey  string `json:"tls_key"`
 }
 
+var discoverTLSInstances = discoverGlobalInstances
+
 func readRootTLSConfig(path string) (rootTLSConfigMeta, bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -105,6 +107,69 @@ func readRootTLSConfig(path string) (rootTLSConfigMeta, bool) {
 		return rootTLSConfigMeta{}, false
 	}
 	return meta, true
+}
+
+func resolveCAFromInstance(inst discoveredInstance, timeout time.Duration, createIfMissing bool) (string, error) {
+	if inst.Healthy && strings.TrimSpace(inst.ConsoleURL) != "" {
+		api := newAPIClient(inst.ConsoleURL, inst.Addr, timeout)
+		if ov, err := api.Overview(context.Background()); err == nil {
+			if p := strings.TrimSpace(ov.TLSCACertPath); p != "" {
+				if _, statErr := os.Stat(p); statErr == nil {
+					return p, nil
+				}
+			}
+			if d := strings.TrimSpace(ov.DataDir); d != "" {
+				return resolveOrCreateCAInDataDir(d, "", "", createIfMissing)
+			}
+		}
+	}
+	if d := strings.TrimSpace(inst.DataDir); d != "" {
+		return resolveOrCreateCAInDataDir(d, "", "", createIfMissing)
+	}
+	if cfgPath := strings.TrimSpace(inst.ConfigPath); cfgPath != "" {
+		return resolveCAFromConfigPath(cfgPath, createIfMissing)
+	}
+	return "", runtimeError("running MidBox instance (pid %d) has no local data_dir; pass --cert or --data", inst.PID)
+}
+
+func resolveCAFromConfigPath(cfgPath string, createIfMissing bool) (string, error) {
+	absCfg, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return "", runtimeError("resolve config path: %v", err)
+	}
+	baseDir := filepath.Dir(absCfg)
+	dataDir := filepath.Join(baseDir, "data")
+	var tlsCert, tlsKey string
+	if meta, ok := readRootTLSConfig(absCfg); ok {
+		if d := strings.TrimSpace(meta.DataDir); d != "" {
+			if filepath.IsAbs(d) {
+				dataDir = filepath.Clean(d)
+			} else {
+				dataDir = filepath.Join(baseDir, d)
+			}
+		}
+		tlsCert = strings.TrimSpace(meta.TLSCert)
+		tlsKey = strings.TrimSpace(meta.TLSKey)
+	}
+	return resolveOrCreateCAInDataDir(dataDir, tlsCert, tlsKey, createIfMissing)
+}
+
+func hasLocalWorkspaceState(cfgPath string) bool {
+	absCfg, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(absCfg); err == nil {
+		return true
+	}
+	dataDir := filepath.Join(filepath.Dir(absCfg), "data")
+	if _, err := os.Stat(filepath.Join(dataDir, "_tls", "ca.crt")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "tls", "ca.crt")); err == nil {
+		return true
+	}
+	return false
 }
 
 func resolveTLSCACertPath(opts *tlsCLIOptions, createIfMissing bool) (string, error) {
@@ -140,42 +205,58 @@ func resolveTLSCACertPath(opts *tlsCLIOptions, createIfMissing bool) (string, er
 		return "", runtimeError("target instance did not report a local TLS CA path (pass --cert <path>)")
 	}
 
-	var (
-		dataDir string
-		tlsCert string
-		tlsKey  string
-	)
 	if d := strings.TrimSpace(opts.data); d != "" {
 		abs, err := filepath.Abs(d)
 		if err != nil {
 			return "", runtimeError("resolve --data path: %v", err)
 		}
-		dataDir = abs
-	} else {
-		cfgPath := strings.TrimSpace(opts.cf.config)
-		if cfgPath == "" {
-			cfgPath = defaultConfigPath()
-		}
-		absCfg, err := filepath.Abs(cfgPath)
-		if err != nil {
-			return "", runtimeError("resolve config path: %v", err)
-		}
-		baseDir := filepath.Dir(absCfg)
-		dataDir = filepath.Join(baseDir, "data")
-		if meta, ok := readRootTLSConfig(absCfg); ok {
-			if d := strings.TrimSpace(meta.DataDir); d != "" {
-				if filepath.IsAbs(d) {
-					dataDir = filepath.Clean(d)
-				} else {
-					dataDir = filepath.Join(baseDir, d)
-				}
-			}
-			tlsCert = strings.TrimSpace(meta.TLSCert)
-			tlsKey = strings.TrimSpace(meta.TLSKey)
-		}
+		return resolveOrCreateCAInDataDir(abs, "", "", createIfMissing)
 	}
 
-	return resolveOrCreateCAInDataDir(dataDir, tlsCert, tlsKey, createIfMissing)
+	// Explicit --config flag or MIDBOX_CONFIG / MIDBOX_HOME env takes precedence.
+	if explicitCfg := strings.TrimSpace(opts.cf.config); explicitCfg != "" {
+		return resolveCAFromConfigPath(explicitCfg, createIfMissing)
+	}
+	if strings.TrimSpace(os.Getenv("MIDBOX_CONFIG")) != "" || strings.TrimSpace(os.Getenv("MIDBOX_HOME")) != "" {
+		return resolveCAFromConfigPath(defaultConfigPath(), createIfMissing)
+	}
+
+	// Default workspace resolution:
+	// 1) If current directory has an existing MidBox workspace/CA, use it.
+	cfgPath := defaultConfigPath()
+	if hasLocalWorkspaceState(cfgPath) {
+		return resolveCAFromConfigPath(cfgPath, createIfMissing)
+	}
+
+	// 2) Otherwise check running MidBox instances so running `midbox tls trust`
+	// from another directory reuses the active instance's CA instead of silently
+	// minting an unrelated CA in the current working directory.
+	instances := discoverTLSInstances(context.Background())
+	if len(instances) > 0 {
+		for _, inst := range instances {
+			if inst.Current {
+				return resolveCAFromInstance(inst, opts.cf.timeout, createIfMissing)
+			}
+		}
+		if len(instances) == 1 {
+			return resolveCAFromInstance(instances[0], opts.cf.timeout, createIfMissing)
+		}
+		var desc []string
+		for _, inst := range instances {
+			label := fmt.Sprintf("pid=%d", inst.PID)
+			if inst.Addr != "" {
+				label += " addr=" + inst.Addr
+			}
+			if inst.WorkDir != "" {
+				label += " dir=" + inst.WorkDir
+			}
+			desc = append(desc, label)
+		}
+		return "", usageError("multiple running MidBox instances found and no local .midbox/ workspace in current directory; specify -i <selector>, --pid <pid>, or --data <dir> (%s)", strings.Join(desc, "; "))
+	}
+
+	// 3) No running instances anywhere: fall back to local workspace default.
+	return resolveCAFromConfigPath(cfgPath, createIfMissing)
 }
 
 func resolveOrCreateCAInDataDir(dataDir, tlsCert, tlsKey string, createIfMissing bool) (string, error) {

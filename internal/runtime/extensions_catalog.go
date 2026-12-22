@@ -31,6 +31,10 @@ var curatedPGExtensions = []curatedExtensionSpec{
 		Category:        "vector",
 		Homepage:        "https://github.com/pgvector/pgvector",
 		PrebuiltURL: func(major, goos, goarch string) string {
+			// Official Windows prebuilts for PG 16/17/18 (lib/vector.dll + share/extension/vector.*).
+			if goos == "windows" && goarch == "amd64" && (major == "16" || major == "17" || major == "18") {
+				return fmt.Sprintf("https://github.com/andreiramani/pgvector_pgsql_windows/releases/download/1.0.0/vector.v1.0.0-pg%s.zip", major)
+			}
 			if major != "16" {
 				return ""
 			}

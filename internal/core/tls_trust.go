@@ -50,14 +50,18 @@ type TrustActionResult struct {
 	Command string `json:"command,omitempty"` // primary OS command invoked, if any
 }
 
-type trustCmdRunner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
+// trustCmdRunner executes OS trust store commands.
+// When interactive is true, stdin/stdout/stderr are attached directly to the user's
+// terminal so privilege prompts (such as sudo password or Touch ID) are never buffered.
+type trustCmdRunner func(ctx context.Context, interactive bool, name string, args ...string) ([]byte, error)
 
-var defaultTrustRunner trustCmdRunner = func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+var defaultTrustRunner trustCmdRunner = func(ctx context.Context, interactive bool, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	if len(stdin) > 0 {
-		cmd.Stdin = strings.NewReader(string(stdin))
-	} else {
+	if interactive {
 		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+		return nil, cmd.Run()
 	}
 	return cmd.CombinedOutput()
 }

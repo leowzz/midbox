@@ -469,6 +469,44 @@ func optStr(m map[string]any, key, def string) string {
 	return s
 }
 
+func intFromAny(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		return int(x), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		if err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// livePortFromMetricsOrOpt prefers the actual runtime-bound port reported in
+// Metrics.Extra (when the service is running and auto-shifted on conflict),
+// falling back to configured Options and then defaultPort.
+func livePortFromMetricsOrOpt(svc core.ServiceSnapshot, metricKey, optKey string, defaultPort int) int {
+	if svc.State == core.StateRunning && svc.Metrics.Extra != nil {
+		if raw, ok := svc.Metrics.Extra[metricKey]; ok && raw != nil {
+			if n, valid := intFromAny(raw); valid {
+				return n
+			}
+		}
+	}
+	if svc.Options != nil {
+		if raw, ok := svc.Options[optKey]; ok && raw != nil {
+			if n, valid := intFromAny(raw); valid {
+				return n
+			}
+		}
+	}
+	return defaultPort
+}
+
 func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 	host := connectHost(svc.Host)
 	port := svc.Port
@@ -556,8 +594,11 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "LIVEKIT_API_KEY", Value: apiKey},
 			{Key: "LIVEKIT_API_SECRET", Value: apiSecret},
 		}
-		if tcpPort := optStr(svc.Options, "rtc_tcp_port", "7881"); tcpPort != "" && tcpPort != "0" {
-			entries = append(entries, envEntry{Key: "LIVEKIT_RTC_TCP_PORT", Value: tcpPort})
+		if tcpPort := livePortFromMetricsOrOpt(svc, "rtc_tcp_port", "rtc_tcp_port", 7881); tcpPort > 0 {
+			entries = append(entries, envEntry{Key: "LIVEKIT_RTC_TCP_PORT", Value: strconv.Itoa(tcpPort)})
+		}
+		if udpPort := livePortFromMetricsOrOpt(svc, "rtc_udp_port", "rtc_udp_port", 7882); udpPort > 0 {
+			entries = append(entries, envEntry{Key: "LIVEKIT_RTC_UDP_PORT", Value: strconv.Itoa(udpPort)})
 		}
 		return entries
 	case "rabbitmq":

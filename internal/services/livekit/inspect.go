@@ -42,6 +42,7 @@ func (s *Service) inspectOfflineOverview(opts map[string]any) (any, error) {
 		"node_ip":        optString(opts, "node_ip", defaultLKNodeIP),
 		"rtc_tcp_port":   optIntVal(opts, "rtc_tcp_port", defaultLKTCPPort),
 		"rtc_udp_port":   optIntVal(opts, "rtc_udp_port", defaultLKUDPPort),
+		"rtc_force_tcp":  optBool(opts, "rtc_force_tcp", false),
 		"runtime_status": rtInfo,
 	}, nil
 }
@@ -120,6 +121,7 @@ func (s *Service) inspectOverview(ctx context.Context) (any, error) {
 	nodeIP := s.nodeIP
 	tcpPort := s.tcpPort
 	udpPort := s.udpPort
+	forceTCP := s.forceTCP
 	version := s.displayVersionLocked()
 	runtimeSource := ""
 	binDir := ""
@@ -160,6 +162,7 @@ func (s *Service) inspectOverview(ctx context.Context) (any, error) {
 		"http_url":       "http://" + hostPort,
 		"rtc_tcp_port":   tcpPort,
 		"rtc_udp_port":   udpPort,
+		"rtc_force_tcp":  forceTCP,
 		"node_ip":        nodeIP,
 		"api_key":        apiKey,
 		"api_secret":     apiSecret,

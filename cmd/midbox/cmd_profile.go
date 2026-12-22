@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -183,8 +184,16 @@ func applyProfile(ctx context.Context, api *apiClient, manifestPath, profileName
 				mergedOpts[k] = v
 			}
 		}
+		if len(desired.Extensions) > 0 {
+			mergedOpts["extensions"] = mergeExtensionCSV(mergedOpts["extensions"], desired.Extensions)
+		}
 		if _, err := api.UpdateServiceConfig(ctx, targetNS, svcName, host, port, mergedOpts); err != nil {
 			return nil, fmt.Errorf("configure service %s: %w", svcName, err)
+		}
+		if desired.IsEnabled() && len(desired.Extensions) > 0 {
+			if err := ensureDeclaredServiceExtensions(ctx, api, targetNS, svcName, desired.Extensions); err != nil {
+				return nil, fmt.Errorf("install declared extensions for %s: %w", svcName, err)
+			}
 		}
 	}
 
@@ -313,6 +322,65 @@ func waitForServicesRunning(ctx context.Context, api *apiClient, ns string, requ
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+}
+
+func mergeExtensionCSV(existing any, extra []string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		for _, tok := range strings.Split(raw, ",") {
+			name := strings.ToLower(strings.TrimSpace(tok))
+			if name == "" {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	if existing != nil {
+		add(fmt.Sprint(existing))
+	}
+	for _, item := range extra {
+		add(item)
+	}
+	return strings.Join(out, ",")
+}
+
+func ensureDeclaredServiceExtensions(ctx context.Context, api *apiClient, ns, svcName string, extensions []string) error {
+	raw, err := api.Inspect(ctx, ns, svcName, "extensions", nil)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Extensions []struct {
+			Name string `json:"name"`
+		} `json:"extensions"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return fmt.Errorf("decode extensions list: %w", err)
+	}
+	avail := make(map[string]struct{}, len(resp.Extensions))
+	for _, e := range resp.Extensions {
+		if n := strings.ToLower(strings.TrimSpace(e.Name)); n != "" {
+			avail[n] = struct{}{}
+		}
+	}
+	for _, ext := range extensions {
+		name := strings.ToLower(strings.TrimSpace(ext))
+		if name == "" {
+			continue
+		}
+		if _, ok := avail[name]; ok {
+			continue
+		}
+		if _, err := api.Inspect(ctx, ns, svcName, "extensions.install", map[string]any{"name": name}); err != nil {
+			return fmt.Errorf("extension %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func mergeProcessEnv(base []string, overrides map[string]string, unsetKeys ...string) []string {

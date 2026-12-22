@@ -15,7 +15,7 @@ import (
 )
 
 func TestRenderLiveKitConfig(t *testing.T) {
-	yaml := renderLiveKitConfig(lkConfigParams{
+	yaml, err := renderLiveKitConfig(lkConfigParams{
 		Host:       "127.0.0.1",
 		Port:       27880,
 		APIKey:     "devkey",
@@ -23,26 +23,52 @@ func TestRenderLiveKitConfig(t *testing.T) {
 		NodeIP:     "127.0.0.1",
 		TCPPort:    27881,
 		UDPPort:    27882,
+		ForceTCP:   true,
 		LogLevel:   "debug",
-		CustomYAML: "room:\n  auto_create: true",
+		CustomYAML: "rtc:\n  use_ice_lite: true\nroom:\n  auto_create: true",
 	})
+	if err != nil {
+		t.Fatalf("renderLiveKitConfig: %v", err)
+	}
 
 	for _, want := range []string{
 		"port: 27880",
 		`  - "127.0.0.1"`,
 		"development: true",
-		`"devkey": "secret"`,
+		`devkey: "secret"`,
 		"use_external_ip: false",
 		`node_ip: "127.0.0.1"`,
+		"enable_loopback_candidate: true",
+		"force_tcp: true",
 		"tcp_port: 27881",
 		"udp_port: 27882",
 		"allow_tcp_fallback: true",
-		"level: debug",
+		"use_ice_lite: true",
+		`level: "debug"`,
 		"auto_create: true",
 	} {
 		if !strings.Contains(yaml, want) {
 			t.Fatalf("expected livekit.yaml to contain %q, got:\n%s", want, yaml)
 		}
+	}
+	// Ensure custom_yaml deep-merged rtc: instead of emitting a duplicate top-level rtc: section.
+	if strings.Count(yaml, "\nrtc:\n") != 1 {
+		t.Fatalf("expected exactly one top-level rtc section, got:\n%s", yaml)
+	}
+
+	// Non-loopback node_ip should not force enable_loopback_candidate.
+	nonLoopback, err := renderLiveKitConfig(lkConfigParams{
+		Host:      "0.0.0.0",
+		Port:      7880,
+		APIKey:    "devkey",
+		APISecret: "secret",
+		NodeIP:    "10.0.0.12",
+	})
+	if err != nil {
+		t.Fatalf("renderLiveKitConfig non-loopback: %v", err)
+	}
+	if strings.Contains(nonLoopback, "enable_loopback_candidate") {
+		t.Fatalf("did not expect enable_loopback_candidate for non-loopback node_ip:\n%s", nonLoopback)
 	}
 }
 

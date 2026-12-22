@@ -72,6 +72,20 @@ func TestResolveLiveKitDownloadURLAllPlatforms(t *testing.T) {
 	}
 }
 
+func TestPGVectorPrebuiltURLsIncludeWindowsPG17And18(t *testing.T) {
+	spec, ok := findCuratedPGExtension("vector")
+	if !ok {
+		t.Fatalf("expected curated pgvector extension")
+	}
+	for _, major := range []string{"16", "17", "18"} {
+		u := spec.PrebuiltURL(major, "windows", "amd64")
+		want := "vector.v1.0.0-pg" + major + ".zip"
+		if !strings.Contains(u, want) {
+			t.Fatalf("expected windows/amd64 PG %s prebuilt URL containing %q, got %q", major, want, u)
+		}
+	}
+}
+
 func TestParseLiveKitVersionOutput(t *testing.T) {
 	full, major, ok := parseLiveKitVersionOutput("livekit-server version 1.14.1\n")
 	if !ok || full != "1.14.1" || major != "1" {

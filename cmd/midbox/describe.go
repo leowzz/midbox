@@ -177,7 +177,7 @@ func serviceEnvVarNames(svc string) []string {
 	case "llmproxy":
 		return []string{"LLMPROXY_HOST", "LLMPROXY_PORT", "LLMPROXY_URL", "LLMPROXY_OPENAI_BASE_URL"}
 	case "livekit":
-		return []string{"LIVEKIT_HOST", "LIVEKIT_PORT", "LIVEKIT_URL", "LIVEKIT_HTTP_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "LIVEKIT_RTC_TCP_PORT"}
+		return []string{"LIVEKIT_HOST", "LIVEKIT_PORT", "LIVEKIT_URL", "LIVEKIT_HTTP_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "LIVEKIT_RTC_TCP_PORT", "LIVEKIT_RTC_UDP_PORT"}
 	case "rabbitmq":
 		return []string{"AMQP_URL", "RABBITMQ_URL"}
 	case "nats":

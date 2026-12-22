@@ -64,7 +64,7 @@ func TestTrustCACertRejectsNonCA(t *testing.T) {
 		t.Fatalf("write leaf cert: %v", err)
 	}
 
-	noopRunner := func(_ context.Context, _ []byte, _ string, _ ...string) ([]byte, error) {
+	noopRunner := func(_ context.Context, _ bool, _ string, _ ...string) ([]byte, error) {
 		return nil, errors.New("not found")
 	}
 	_, err = trustCACertWithRunner(context.Background(), leafPath, TrustOptions{}, noopRunner)
@@ -87,41 +87,51 @@ func TestTrustAndUntrustLifecycleWithMockRunner(t *testing.T) {
 		t.Fatalf("LoadCertInfo: %v", err)
 	}
 
-	trustedInStore := false
-	var calls []string
-	runner := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+	inKeychain := false
+	verifiedTrusted := false
+	var sawInteractiveSudo bool
+	runner := func(_ context.Context, interactive bool, name string, args ...string) ([]byte, error) {
 		cmdLine := formatCommandLine(name, args...)
-		calls = append(calls, cmdLine)
+		if name == "sudo" && interactive {
+			sawInteractiveSudo = true
+		}
 
 		switch {
-		case name == "security" && len(args) > 0 && args[0] == "dump-trust-settings":
-			if trustedInStore {
-				return []byte("Cert 0: " + info.Subject + "\nSHA-1 hash: " + info.FingerprintSHA1 + "\n"), nil
+		case name == "security" && len(args) > 0 && args[0] == "verify-cert":
+			if verifiedTrusted {
+				return []byte("...certificate verification successful.\n"), nil
 			}
-			return []byte("SecTrustSettingsCopyTrustSettings: No Trust Settings were found."), errors.New("exit status 1")
+			return []byte("Cert Verify Result: CSSMERR_TP_NOT_TRUSTED\n"), errors.New("exit status 1")
 		case name == "security" && len(args) > 0 && args[0] == "find-certificate":
-			if trustedInStore {
+			if inKeychain {
 				return []byte("SHA-1 hash: " + info.FingerprintSHA1 + "\n"), nil
 			}
 			return nil, errors.New("exit status 44")
-		case name == "security" && len(args) > 0 && args[0] == "add-trusted-cert":
-			trustedInStore = true
+		case (name == "security" && len(args) > 0 && args[0] == "add-trusted-cert") ||
+			(name == "sudo" && len(args) > 1 && args[1] == "add-trusted-cert"):
+			inKeychain = true
+			verifiedTrusted = true
 			return nil, nil
-		case name == "security" && len(args) > 0 && args[0] == "remove-trusted-cert":
-			trustedInStore = false
+		case (name == "security" && len(args) > 0 && args[0] == "remove-trusted-cert") ||
+			(name == "sudo" && len(args) > 1 && args[1] == "remove-trusted-cert"):
+			verifiedTrusted = false
 			return nil, nil
-		case name == "security" && len(args) > 0 && args[0] == "delete-certificate":
+		case (name == "security" && len(args) > 0 && args[0] == "delete-certificate") ||
+			(name == "sudo" && len(args) > 1 && args[1] == "delete-certificate"):
+			inKeychain = false
 			return nil, nil
 		case name == "certutil" && strings.Contains(cmdLine, "-verifystore"):
-			if trustedInStore {
+			if verifiedTrusted {
 				return []byte("Cert Hash(sha1): " + info.FingerprintSHA1 + "\n"), nil
 			}
 			return nil, errors.New("not found")
 		case name == "certutil" && strings.Contains(cmdLine, "-addstore"):
-			trustedInStore = true
+			inKeychain = true
+			verifiedTrusted = true
 			return []byte("CertUtil: -addstore command completed successfully."), nil
 		case name == "certutil" && strings.Contains(cmdLine, "-delstore"):
-			trustedInStore = false
+			inKeychain = false
+			verifiedTrusted = false
 			return []byte("CertUtil: -delstore command completed successfully."), nil
 		default:
 			return nil, nil
@@ -137,6 +147,20 @@ func TestTrustAndUntrustLifecycleWithMockRunner(t *testing.T) {
 	}
 	if st.Trusted {
 		t.Fatalf("expected Trusted=false initially")
+	}
+
+	// 1b. On macOS, a cert present in keychain but denied/unverified MUST report Trusted=false.
+	if runtime.GOOS == "darwin" {
+		inKeychain = true
+		verifiedTrusted = false
+		stDenied, err := checkTrustStatusWithRunner(ctx, mgr.CACertPath(), TrustOptions{}, runner)
+		if err != nil {
+			t.Fatalf("denied status: %v", err)
+		}
+		if stDenied.Trusted {
+			t.Fatalf("expected Trusted=false when verify-cert fails even if cert is in keychain")
+		}
+		inKeychain = false
 	}
 
 	// 2. First trust installs into store.
@@ -173,5 +197,15 @@ func TestTrustAndUntrustLifecycleWithMockRunner(t *testing.T) {
 	}
 	if unres2.Action != "not_trusted" || unres2.Trusted {
 		t.Fatalf("expected action=not_trusted, got %+v", unres2)
+	}
+
+	// 6. On macOS non-root, System trust must run sudo interactively so TTY prompts work.
+	if runtime.GOOS == "darwin" && os.Geteuid() != 0 {
+		if _, err := trustCACertWithRunner(ctx, mgr.CACertPath(), TrustOptions{System: true}, runner); err != nil {
+			t.Fatalf("system trust: %v", err)
+		}
+		if !sawInteractiveSudo {
+			t.Fatalf("expected sudo to run in interactive mode on macOS --system")
+		}
 	}
 }
