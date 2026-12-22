@@ -254,10 +254,14 @@ func (s *Service) inspectTables(ctx context.Context, database, schemaFilter stri
 			WHEN 'm' THEN 'materialized_view'
 			ELSE 'table'
 		END AS reltype,
-		GREATEST(c.reltuples::bigint, 0) AS row_estimate,
+		CASE
+			WHEN s.relid IS NOT NULL AND (s.n_live_tup > 0 OR s.n_tup_del > 0 OR c.reltuples <= 0) THEN GREATEST(s.n_live_tup, 0)
+			ELSE GREATEST(c.reltuples::bigint, 0)
+		END AS row_estimate,
 		pg_total_relation_size(c.oid) AS size_bytes
 	FROM pg_class c
 	JOIN pg_namespace n ON n.oid = c.relnamespace
+	LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
 	WHERE c.relkind IN ('r','p','v','m')
 	  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 	  AND n.nspname NOT LIKE 'pg_toast%%'

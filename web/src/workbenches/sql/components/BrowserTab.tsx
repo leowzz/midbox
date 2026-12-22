@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Code2, RefreshCw, Sparkles, Table2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Code2, RefreshCw, Sparkles, Table2 } from "lucide-react";
 import { formatBytes } from "@/api/client";
 import { Button, EmptyState, IconButton, SegmentedTabs } from "@/components/ui";
 import { SplitBrowser, type BrowserItem } from "@/components/workbench";
@@ -14,6 +14,8 @@ import {
   type SqlTableRowsResult,
   type SqlTableSchemaResult,
   type SqlTablesResult,
+  type TableSortDir,
+  type TableSortField,
 } from "../types";
 import { quoteIdent } from "../utils";
 import { SqlRowDetailDrawer, SqlSchemaView } from "./SchemaAndModals";
@@ -55,6 +57,8 @@ export function BrowserTab({
   const [tables, setTables] = useState<SqlTableEntry[]>([]);
   const [tablesVersion, setTablesVersion] = useState(0);
   const [tableFilter, setTableFilter] = useState("");
+  const [tableSortField, setTableSortField] = useState<TableSortField>("name");
+  const [tableSortDir, setTableSortDir] = useState<TableSortDir>("asc");
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [detailMode, setDetailMode] = useState<BrowserDetailMode>("data");
 
@@ -231,17 +235,55 @@ export function BrowserTab({
     }
   }, [selectedTableId, activeDb, running, tablesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const filteredTables = useMemo(() => {
+  const handleTableSortChange = (field: TableSortField) => {
+    if (tableSortField === field) {
+      setTableSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
+      return;
+    }
+    setTableSortField(field);
+    setTableSortDir(field === "name" ? "asc" : "desc");
+  };
+
+  const sortedFilteredTables = useMemo(() => {
     const q = tableFilter.trim().toLowerCase();
-    if (!q || q === "*") return tables;
-    return tables.filter(
-      (tbl) => tbl.name.toLowerCase().includes(q) || tbl.schema.toLowerCase().includes(q),
-    );
-  }, [tableFilter, tables]);
+    const list =
+      !q || q === "*"
+        ? [...tables]
+        : tables.filter(
+            (tbl) =>
+              tbl.name.toLowerCase().includes(q) || tbl.schema.toLowerCase().includes(q),
+          );
+
+    const dir = tableSortDir === "asc" ? 1 : -1;
+    const compareName = (a: SqlTableEntry, b: SqlTableEntry) => {
+      const aKey = a.schema && a.schema !== "public" ? `${a.schema}.${a.name}` : a.name;
+      const bKey = b.schema && b.schema !== "public" ? `${b.schema}.${b.name}` : b.name;
+      return aKey.localeCompare(bKey);
+    };
+
+    list.sort((a, b) => {
+      if (tableSortField === "rows") {
+        const diff = (a.row_estimate ?? 0) - (b.row_estimate ?? 0);
+        if (diff !== 0) return diff * dir;
+        const sizeDiff = (b.size_bytes ?? 0) - (a.size_bytes ?? 0);
+        if (sizeDiff !== 0) return sizeDiff;
+        return compareName(a, b);
+      }
+      if (tableSortField === "size") {
+        const diff = (a.size_bytes ?? 0) - (b.size_bytes ?? 0);
+        if (diff !== 0) return diff * dir;
+        const rowsDiff = (b.row_estimate ?? 0) - (a.row_estimate ?? 0);
+        if (rowsDiff !== 0) return rowsDiff;
+        return compareName(a, b);
+      }
+      return compareName(a, b) * dir;
+    });
+    return list;
+  }, [tableFilter, tableSortDir, tableSortField, tables]);
 
   const browserItems: BrowserItem[] = useMemo(
     () =>
-      filteredTables.map((tbl) => ({
+      sortedFilteredTables.map((tbl) => ({
         id: `${tbl.schema}.${tbl.name}`,
         label: tbl.schema && tbl.schema !== "public" ? `${tbl.schema}.${tbl.name}` : tbl.name,
         sublabel: `${wt("browser.rowsBadge", { count: (tbl.row_estimate ?? 0).toLocaleString() })} · ${formatBytes(tbl.size_bytes ?? 0)}`,
@@ -252,7 +294,7 @@ export function BrowserTab({
             ? tbl.type.slice(0, 6)
             : undefined,
       })),
-    [filteredTables, wt],
+    [sortedFilteredTables, wt],
   );
 
   const handleSort = (colName: string) => {
@@ -282,7 +324,52 @@ export function BrowserTab({
         liveFilter
         onFilterChange={setTableFilter}
         onFilterSubmit={() => void loadTables()}
-        countLabel={wt("browser.tableCount", { count: tables.length, db: activeDb })}
+        countLabel={wt("browser.tableCount", { count: sortedFilteredTables.length, db: activeDb })}
+        countExtra={
+          <div
+            role="group"
+            aria-label={wt("browser.sortTablesAria")}
+            className="inline-flex items-center rounded-[5px] bg-subtle border border-line p-[1px]"
+          >
+            {(
+              [
+                { id: "name", label: wt("browser.sortByName") },
+                { id: "rows", label: wt("browser.sortByRows") },
+                { id: "size", label: wt("browser.sortBySize") },
+              ] as const
+            ).map((opt) => {
+              const active = tableSortField === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleTableSortChange(opt.id)}
+                  title={
+                    active
+                      ? tableSortDir === "desc"
+                        ? wt("browser.sortDesc")
+                        : wt("browser.sortAsc")
+                      : wt("browser.sortNone")
+                  }
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[4px] text-[10.5px] font-sans transition-colors cursor-pointer border-0 ${
+                    active
+                      ? "bg-surface text-ink font-medium shadow-xs"
+                      : "bg-transparent text-faint hover:text-ink"
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {active &&
+                    (tableSortDir === "desc" ? (
+                      <ArrowDown className="w-2.5 h-2.5 shrink-0" />
+                    ) : (
+                      <ArrowUp className="w-2.5 h-2.5 shrink-0" />
+                    ))}
+                </button>
+              );
+            })}
+          </div>
+        }
         toolbarExtra={
           <IconButton
             subtle

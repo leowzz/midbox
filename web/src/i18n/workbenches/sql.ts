@@ -65,6 +65,10 @@ const zh = {
   "browser.sortAsc": "升序排列",
   "browser.sortDesc": "降序排列",
   "browser.sortNone": "点击排序",
+  "browser.sortTablesAria": "数据表排序方式",
+  "browser.sortByName": "表名",
+  "browser.sortByRows": "行数",
+  "browser.sortBySize": "体积",
 
   // Schema view & drawers
   "schema.columns": "字段（{count}）",
@@ -352,6 +356,10 @@ const en: Record<Key, string> = {
   "browser.sortAsc": "Sorted ascending",
   "browser.sortDesc": "Sorted descending",
   "browser.sortNone": "Click to sort",
+  "browser.sortTablesAria": "Sort tables by",
+  "browser.sortByName": "Name",
+  "browser.sortByRows": "Rows",
+  "browser.sortBySize": "Size",
 
   // Schema view & drawers
   "schema.columns": "Columns ({count})",

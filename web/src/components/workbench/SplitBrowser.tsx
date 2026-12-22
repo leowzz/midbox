@@ -20,6 +20,7 @@ interface SplitBrowserProps {
   onFilterChange: (val: string) => void;
   onFilterSubmit: (override?: string) => void;
   countLabel: string;
+  countExtra?: ReactNode;
   toolbarExtra?: ReactNode;
   items: BrowserItem[];
   selectedId: string | null;
@@ -39,6 +40,7 @@ export function SplitBrowser({
   onFilterChange,
   onFilterSubmit,
   countLabel,
+  countExtra,
   toolbarExtra,
   items,
   selectedId,
@@ -140,8 +142,9 @@ export function SplitBrowser({
           {toolbarExtra}
         </div>
 
-        <div className="px-3 py-1.5 text-[11px] text-faint font-mono tnum border-b border-line bg-surface flex items-center justify-between">
+        <div className="px-3 py-1.5 text-[11px] text-faint font-mono tnum border-b border-line bg-surface flex items-center justify-between gap-2">
           <span className="truncate">{countLabel}</span>
+          {countExtra && <div className="shrink-0 flex items-center">{countExtra}</div>}
         </div>
 
         <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0">

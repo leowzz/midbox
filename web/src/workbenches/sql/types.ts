@@ -4,6 +4,10 @@ export type SqlSnippetLang = "psql" | "go" | "node" | "python" | "cli";
 
 export type BrowserDetailMode = "data" | "schema";
 
+export type TableSortField = "name" | "rows" | "size";
+
+export type TableSortDir = "asc" | "desc";
+
 export type QueryResultView = "table" | "json";
 
 export const PAGE_SIZE = 50;
