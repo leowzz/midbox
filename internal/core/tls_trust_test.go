@@ -19,9 +19,22 @@ import (
 )
 
 func TestLoadCertInfo(t *testing.T) {
-	mgr, err := NewTLSManager(t.TempDir(), "", "")
+	tlsDir := t.TempDir()
+	t.Setenv("MIDBOX_TLS_DIR", tlsDir)
+	if got := DefaultTLSDir(); got != tlsDir {
+		t.Fatalf("DefaultTLSDir=%q want %q", got, tlsDir)
+	}
+	mgr, err := NewTLSManagerInDir(tlsDir, "", "")
 	if err != nil {
-		t.Fatalf("NewTLSManager: %v", err)
+		t.Fatalf("NewTLSManagerInDir: %v", err)
+	}
+	// Reloading from the same global dir must reuse the exact same CA cert.
+	mgr2, err := NewTLSManagerInDir(tlsDir, "", "")
+	if err != nil {
+		t.Fatalf("reload NewTLSManagerInDir: %v", err)
+	}
+	if string(mgr.CACertPEM()) != string(mgr2.CACertPEM()) {
+		t.Fatalf("expected reloaded global CA PEM to match")
 	}
 	info, cert, err := LoadCertInfo(mgr.CACertPath())
 	if err != nil {

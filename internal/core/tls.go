@@ -31,6 +31,99 @@ const (
 	legacyTLSDirName        = "tls"
 )
 
+// DefaultTLSDir returns the user-global directory storing MidBox's machine-wide Dev Root CA.
+// It honors MIDBOX_TLS_DIR and defaults to ~/.midbox/tls (matching ~/.midbox/runtimes).
+func DefaultTLSDir() string {
+	if envDir := strings.TrimSpace(os.Getenv("MIDBOX_TLS_DIR")); envDir != "" {
+		return filepath.Clean(envDir)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(os.TempDir(), "midbox-tls")
+	}
+	return filepath.Join(home, ".midbox", "tls")
+}
+
+// NewTLSManagerInDir initializes a TLSManager backed directly by <tlsDir>/ca.crt and <tlsDir>/ca.key
+// (used for the user-global ~/.midbox/tls Dev Root CA so a single `midbox tls trust` works across
+// every workspace, worktree, and ephemeral sandbox on the machine).
+func NewTLSManagerInDir(tlsDir, certFile, keyFile string) (*TLSManager, error) {
+	certFile = strings.TrimSpace(certFile)
+	keyFile = strings.TrimSpace(keyFile)
+	if certFile != "" || keyFile != "" {
+		return NewTLSManager("", certFile, keyFile)
+	}
+	dir := strings.TrimSpace(tlsDir)
+	if dir == "" {
+		return NewTLSManager("", "", "")
+	}
+	return loadOrCreatePersistentCA(filepath.Clean(dir))
+}
+
+func loadOrCreatePersistentCA(tlsDir string) (*TLSManager, error) {
+	m := &TLSManager{
+		cache: make(map[string]*tls.Certificate),
+	}
+	caCertPath := filepath.Join(tlsDir, "ca.crt")
+	caKeyPath := filepath.Join(tlsDir, "ca.key")
+	if cert, key, certPEM, _, err := loadCAFromDisk(caCertPath, caKeyPath); err == nil {
+		m.caCert = cert
+		m.caKey = key
+		m.caCertPEM = certPEM
+		m.caCertPath = caCertPath
+		return m, nil
+	}
+
+	if err := os.MkdirAll(tlsDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create tls dir %s: %w", tlsDir, err)
+	}
+
+	// Coordinate first-time CA generation across concurrent MidBox processes on the same machine.
+	unlock := acquireCALock(filepath.Join(tlsDir, ".ca.lock"))
+	defer unlock()
+
+	if cert, key, certPEM, _, err := loadCAFromDisk(caCertPath, caKeyPath); err == nil {
+		m.caCert = cert
+		m.caKey = key
+		m.caCertPEM = certPEM
+		m.caCertPath = caCertPath
+		return m, nil
+	}
+
+	cert, key, certPEM, keyPEM, err := generateDevCA()
+	if err != nil {
+		return nil, fmt.Errorf("generate dev CA: %w", err)
+	}
+	if err := writeFileAtomic(caKeyPath, keyPEM, 0o600); err != nil {
+		return nil, fmt.Errorf("write dev CA key: %w", err)
+	}
+	if err := writeFileAtomic(caCertPath, certPEM, 0o644); err != nil {
+		return nil, fmt.Errorf("write dev CA cert: %w", err)
+	}
+	m.caCert = cert
+	m.caKey = key
+	m.caCertPEM = certPEM
+	m.caCertPath = caCertPath
+	return m, nil
+}
+
+func acquireCALock(lockPath string) func() {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }
+		}
+		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > 10*time.Second {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return func() {}
+}
+
 // TLSManager manages a persistent local Dev Root CA (or optional static cert/key pair)
 // and dynamically mints SNI-matched leaf certificates on demand so every middleware and
 // the console can accept both plaintext and TLS connections on the same port.

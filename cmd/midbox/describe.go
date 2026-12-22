@@ -114,6 +114,7 @@ func buildFullDescription() fullDescription {
 			"MIDBOX_HOME":         "Workspace state directory for midbox.json, namespaces/, and data/ (default: ./.midbox)",
 			"MIDBOX_CONFIG":       "Path to midbox.json (overridden by --config; default: ./.midbox/midbox.json)",
 			"MIDBOX_RUNTIME_DIR":  "Override local managed runtime cache directory (default: ~/.midbox/runtimes)",
+			"MIDBOX_TLS_DIR":      "Override global Dev Root CA directory (default: ~/.midbox/tls)",
 		},
 		ExitCodes: map[string]string{
 			"0": "success",
@@ -144,7 +145,7 @@ func buildFullDescription() fullDescription {
 			{Name: "mcp", Usage: "midbox mcp [--addr <addr>] [--ns <name>] [--timeout 30s]", Summary: "Run built-in stdio JSON-RPC 2.0 MCP server for AI coding agents"},
 			{Name: "proxy", Usage: "midbox proxy --dir <cassettes> [--upstream <url>] [--addr 127.0.0.1:20490] [--mode auto|record|replay]", Summary: "Deterministic HTTP/LLM record-and-replay proxy for offline evals"},
 			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove|compact|ext> [postgres|livekit] [--version <ver>] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes and extension overlays offline"},
-			{Name: "tls", Usage: "midbox tls <trust|untrust|status|ca> [--system] [--cert <path>] [--data <dir>] [--pem] [--json]", Summary: "Install, remove, or inspect MidBox local Dev Root CA trust in the OS certificate store"},
+			{Name: "tls", Usage: "midbox tls <trust|untrust|status|ca> [--system] [--tls-dir <dir>] [--cert <path>] [--pem] [--json]", Summary: "Install, remove, or inspect MidBox machine-wide Dev Root CA (~/.midbox/tls/ca.crt) in the OS certificate store"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
 			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
 			{Name: "otlp", Usage: "midbox otlp [summary|traces|trace <id>|metrics|logs|clear] [--ns ...] [--json]", Summary: "Query OpenTelemetry traces, metrics, and logs"},
@@ -429,6 +430,7 @@ func printFullDescriptionText(streams ioStreams, d fullDescription) {
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_HOME          Workspace state directory for midbox.json, namespaces/, and data/ (default: ./.midbox)")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_CONFIG        Path to midbox.json (overridden by --config; default: ./.midbox/midbox.json)")
 	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_RUNTIME_DIR   Override local managed runtime cache directory (default: ~/.midbox/runtimes)")
+	_, _ = fmt.Fprintln(streams.out, "  MIDBOX_TLS_DIR       Override machine-wide Dev Root CA directory (default: ~/.midbox/tls)")
 	_, _ = fmt.Fprintln(streams.out, "\nCross-Instance Targeting (no -i needed):")
 	_, _ = fmt.Fprintln(streams.out, "  midbox ps|status|health|env <pid|dir|name|addr> [flags]")
 	_, _ = fmt.Fprintln(streams.out, "  midbox down <target1> [target2 ...] [flags]")

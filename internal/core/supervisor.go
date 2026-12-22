@@ -86,7 +86,7 @@ func NewSupervisor(cfgMgr *config.Manager, registry *Registry, logger *slog.Logg
 	s.telemetry = NewTelemetryHub(s.collectSelfMonitorMetrics)
 	s.logger = WrapLoggerWithTelemetry(logger, s)
 	cfg := cfgMgr.Snapshot()
-	if mgr, err := NewTLSManager(cfg.DataDir, cfg.TLSCert, cfg.TLSKey); err != nil {
+	if mgr, err := NewTLSManagerInDir(DefaultTLSDir(), cfg.TLSCert, cfg.TLSKey); err != nil {
 		s.logger.Warn("failed to initialize TLS manager, falling back to in-memory dev CA", "err", err)
 	} else {
 		s.tlsMgr = mgr

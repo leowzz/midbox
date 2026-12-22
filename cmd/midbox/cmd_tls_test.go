@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -22,11 +21,12 @@ func runTLSTestCLI(args ...string) (int, string, string) {
 	return code, out.String(), errBuf.String()
 }
 
-func TestCLITLSCAAndStatus(t *testing.T) {
-	dataDir := filepath.Join(t.TempDir(), "data")
+func TestCLITLSGlobalCAAndStatus(t *testing.T) {
+	globalTLSDir := filepath.Join(t.TempDir(), "global-tls")
+	t.Setenv("MIDBOX_TLS_DIR", globalTLSDir)
 
-	// Before CA exists, `midbox tls status --data <dir> --json` reports exists=false without creating CA.
-	code, out, errOut := runTLSTestCLI("tls", "status", "--data", dataDir, "--json")
+	// Before CA exists, `midbox tls status --json` reports exists=false without creating CA.
+	code, out, errOut := runTLSTestCLI("tls", "status", "--json")
 	if code != exitOK {
 		t.Fatalf("tls status before init failed (code=%d): err=%s out=%s", code, errOut, out)
 	}
@@ -38,21 +38,40 @@ func TestCLITLSCAAndStatus(t *testing.T) {
 		t.Fatalf("expected exists=false trusted=false, got %+v", before)
 	}
 
-	// `midbox tls ca --data <dir>` initializes and prints the persistent CA path.
-	code, out, errOut = runTLSTestCLI("tls", "ca", "--data", dataDir)
+	// `midbox tls ca` initializes and prints the machine-wide CA path regardless of cwd.
+	code, out, errOut = runTLSTestCLI("tls", "ca")
 	if code != exitOK {
 		t.Fatalf("tls ca failed (code=%d): err=%s out=%s", code, errOut, out)
 	}
 	caPath := strings.TrimSpace(out)
-	if !strings.HasSuffix(caPath, filepath.Join("_tls", "ca.crt")) {
-		t.Fatalf("unexpected CA path: %q", caPath)
+	wantPath := filepath.Join(globalTLSDir, "ca.crt")
+	if caPath != wantPath {
+		t.Fatalf("unexpected global CA path: got %q want %q", caPath, wantPath)
 	}
 	if _, err := os.Stat(caPath); err != nil {
 		t.Fatalf("expected CA cert file at %s: %v", caPath, err)
 	}
 
-	// `midbox tls ca --pem --data <dir>` outputs PEM bytes.
-	code, pemOut, errOut := runTLSTestCLI("tls", "ca", "--pem", "--data", dataDir)
+	// Running `midbox tls ca` from a totally different directory returns the exact same global CA.
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	otherDir := t.TempDir()
+	if err := os.Chdir(otherDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	code, out2, errOut := runTLSTestCLI("tls", "ca")
+	if code != exitOK || strings.TrimSpace(out2) != wantPath {
+		t.Fatalf("cross-dir tls ca mismatch: code=%d out=%q err=%q", code, out2, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(otherDir, ".midbox")); !os.IsNotExist(err) {
+		t.Fatalf("should not create stray .midbox/ in current directory")
+	}
+
+	// `midbox tls ca --pem` outputs PEM bytes.
+	code, pemOut, errOut := runTLSTestCLI("tls", "ca", "--pem")
 	if code != exitOK {
 		t.Fatalf("tls ca --pem failed (code=%d): err=%s", code, errOut)
 	}
@@ -60,8 +79,8 @@ func TestCLITLSCAAndStatus(t *testing.T) {
 		t.Fatalf("expected PEM certificate output, got: %s", pemOut)
 	}
 
-	// `midbox tls status --data <dir> --json` now inspects the generated CA.
-	code, statusOut, errOut := runTLSTestCLI("tls", "status", "--data", dataDir, "--json")
+	// `midbox tls status --json` now inspects the generated global CA.
+	code, statusOut, errOut := runTLSTestCLI("tls", "status", "--json")
 	if code != exitOK {
 		t.Fatalf("tls status after init failed (code=%d): err=%s", code, errOut)
 	}
@@ -69,61 +88,8 @@ func TestCLITLSCAAndStatus(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusOut), &after); err != nil {
 		t.Fatalf("decode tls status json: %v", err)
 	}
-	if after["cert_path"] != caPath || after["subject"] != "MidBox Local Dev Root CA" {
+	if after["cert_path"] != wantPath || after["subject"] != "MidBox Local Dev Root CA" {
 		t.Fatalf("unexpected status metadata: %+v", after)
-	}
-}
-
-func TestCLITLSCrossDirectoryInstanceDiscovery(t *testing.T) {
-	emptyCwd := t.TempDir()
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-	if err := os.Chdir(emptyCwd); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	t.Setenv("MIDBOX_CONFIG", "")
-	t.Setenv("MIDBOX_HOME", "")
-
-	// Prepare an external running instance's data dir + CA.
-	extDataDir := filepath.Join(t.TempDir(), "ext-data")
-	extMgr, err := core.NewTLSManager(extDataDir, "", "")
-	if err != nil {
-		t.Fatalf("init external CA: %v", err)
-	}
-
-	origDiscover := discoverTLSInstances
-	t.Cleanup(func() { discoverTLSInstances = origDiscover })
-
-	// 1. Single running instance in another directory -> automatically reuses its CA.
-	discoverTLSInstances = func(_ context.Context) []discoveredInstance {
-		return []discoveredInstance{
-			{PID: 4242, Addr: "127.0.0.1:20480", WorkDir: "/tmp/doudouai2", DataDir: extDataDir},
-		}
-	}
-	code, out, errOut := runTLSTestCLI("tls", "ca")
-	if code != exitOK {
-		t.Fatalf("tls ca cross-dir failed (code=%d): err=%s", code, errOut)
-	}
-	if strings.TrimSpace(out) != extMgr.CACertPath() {
-		t.Fatalf("expected external instance CA %q, got %q", extMgr.CACertPath(), strings.TrimSpace(out))
-	}
-	if _, err := os.Stat(filepath.Join(emptyCwd, ".midbox")); !os.IsNotExist(err) {
-		t.Fatalf("should not create stray .midbox/ in current directory when reusing running instance")
-	}
-
-	// 2. Multiple running instances with no local .midbox/ -> refuses with clear disambiguation error.
-	discoverTLSInstances = func(_ context.Context) []discoveredInstance {
-		return []discoveredInstance{
-			{PID: 1001, Addr: "127.0.0.1:20480", WorkDir: "/tmp/app-a", DataDir: extDataDir},
-			{PID: 1002, Addr: "127.0.0.1:20481", WorkDir: "/tmp/app-b", DataDir: extDataDir},
-		}
-	}
-	code, _, errOut = runTLSTestCLI("tls", "ca")
-	if code != exitUsage || !strings.Contains(errOut, "multiple running MidBox instances") {
-		t.Fatalf("expected usage error for ambiguous instances, got code=%d err=%q", code, errOut)
 	}
 }
 
