@@ -2,27 +2,27 @@
 
 :root,
 [data-theme="light"] {
-  --bg: #f6f6f4;
-  --sidebar: #efefe9;
+  --bg: #f8f9fb;
+  --sidebar: #f2f4f7;
   --surface: #ffffff;
-  --surface-subtle: #fafaf8;
-  --hover: #f2f2ee;
-  --code-bg: #f7f7f4;
-  --border: #e5e5e0;
-  --border-strong: #d2d2ca;
+  --surface-subtle: #f9fafb;
+  --hover: #eef1f5;
+  --code-bg: #f4f6f8;
+  --border: #e4e7ec;
+  --border-strong: #cfd5df;
 
-  --text: #161615;
-  --text-heading: #2e2e2a;
-  --text-muted: #6c6c66;
-  --text-subtle: #96968e;
+  --text: #111318;
+  --text-heading: #272c35;
+  --text-muted: #626b7a;
+  --text-subtle: #8e97a6;
 
-  --accent: #18181b;
-  --accent-hover: #2d2d33;
+  --accent: #111827;
+  --accent-hover: #252f3f;
   --accent-fg: #ffffff;
 
-  --green: #15803d;
-  --green-dot: #16a34a;
-  --green-soft: #dcfce7;
+  --green: #047857;
+  --green-dot: #10b981;
+  --green-soft: #ecfdf5;
   --red: #b91c1c;
   --red-soft: #fee2e2;
   --red-soft-hover: #fecaca;
@@ -37,8 +37,8 @@
   --badge-list-fg: #0e7490;
   --badge-set-bg: #fef3c7;
   --badge-set-fg: #b45309;
-  --badge-zset-bg: #dcfce7;
-  --badge-zset-fg: #15803d;
+  --badge-zset-bg: #ecfdf5;
+  --badge-zset-fg: #047857;
 
   /* Subtle per-engine identity dots & badges */
   --engine-redis: #dc2626;
@@ -60,46 +60,46 @@
   --engine-vector: #db2777;
   --engine-default: #52525b;
 
-  --shadow-xs: 0 1px 2px rgba(22, 22, 21, 0.04);
-  --shadow-sm: 0 2px 6px rgba(22, 22, 21, 0.05), 0 1px 2px rgba(22, 22, 21, 0.03);
-  --shadow-md: 0 8px 24px rgba(22, 22, 21, 0.08);
-  --shadow-drawer: -12px 0 36px rgba(22, 22, 21, 0.14);
-  --shadow-modal: 0 20px 50px rgba(22, 22, 21, 0.18);
-  --backdrop: rgba(22, 22, 21, 0.36);
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-drawer: -12px 0 36px rgba(15, 23, 42, 0.14);
+  --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.18);
+  --backdrop: rgba(15, 23, 42, 0.36);
 
   /* Syntax highlighting (light) */
-  --syn-comment: #7c7c74;
+  --syn-comment: #768091;
   --syn-keyword: #8b3dff;
-  --syn-string: #15803d;
+  --syn-string: #047857;
   --syn-number: #c2410c;
   --syn-fn: #1d4ed8;
   --syn-key: #0f766e;
   --syn-literal: #b45309;
-  --syn-punct: #78786f;
+  --syn-punct: #768091;
 }
 
 [data-theme="dark"] {
-  --bg: #0c0c0e;
-  --sidebar: #111114;
-  --surface: #151519;
-  --surface-subtle: #1a1a1f;
-  --hover: #212127;
-  --code-bg: #101013;
-  --border: #25252c;
-  --border-strong: #34343e;
+  --bg: #0b0d11;
+  --sidebar: #101318;
+  --surface: #151921;
+  --surface-subtle: #191e27;
+  --hover: #202633;
+  --code-bg: #0f1218;
+  --border: #232936;
+  --border-strong: #323a4b;
 
-  --text: #f4f4f5;
-  --text-heading: #d4d4df;
-  --text-muted: #9494a0;
-  --text-subtle: #646470;
+  --text: #f1f5f9;
+  --text-heading: #cbd5e1;
+  --text-muted: #8b95a7;
+  --text-subtle: #5c6678;
 
-  --accent: #fafafa;
-  --accent-hover: #e4e4e7;
-  --accent-fg: #0c0c0e;
+  --accent: #f8fafc;
+  --accent-hover: #e2e8f0;
+  --accent-fg: #0b0d11;
 
-  --green: #4ade80;
-  --green-dot: #22c55e;
-  --green-soft: rgba(34, 197, 94, 0.14);
+  --green: #34d399;
+  --green-dot: #10b981;
+  --green-soft: rgba(16, 185, 129, 0.13);
   --red: #f87171;
   --red-soft: rgba(248, 113, 113, 0.14);
   --red-soft-hover: rgba(248, 113, 113, 0.22);
@@ -114,8 +114,8 @@
   --badge-list-fg: #67e8f9;
   --badge-set-bg: rgba(245, 158, 11, 0.18);
   --badge-set-fg: #fcd34d;
-  --badge-zset-bg: rgba(34, 197, 94, 0.18);
-  --badge-zset-fg: #86efac;
+  --badge-zset-bg: rgba(16, 185, 129, 0.16);
+  --badge-zset-fg: #6ee7b7;
 
   --engine-redis: #f87171;
   --engine-postgres: #60a5fa;
@@ -144,14 +144,14 @@
   --backdrop: rgba(0, 0, 0, 0.62);
 
   /* Syntax highlighting (dark) */
-  --syn-comment: #6e6e7c;
+  --syn-comment: #6b7689;
   --syn-keyword: #c084fc;
-  --syn-string: #4ade80;
+  --syn-string: #34d399;
   --syn-number: #fb923c;
   --syn-fn: #60a5fa;
   --syn-key: #2dd4bf;
   --syn-literal: #fbbf24;
-  --syn-punct: #767684;
+  --syn-punct: #737f92;
 }
 
 @theme inline {
@@ -228,11 +228,11 @@
 
 .field-input:focus {
   border-color: var(--border-strong);
-  box-shadow: 0 0 0 3px rgba(24, 24, 27, 0.07);
+  box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.08);
 }
 
 [data-theme="dark"] .field-input:focus {
-  box-shadow: 0 0 0 3px rgba(250, 250, 250, 0.08);
+  box-shadow: 0 0 0 3px rgba(248, 250, 252, 0.08);
 }
 
 .badge-string { background: var(--badge-string-bg); color: var(--badge-string-fg); }

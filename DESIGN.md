@@ -1,11 +1,11 @@
 # MidBox 控制台设计系统（Porcelain Studio）
 
-MidBox 在单个零 CGO 二进制内统一承载 11 个内置中间件引擎（Redis、PostgreSQL、Kafka、Elasticsearch、MongoDB、S3、MQTT、SMTP、RabbitMQ、NATS、OTLP，以及未来扩展的 MySQL、Vector 等）。为保证引擎规模持续扩展时体验一致，所有工作台共享一套三层外壳拓扑、四类可组合原语与同一套视觉 Token 语言。
+MidBox 在单个零 CGO 二进制内统一承载 15 款内置中间件引擎（13 款进程内纯 Go 引擎：Redis、Kafka、Elasticsearch、MongoDB、S3、MQTT、SMTP、Webhook、LLM Replay Proxy、RabbitMQ、NATS、Nacos、OTLP；以及 2 款托管原生运行时引擎：PostgreSQL、LiveKit，后续扩展 MySQL、Vector 等）。为保证引擎规模持续扩展时体验一致，所有工作台共享一套三层外壳拓扑、四类可组合原语与同一套视觉 Token 语言。
 
 ## 1. 视觉语言（Visual Language）
 
-- **Porcelain Light & Carbon Dark**：浅色模式采用温润瓷白底色（`#f6f6f4` / `#ffffff`），深色模式采用碳灰底色（`#0c0c0e` / `#151519`），统一定义于 `web/src/index.css`。
-- **高对比度框架 + 克制的引擎主题色**：主操作与激活态统一使用 `--accent`（浅色近黑、深色近白）。每个中间件仅拥有一个语义主题 Token（`--engine-*`，注册于 `web/src/workbenches/theme.ts`），**仅用于** 6-8px 身份圆点与紧凑徽章，严禁整条彩色顶栏或大面积彩色横幅。
+- **Quiet Slate Light & Carbon Slate Dark**：浅色模式采用纯净冷瓷灰底色（`#f8f9fb` 画布 / `#f2f4f7` 侧栏 / `#ffffff` 表面），深色模式采用冷碳灰底色（`#0b0d11` 画布 / `#101318` 侧栏 / `#151921` 表面），统一定义于 `web/src/index.css`。
+- **静默常态与高对比度框架**：主操作与激活态统一使用 `--accent`（浅色深炭 `#111827`、深色冷白 `#f8fafc`）。运行中（`running`）作为高频常态采用白底细框 + 中性文字 + 6px 低饱和翡翠状态点（`#10b981`），侧栏运行中端口使用中性等宽灰，避免大面积绿色刷屏，让 `starting`（琥珀）与 `error`（红）状态自然凸显。每个中间件仅拥有一个语义主题 Token（`--engine-*`，注册于 `web/src/workbenches/theme.ts`），**仅用于** 6-8px 身份圆点与紧凑徽章，严禁整条彩色顶栏或大面积彩色横幅。
 - **排版与数据密度**：界面框架使用系统无衬线字体（`13.5px`），端口、偏移量、耗时、Key、SQL、JSON 与指标表格使用等宽字体并开启 `tabular-nums`（`.tnum`）。
 - **高可读不透明浮层**：抽屉（`SlideDrawer`）与弹窗（`Modal`）始终使用实心 `bg-surface`、`border-line-strong` 与层级阴影，严禁底层文字穿透。
 
@@ -53,7 +53,7 @@ MidBox 在单个零 CGO 二进制内统一承载 11 个内置中间件引擎（R
 
 ## 4. 托管原生引擎与高危操作交互规范
 
-面向托管原生运行时引擎（当前为 PostgreSQL，未来扩展至 MySQL 等）及涉及数据目录/破坏性变更的交互，统一遵循以下四项规范：
+面向托管原生运行时引擎（当前为 PostgreSQL 与 LiveKit，未来扩展至 MySQL 等）及涉及数据目录/破坏性变更的交互，统一遵循以下四项规范：
 
 1. **离线可管理 Tab（`allowWhenStopped`）**
    - 当服务处于 `stopped` 或 `error` 状态时，工作台可通过 `allowWhenStopped` 放行无需活跃数据库的本地管理 Tab：

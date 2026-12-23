@@ -110,7 +110,7 @@ export function StatusPill({
   const { statusLabel } = useI18n();
   const pillStyle =
     state === "running"
-      ? "bg-ok-soft text-ok border-transparent"
+      ? "bg-surface text-heading border-line"
       : state === "starting"
         ? "bg-warn-soft text-warn border-transparent"
         : state === "error"

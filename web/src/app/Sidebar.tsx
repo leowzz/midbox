@@ -392,7 +392,8 @@ export function Sidebar({
               <span>{t("nav.dashboard")}</span>
             </span>
             {selfMonitorLive && (
-              <span className="font-mono text-[10px] font-semibold tracking-[0.04em] text-ok shrink-0">
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-[0.04em] text-heading bg-hover px-1.5 py-[1px] rounded-[4px] shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-ok-dot" />
                 LIVE
               </span>
             )}
@@ -496,7 +497,7 @@ export function Sidebar({
                         </span>
                         <span className="inline-flex items-center shrink-0">
                           {s.state === "running" ? (
-                            <span className="font-mono text-[11px] font-semibold tnum text-ok">
+                            <span className="font-mono text-[11px] font-medium tnum text-muted">
                               :{s.port}
                             </span>
                           ) : s.state === "starting" ? (
