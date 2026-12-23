@@ -12,10 +12,10 @@
 | `internal/runtime/` | 托管原生二进制运行时解析、下载缓存、离线导入、压缩与系统 PATH 探测 |
 | `internal/snapshot/` | 跨平台 CoW 目录快照与原子回滚引擎（APFS / Linux reflink / 兜底拷贝） |
 | `internal/console/` | 控制面 REST API 与 `embed.FS` 控制台静态托管（`internal/console/dist/` 为前端构建产物） |
-| `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`postgres`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`webhook`、`llmproxy`、`rabbitmq`、`nats`、`otlp`） |
+| `internal/services/<svc>/` | 各内置真协议中间件引擎（`redis`、`postgres`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`webhook`、`llmproxy`、`rabbitmq`、`nats`、`nacos`、`otlp`、`livekit`） |
 | `web/src/` | React 19 + TypeScript + Vite + Tailwind 控制台前端（`app/`、`api/`、`components/`、`i18n/`、`workbenches/`） |
 | `test/smoke/` | 真实 wire protocol 端到端冒烟测试（区分内置引擎与托管原生引擎两层） |
-| `scripts/` | 零外部依赖的 Go 工程脚本（`dev-reload.go`、`check-filesize.go`、`check-arch.go`、`release.go`） |
+| `scripts/` | 零外部依赖的 Go 工程脚本（`dev-reload.go`、`check-filesize.go`、`check-arch.go`、`check-services.go`、`release.go`） |
 | `docs/` | 兼容矩阵（`docs/compatibility.md`）、冒烟规范（`docs/smoke-testing.md`）与专题设计文档 |
 
 ## 2. 硬性约束：单业务源码文件 <= 800 行
@@ -49,8 +49,8 @@ MidBox 同时支持两类中间件实现范式：
 
 | 范式 | 适用引擎 | 核心特征 |
 | :--- | :--- | :--- |
-| **内置纯 Go 引擎（Embedded）** | `redis`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`webhook`、`llmproxy`、`rabbitmq`、`nats`、`otlp` | 进程内纯 Go 实现，零外部二进制，毫秒级启停，100% 离线可测 |
-| **托管原生运行时引擎（Managed Native）** | `postgres`（当前）及后续 `mysql` 等复杂原生内核 | 主二进制保持零 CGO；由 `internal/runtime` 按需解析/缓存官方二进制，通过子进程生命周期托管与 `internal/snapshot` CoW 快照实现开发态直替 |
+| **内置纯 Go 引擎（Embedded）** | `redis`、`kafka`、`es`、`mongo`、`s3`、`mqtt`、`smtp`、`webhook`、`llmproxy`、`rabbitmq`、`nats`、`nacos`、`otlp` | 进程内纯 Go 实现，零外部二进制，毫秒级启停，100% 离线可测 |
+| **托管原生运行时引擎（Managed Native）** | `postgres`、`livekit`（当前）及后续 `mysql` 等复杂原生内核 | 主二进制保持零 CGO；由 `internal/runtime` 按需解析/缓存官方二进制，通过子进程生命周期托管（及按需 `internal/snapshot` CoW 快照）实现开发态直替 |
 
 **架构解耦硬约束（由 `make check-arch` 强制门禁）**：
 
@@ -105,8 +105,11 @@ make install-hooks
 # 业务源码文件行数门禁（<= 800 行，>= 650 行提醒）
 make check-size
 
-# 架构边界门禁（禁止基础设施反向依赖与核心层/公共 UI 服务名硬编码）
+# 架构边界门禁（禁止基础设施反向依赖与核心层/公共 UI 服务名硬编码；自动发现 internal/services/*）
 make check-arch
+
+# 中间件完备性与文档/基准/CI 同步门禁（自动扫描 internal/services/*，核对注册、CLI、UI、冒烟、基准、CI、文档计数与二进制体积一致性）
+make check-services
 
 # 跨平台零 CGO 编译校验（darwin/arm64, linux/amd64, windows/amd64）
 make check-cross
@@ -114,7 +117,7 @@ make check-cross
 # 前端 TypeScript 类型检查
 make typecheck-ui
 
-# 完整工程门禁：version-check + check-size + check-arch + go vet ./... + check-cross + typecheck-ui
+# 完整工程门禁：version-check + check-size + check-arch + check-services + go vet ./... + check-cross + typecheck-ui
 make harness
 
 # 版本一致性检查与语义化发布（自动同步 VERSION / web/package.json / cmd/midbox/main.go，提交并打 annotated tag）
@@ -130,7 +133,7 @@ make test-unit
 # 内置纯 Go 引擎端到端冒烟测试（纯离线、零外部二进制、< 10s）
 make smoke-embedded
 
-# 托管原生引擎端到端冒烟测试（强制 MIDBOX_REQUIRE_NATIVE_PG=1，不静默跳过）
+# 托管原生引擎端到端冒烟测试（覆盖 PostgreSQL & LiveKit，不静默跳过）
 make smoke-native
 
 # 全量 Go 测试 / 全量冒烟 / 按单个服务筛选冒烟

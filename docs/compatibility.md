@@ -1,11 +1,11 @@
 # MidBox 中间件能力矩阵与兼容边界
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **13 款中间件**（12 款进程内纯 Go 引擎 + 托管原生 PostgreSQL）与对应官方组件做横向对比，明确标注每项能力的 **支持 / 部分支持 / 不支持** 状态与未支持时的协议返回行为，便于在本机开发、内网联调与 CI 集成测试中快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **15 款中间件**（13 款进程内纯 Go 引擎 + 2 款托管原生引擎 `postgres`、`livekit`）与对应官方组件做横向对比，明确标注每项能力的 **支持 / 部分支持 / 不支持** 状态与未支持时的协议返回行为，便于在本机开发、内网联调与 CI 集成测试中快速评估兼容性。
 
 > **设计前提（内网 Dev 零鉴权 + 同端口自动 TLS）**
-> MidBox 仅面向本机与内网开发环境，**严禁暴露公网或用于生产**。全部 13 款中间件与控制面均不做鉴权校验，直接放行任意密码、Token、SigV4/SigV2 签名、SASL 凭据、HTTP Authorization 或 AMQP vhost，同时在**同一端口**自动识别明文与 SSL/TLS。替换开发组件时只需改 `host:port`，业务侧认证与 TLS 配置可原样保留。
+> MidBox 仅面向本机与内网开发环境，**严禁暴露公网或用于生产**。全部内置引擎与控制面均面向开发态零摩擦直连（忽略客户端密码、Token、SigV4/SigV2 签名、SASL 凭据或 AMQP vhost，LiveKit 默认签发 `devkey`/`secret` 开发凭据）；其中 14 款引擎与控制面均支持**同端口自动识别明文与 SSL/TLS**（全局 Dev Root CA 持久化于 `~/.midbox/tls/ca.crt`，可运行 `midbox tls trust` 一键写入系统信任库）。替换开发组件时只需改 `host:port`，业务侧认证与 TLS 配置可原样保留。
 
-**快速导航**：[全局横向速览](#全局横向速览) · [全局通用边界](#全局通用边界) · [1. Redis](#1-redis) · [2. Kafka](#2-kafka) · [3. Elasticsearch](#3-elasticsearch) · [4. MongoDB](#4-mongodb) · [5. S3](#5-s3-storage) · [6. MQTT](#6-mqtt-broker) · [7. SMTP](#7-smtp-mail-catcher) · [8. RabbitMQ](#8-rabbitmq) · [9. NATS](#9-nats) · [10. OTLP](#10-otlp-telemetry) · [11. PostgreSQL](#11-postgresql) · [12. Webhook](#12-webhook-catcher) · [13. LLM Replay Proxy](#13-llm-replay-proxy) · [选型建议](#快速选型建议)
+**快速导航**：[全局横向速览](#全局横向速览) · [全局通用边界](#全局通用边界) · [1. Redis](#1-redis) · [2. Kafka](#2-kafka) · [3. Elasticsearch](#3-elasticsearch) · [4. MongoDB](#4-mongodb) · [5. S3](#5-s3-storage) · [6. MQTT](#6-mqtt-broker) · [7. SMTP](#7-smtp-mail-catcher) · [8. RabbitMQ](#8-rabbitmq) · [9. NATS](#9-nats) · [10. OTLP](#10-otlp-telemetry) · [11. PostgreSQL](#11-postgresql) · [12. Webhook](#12-webhook-catcher) · [13. LLM Replay Proxy](#13-llm-replay-proxy) · [14. Nacos](#14-nacos) · [15. LiveKit](#15-livekit) · [选型建议](#快速选型建议)
 
 ## 状态图例
 
@@ -36,14 +36,15 @@
 | **Webhook Catcher**（`webhook`） | Webhook.site / RequestBin / Beeceptor | `:9789` | HTTP/1.1 & HTTPS | `bodies/*.bin` + `index.jsonl` + `rules.json` + `targets.json` | `curl`、`fetch`、`net/http`、`requests`、`midbox webhook` | 零配置全量捕获、路径规则（状态码/延迟/`fail_first_n`/Challenge 回显）、持久化 Targets 路径映射与自动转发、签名诊断、一键重放与 `webhook wait`；无公网隧道与重型脚本编排 |
 | **LLM Replay Proxy**（`llmproxy`） | VCR / Hoverfly / WireMock（LLM 录放） | `:20490` | HTTP/1.1 & HTTPS & WS / WSS（RFC 6455） | `cassettes/<sha256>.json` | OpenAI / Anthropic / Gemini SDK、`curl`、标准 WS 客户端 | 协议无关透传（`/v1/chat/completions`、`/v1/responses`、`/v1/messages` 等）、32 KiB 零缓冲 SSE 流式透传、WS 双向帧录放与离线逐轮回放、自动凭据脱敏、`auto/record/replay` 热切；不做模糊语义匹配、gRPC 双向流与生产路由限流 |
 | **Nacos**（`nacos`） | Apache Nacos 3.x / 2.x | `:8848`（HTTP）<br>`:9848`（gRPC） | Nacos HTTP v1/v2/v3 + gRPC v2/v3（h2c/TLS） | 真实托管配置文件（`configs/`）+ JSONL 历史 | `nacos-client` 3.x/2.x、`nacos-sdk-go/v2`、Spring Cloud Alibaba、`curl` | 真实明文配置文件落盘托管、HTTP v1/v2 与 3.x `/v3/{client,admin,console}`、gRPC 能力协商与 3.x 模糊订阅（Fuzzy Watch）、历史回滚、服务发现与全局世界快照 Diff/Canary/Fork 集成；单节点开发态，无集群 Raft 与鉴权 ACL |
+| **LiveKit**（`livekit`） | LiveKit Server 1.x（托管原生） | `:7880`（HTTP/WS）<br>`:7881`（ICE/TCP）<br>`:7882`（UDP Mux） | HTTP / WS 信令 + Twirp RoomService + WebRTC ICE/TCP & UDP | 托管原生 `livekit-server` 子进程 + 生成式 `livekit.yaml` | `livekit-client`、`livekit-agents`、`livekit-server-sdk`、`lk` CLI | 零 Docker 原生托管 SFU、内置 `devkey`/`secret` 凭据与 HS256 JWT 签发、Twirp 房间/参与者巡检、`127.0.0.1` 自动回环候选与 `custom_yaml` 深度合并；单节点开发态，不含内置 TURN/Ingress/Egress 集群 |
 
 ### 全局通用边界
 
 | 能力维度 | 官方组件 | MidBox 状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **分布式集群 / 主从复制 / HA** | 分片、Raft/KRaft、副本故障转移 | **❌ 不支持** | 单进程单节点，刻意不做集群运维；线上高可用环境请切回官方组件（协议兼容无痛切换） |
-| **TLS / SSL 同端口自动识别** | 独立 TLS 端口与证书配置 | **✅ 已支持** | **全部 13 款引擎与 Console 均支持明文 + SSL/TLS 同端口共存**：<br>• 10 款客户端先发包协议（Redis / Kafka / ES / MongoDB / S3 / MQTT 含 WS / Webhook / LLM Replay Proxy 含 WS / RabbitMQ / OTLP HTTP & gRPC）及 Console 自动嗅探 TLS ClientHello；<br>• PostgreSQL 通过 `SSLRequest` 协商、NATS 宣告 `tls_available: true` 原地升级、SMTP 同端口支持隐式 SMTPS 与 `STARTTLS`；<br>• 默认在 `<data_dir>/_tls/ca.crt` 持久化本地 Dev Root CA（可经 `GET /api/tls/ca.crt` 下载），按 SNI 动态签发叶子证书，支持自定义 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行 |
-| **鉴权 / 认证 / ACL** | 密码、Token、SigV4、SASL、RBAC/ACL | **🟡 宽松直通** | 全部 13 款中间件与控制面均不做鉴权校验，直接放行任意凭据。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
+| **TLS / SSL 同端口自动识别** | 独立 TLS 端口与证书配置 | **✅ 已支持** | **14 款引擎与 Console 均支持明文 + SSL/TLS 同端口共存**（LiveKit 为本机 HTTP/WS 信令 + WebRTC DTLS 媒体）：<br>• 11 款客户端先发包协议（Redis / Kafka / ES / MongoDB / S3 / MQTT 含 WS / Webhook / LLM Replay Proxy 含 WS / RabbitMQ / Nacos HTTP & gRPC / OTLP HTTP & gRPC）及 Console 自动嗅探 TLS ClientHello；<br>• PostgreSQL 通过 `SSLRequest` 协商、NATS 宣告 `tls_available: true` 原地升级、SMTP 同端口支持隐式 SMTPS 与 `STARTTLS`；<br>• 默认在机器级 `~/.midbox/tls/ca.crt`（`MIDBOX_TLS_DIR` 可覆盖）持久化 Dev Root CA（可经 `GET /api/tls/ca.crt` 下载或 `midbox tls trust` 一键信任），按 SNI 动态签发叶子证书，支持自定义 `tls_cert`/`tls_key`，对 mTLS 客户端证书宽松放行 |
+| **鉴权 / 认证 / ACL** | 密码、Token、SigV4、SASL、RBAC/ACL | **🟡 宽松直通** | 全部内置引擎与控制面均不做生产级鉴权校验（LiveKit 使用可配置的 `devkey`/`secret` 开发凭据）。注：双向挑战签名协议（如 Kafka/MongoDB 的 SCRAM-SHA-256）因客户端侧会校验由未知密码派生的 `ServerSignature`，无密码服务端无法伪造，其余单向/明文/Token/签名协议均完全直通 |
 | **数据隔离与目录备份** | 各自独立数据目录与备份工具 | **✅ 已支持** | 按 Namespace 拆分 `namespaces/<ns>.json` 与 `data/<ns>/<service>/`，拷贝目录即可完整备份 |
 
 ---
@@ -239,16 +240,16 @@
 ## 11. PostgreSQL
 
 - **服务标识与对标**：`postgres` · 托管原生 PostgreSQL 16 / 17 / 18 · 默认 `127.0.0.1:5432`（PG Wire v3，同端口明文与 `SSLRequest` TLS，默认连接串 `postgresql://postgres@127.0.0.1:5432/midbox`）
-- **配置参数（`Options`）**：`version`（`18`/`17`/`16`，默认 `18`）、`database`（string，默认 `midbox`）、`username`（string，默认 `postgres`）、`binary_dir`（string，默认空）、`auto_download`（bool，默认 `true`）、`shared_buffers`（string，默认 `32MB`）、`max_connections`（int `5-1000`，默认 `50`）
-- **控制台工作台（`sql`）**：Browser（多库切换与建删库、Schema/表列表、分页排序过滤数据网格、列/索引/外键结构抽屉）、Query（SQL 控制台、`⌘↵` 执行、JSON/CSV 导出、查询历史）、Snapshots（CoW 快照创建、一键回滚、`_last` 自动备份与 `clean` 基线重置）、Quick Start（实时指标、`seed`、多语言驱动片段与运行时属性，停服态亦可访问）。详细用法见 [**`docs/postgres.md`**](./postgres.md)
+- **配置参数（`Options`）**：`version`（`18`/`17`/`16`，默认 `18`）、`database`（string，默认 `midbox`）、`username`（string，默认 `postgres`）、`binary_dir`（string，默认空）、`download_url`（string，默认空）、`auto_download`（bool，默认 `true`）、`shared_buffers`（string，默认 `32MB`）、`max_connections`（int `5-1000`，默认 `50`）、`durability`（`safe`/`fast`，默认 `safe`）、`extensions` / `shared_preload_libraries`（扩展叠加与预加载库）
+- **控制台工作台（`sql`）**：Browser（多库切换与建删库、Schema/表列表含行数与磁盘大小排序、分页排序过滤数据网格、列/索引/外键结构抽屉）、Query（SQL 控制台、`⌘↵` 执行、JSON/CSV 导出、查询历史）、Snapshots（CoW 快照创建、一键回滚、`_last` 自动备份与 `clean` 基线重置）、Extensions（扩展浏览、离线导入与一键启停）、Quick Start（实时指标、`seed`、多语言驱动片段与运行时属性，停服态亦可访问）。详细用法见 [**`docs/postgres.md`**](./postgres.md)
 
 | 能力模块 | 官方 PostgreSQL 能力 | 状态 | 已实现范围 / 缺失项与报错说明 |
 | :--- | :--- | :--- | :--- |
 | **SQL、数据类型与事务** | 完整 PostgreSQL SQL、JSONB、CTE、窗口函数、ACID 事务、外键、索引 | **✅ 已支持** | ✅ 直接拉起托管原生 `postgres` 进程执行真实 PostgreSQL 16/17/18 内核，100% 兼容 DDL/DML/JSONB/数组/UUID/CTE/窗口函数/事务隔离/约束与标准 SQLSTATE 错误码；Prisma/GORM/SQLAlchemy/Drizzle/Hibernate 与全部官方驱动零改造直连 |
 | **线协议与 SSL/TLS** | PG Wire v3（Simple / Extended Query）、`SSLRequest` 协商 | **✅ 已支持** | ✅ 客户端直连原生 `postgres` 端口，完整支持 Simple/Extended Query、COPY 与连接池；自动从 MidBox Dev Root CA 导出服务器证书与 `0600` 私钥启用 `ssl = on`，同端口同时接受 TLS 与明文连接（本地二进制未编译 OpenSSL 时自动回退 `ssl = off`） |
-| **托管运行时管理** | 需手工安装或运行 Docker 镜像 | **✅ 已支持** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`$MIDBOX_RUNTIME_DIR` 或 `~/.midbox/runtimes`）-> `system` PATH（核对主版本）-> 自动下载（Maven Central Zonky 官方二进制：18.7.0 / 17.12.0 / 16.16.0，覆盖 macOS/Linux/Windows）四级解析；支持 `midbox runtime list\|status\|install\|import\|remove` 离线管理与本地归档导入 |
+| **托管运行时与扩展管理** | 需手工安装或运行 Docker 镜像 | **✅ 已支持** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`$MIDBOX_RUNTIME_DIR` 或 `~/.midbox/runtimes`）-> `system` PATH（核对主版本）-> 自动下载（GitHub Releases `theseus-rs/postgresql-binaries`：18.7.0 / 17.12.0 / 16.16.0，支持 `download_url` 镜像覆盖，覆盖 macOS/Linux/Windows）四级解析；支持 `midbox runtime list\|status\|install\|import\|remove\|compact\|ext` 离线与扩展叠加管理 |
 | **CoW 快照与快速回滚** | 依赖手工 `pg_dump`/LVM/ZFS/容器镜像 | **✅ 已支持** | ✅ 首次 `initdb` 并建默认库后自动捕获 `clean` 系统基线；支持 `midbox snapshot list\|create\|apply\|delete` 与控制台一键操作。macOS APFS 使用 `cp -cRp`、Linux 使用 `cp --reflink=always` 零拷贝克隆（不支持的文件系统自动回退纯 Go 拷贝）；Quiesce 优雅停库 -> 原子切换 -> 重启就绪，回滚前自动保存 `_last`，失败自动恢复原 `active/` |
-| **鉴权与开发态调优** | `scram-sha-256`、`pg_hba.conf`、强落盘刷盘 | **🟡 部分支持** | ✅ `initdb --auth=trust` 并生成 `trust` 规则 `pg_hba.conf`（任意密码放行）；默认开发态极速参数（`fsync = off`、`synchronous_commit = off`、`full_page_writes = off`、`shared_buffers = 32MB`）；多命名空间或端口冲突自动递增端口；启动前精准校验 `postmaster.pid`，自动清理复用锁文件并回收 `PPID == 1` 孤儿进程<br>❌ 不做密码/角色访问控制与生产级崩溃刷盘保证 |
+| **鉴权与落盘耐久策略** | `scram-sha-256`、`pg_hba.conf`、强落盘刷盘 | **🟡 部分支持** | ✅ `initdb --auth=trust` 并生成 `trust` 规则 `pg_hba.conf`（任意密码放行）；默认 `durability=safe` 开启 `fsync`/`synchronous_commit`/`full_page_writes` 防崩溃损库，纯临时 CI/压测可切 `durability=fast`；多命名空间或端口冲突自动递增端口；启动前精准校验 `postmaster.pid`，自动清理复用锁文件并回收 `PPID == 1` 孤儿进程<br>❌ 不做密码/角色访问控制 |
 | **高可用与多节点** | 流复制、逻辑复制槽集群、Patroni/HA | **❌ 不支持** | 单机单实例开发/CI 定位；线上生产环境请使用官方 PostgreSQL 或托管数据库服务 |
 
 ---
@@ -308,7 +309,24 @@
 
 ---
 
+## 15. LiveKit
+
+- **服务标识与对标**：`livekit` · 托管原生 LiveKit Server 1.x（WebRTC SFU） · 默认 `127.0.0.1:7880`（HTTP/WS 信令与 Twirp RoomService）、`:7881`（WebRTC ICE/TCP）与 `:7882`（单端口 UDP Mux，端口冲突时均自动递增）
+- **配置参数（`Options`）**：`version`（`1`，默认 `1`）、`api_key`（string，默认 `devkey`）、`api_secret`（string，默认 `secret`）、`rtc_tcp_port`（int，默认 `7881`，`0` 禁用）、`rtc_udp_port`（int，默认 `7882`，`0` 禁用）、`rtc_force_tcp`（bool，默认 `false`）、`node_ip`（string，默认 `127.0.0.1`，回环 IP 自动开启 `enable_loopback_candidate`）、`log_level`（`debug`/`info`/`warn`/`error`，默认 `info`）、`binary_dir`（string，默认空）、`download_url`（string，默认空）、`auto_download`（bool，默认 `true`）、`custom_yaml`（string，高级配置，深度合并至生成的 `livekit.yaml`）
+- **环境变量导出**：`LIVEKIT_HOST`、`LIVEKIT_PORT`、`LIVEKIT_URL`（`ws://...`）、`LIVEKIT_HTTP_URL`（`http://...`）、`LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`、`LIVEKIT_RTC_TCP_PORT`、`LIVEKIT_RTC_UDP_PORT`
+- **控制台工作台（`livekit`）**：Rooms（房间列表、创建/删除房间、参与者巡检与强制移除、`seed_demo`）、Token Mint（签发 HS256 参与者访问 JWT 并附带权限开关与快捷复制）、Quick Start（实时指标、缓存运行时状态、多语言 SDK 与 `livekit-agents` 接入片段，停服态亦可查看运行时状态）
+
+| 能力模块 | 官方 LiveKit Server 能力 | 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **WebRTC SFU 与信令内核** | HTTP/WS 信令、WebRTC 音视频与 DataChannel、ICE/TCP、单端口 UDP Mux | **✅ 已支持** | ✅ 直接拉起托管原生 `livekit-server` 子进程（1.14.1），100% 兼容 `livekit-client`、`livekit-agents`（语音 AI Agent）及全套官方 Server SDK；回环 `node_ip` 自动启用 `enable_loopback_candidate` 与 `allow_tcp_fallback`，本机语音/视频联调免部署 `coturn`；支持 `custom_yaml` 深度合并自定义 `rtc`/`room`/`turn` 等嵌套配置 |
+| **Twirp RoomService 与 JWT 签发** | 房间与参与者管理 API、HS256 Access Token | **✅ 已支持** | ✅ 内置零依赖纯 Go Twirp 客户端与 HS256 JWT 签发器：支持控制台与 `midbox inspect livekit` 执行 `rooms`、`room.create`、`room.delete`、`participants`、`participant.remove`、`token.mint` 与 `seed_demo`；实时轮询汇总活跃房间数、参与者数与子进程 CPU/RSS 资源占用 |
+| **托管运行时解析与生命周期** | 需手工安装 `livekit-server` 或运行 Docker 镜像 | **✅ 已支持** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`~/.midbox/runtimes/livekit`）-> `system` PATH -> 自动下载（Linux/Windows 官方 GitHub Releases、macOS 官方 Homebrew Core OCI Bottle，支持 `download_url` 镜像覆写）四级解析；独立进程组隔离、`livekit.pid` 三态自检与孤儿进程清理、停服优雅关闭，停服态支持离线 `runtime.status` 查询 |
+| **端口冲突自动递增与环境注入** | 固定默认 `7880`/`7881`/`7882` | **✅ 已支持** | ✅ 默认 HTTP/WS 端口与 RTC TCP/UDP 端口在多命名空间或外部占用时均自动扫描空闲端口，并通过 `midbox env` 实时导出实际绑定的 `LIVEKIT_*` 连接与 RTC 端口变量 |
+| **分布式集群、TURN 与录制管线** | Redis 协调多节点、内置 TURN/TLS、Egress/Ingress 服务 | **❌ 不支持** | 单节点开发态 `development: true` 模式，未内置公网 TURN/TLS 证书终止、多节点 Redis 调度及 Egress/Ingress 伴随服务；生产部署请切换官方集群或 LiveKit Cloud |
+
+---
+
 ## 快速选型建议
 
-- **放心直接使用 MidBox**：本机与内网开发环境联调（仅改 `host:port` 即可替代现有开发组件，业务认证与 TLS 配置零修改）、CI/CD 集成测试与 AI Agent 评测（免 Docker、亚秒级全开冷启动、世界状态快照与 `llmproxy` 离线确定性回放）、原型与本地演示。
-- **请切回官方组件**：任何公网暴露或生产环境；需要真实身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS 校验）；跨节点高可用、主从复制或自动故障转移；或强依赖特定引擎高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继、RabbitMQ AMQP 1.0/Quorum/Streams、NATS Object Store/多副本 Raft、OTLP PromQL/TraceQL/LogQL、或生产级 LLM 多上游路由/限流/gRPC 双向流网关）。
+- **放心直接使用 MidBox**：本机与内网开发环境联调（仅改 `host:port` 即可替代现有开发组件，业务认证与 TLS 配置零修改）、CI/CD 集成测试与 AI Agent / 实时语音评测（免 Docker、亚秒级全开冷启动、世界状态快照、`llmproxy` 离线确定性回放、`nacos` 托管配置文件与 `livekit` 本地 SFU）、原型与本地演示。
+- **请切回官方组件**：任何公网暴露或生产环境；需要真实身份鉴权/访问控制（密码/IAM/SCRAM/多租户 ACL/mTLS 校验）；跨节点高可用、主从复制或自动故障转移；或强依赖特定引擎高阶能力（如 Redis RDB/HyperLogLog/Geo、Kafka 事务/Compaction、ES Painless/kNN/自定义分词插件、MongoDB 多文档事务/地理空间/Change Streams、S3 SSE-KMS/Lifecycle/Policy、MQTT 集群桥接/规则引擎、SMTP 外发中继、RabbitMQ AMQP 1.0/Quorum/Streams、NATS Object Store/多副本 Raft、Nacos 集群 Raft/RBAC、OTLP PromQL/TraceQL/LogQL、LiveKit 多节点/公网 TURN/Egress，或生产级 LLM 多上游路由/限流/gRPC 双向流网关）。

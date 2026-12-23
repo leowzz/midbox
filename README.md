@@ -4,11 +4,11 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
-**一个单文件 Go 二进制，内置 13 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
+**一个单文件 Go 二进制，内置 15 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
 
-**16.1 MiB 单文件（零 CGO）** · **12 款纯 Go 内置引擎 + 托管原生 PostgreSQL** · **零鉴权 + 同端口自动 TLS** · **多命名空间隔离** · **Agent 友好 CLI**
+**19.4 MiB 单文件（零 CGO）** · **13 款纯 Go 内置引擎 + 2 款托管原生引擎（PostgreSQL / LiveKit）** · **零鉴权 + 同端口自动 TLS** · **多命名空间与世界快照** · **Agent 友好 CLI / MCP**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox 统一控制台与自监控面板" width="100%" />
@@ -27,7 +27,7 @@ MidBox 的目标是将「写代码之前先运维一排基础设施」的成本�
 - **适用场景**
   - **本机与内网开发/联调**：一条命令替代整套 `docker-compose.yml`；多命名空间（Namespace）独立端口与数据目录隔离；拷贝目录即可完整备份或迁移状态。
   - **零侵入直替开发依赖**：全中间件**零鉴权 + 同端口自动识别 SSL/TLS**，切换目标时只需修改 `host:port`，业务侧原有密码、Token、SigV4 签名与 TLS 配置无需改动。
-  - **CI / 集成测试**：免 service container，亚秒级（约 250 ms）11 引擎全开冷启动，官方 SDK / CLI 零改造直连。
+  - **CI / 集成测试**：免 service container，亚秒级（约 318 ms）13 款内置引擎全开冷启动，官方 SDK / CLI 零改造直连。
 - **刻意不做（边界）**
   - **不做鉴权与安全隔离**（严禁暴露公网或用于生产）：所有中间件与控制面均忽略客户端传入的密码、Token、签名、ACL 与客户端证书并按协议放行。
   - **不做分布式集群与高可用**：单机单节点开发态定位，线上请切回对应官方组件（协议兼容、无痛切换）。
@@ -35,9 +35,9 @@ MidBox 的目标是将「写代码之前先运维一排基础设施」的成本�
 
 ---
 
-## 内置中间件（13 款）
+## 内置中间件（15 款）
 
-MidBox 采用双引擎范式：**12 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **1 款托管原生内核引擎**（`postgres`，独立缓存官方二进制并集成 CoW 秒级快照）。全部 13 款均支持**同端口明文与 SSL/TLS 自动识别**。
+MidBox 采用双引擎范式：**13 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **2 款托管原生内核引擎**（`postgres`、`livekit`，独立缓存官方二进制按需拉起）。其中 14 款引擎与控制面支持**同端口明文与 SSL/TLS 自动识别**（LiveKit 提供本机 HTTP/WS 信令与 WebRTC ICE/TCP & UDP）。
 
 | 中间件 | 默认端口 | 协议与核心能力 | 存储与持久化 | 控制台工作台 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -52,8 +52,10 @@ MidBox 采用双引擎范式：**12 款进程内纯 Go 引擎**（零外部依�
 | **LLM Replay Proxy**（`llmproxy`） | `:20490` | HTTP / HTTPS / WS / WSS（SSE 实时流式透传 / WS 双向帧录放 / 凭据脱敏） | `cassettes/<sha256>.json`（规范化哈希命中） | Cassettes（三列同屏） / Mode 热切 / Quick Start |
 | **RabbitMQ**（`rabbitmq`） | `:5672` | AMQP 0-9-1（Exchange/Queue/QoS/DLX/Confirms/`amqps`） | `topology.json` + 分段 WAL (`messages.wal`/`messages.snap`) | Queues / Exchanges / Publish |
 | **NATS**（`nats`） | `:4222` | Core NATS + JetStream（Streams / Consumers / KV / 原地 TLS） | Subject Trie + `history.jsonl` + `jetstream/` 持久化流 | Live Stream / Subscriptions / Clients |
+| **Nacos**（`nacos`） | `:8848`<br>`:9848` | Nacos 3.x / 2.x / 1.x HTTP v1/v2/v3 + gRPC 实时推送 & Fuzzy Watch + 服务发现 | 真实明文托管配置文件（`configs/`）+ JSONL 修订历史 | Configs（高亮/Diff/回滚）/ Services / Namespaces |
 | **OTLP Telemetry**（`otlp`） | `:4318`<br>`:4317` | OTLP HTTP & gRPC + Prom Remote Write + Loki Push | 紧凑有界环形存储 + `traces`/`metrics`/`logs.jsonl` + 自监控 | Traces Waterfall / Metrics / Logs |
-| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（托管原生 PG 16/17/18 + `SSLRequest` TLS） | 原生 PGDATA + APFS/reflink CoW 秒级快照与回滚 | Browser / Query / Snapshots / Quick Start |
+| **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（托管原生 PG 16/17/18 + 扩展叠加 + `SSLRequest` TLS） | 原生 PGDATA + APFS/reflink CoW 秒级快照与回滚 | Browser / Query / Snapshots / Extensions / Quick Start |
+| **LiveKit**（`livekit`） | `:7880`<br>`:7881`/`:7882` | 托管原生 LiveKit 1.x WebRTC SFU（HTTP/WS + ICE/TCP + UDP Mux + Twirp + JWT） | 托管原生子进程 + 生成式 `livekit.yaml`（支持 `custom_yaml` 合并） | Rooms / Participants / Token Mint / Quick Start |
 
 - **能力与边界**：各引擎完整命令、操作符、配置参数与不支持项，见 [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)；托管原生 PG 详细用法见 [**PostgreSQL 指南（`docs/postgres.md`）**](./docs/postgres.md)。
 - **规划扩展**：MySQL（托管原生二进制 + CoW 快照）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
@@ -62,7 +64,7 @@ MidBox 采用双引擎范式：**12 款进程内纯 Go 引擎**（零外部依�
 
 ## 核心设计原则
 
-1. **真协议直替，零鉴权 + 自动 TLS**：监听官方默认端口、对齐标准错误码；自动在 `<data_dir>/_tls/ca.crt` 持久化本地 Dev Root CA 并按 SNI 动态签发证书（亦可指定 `tls_cert`/`tls_key`），客户端原有凭据与 TLS 配置零改动直连。
+1. **真协议直替，零鉴权 + 自动 TLS**：监听官方默认端口、对齐标准错误码；自动在机器级 `~/.midbox/tls/ca.crt`（支持 `midbox tls trust` 一键写入系统信任库）持久化 Dev Root CA 并按 SNI 动态签发证书（亦可指定 `tls_cert`/`tls_key`），客户端原有凭据与 TLS 配置零改动直连。
 2. **单文件，零 CGO**：`CGO_ENABLED=0` 纯 Go 编译，仅 4 个纯 Go 依赖（`gopher-lua`、`klauspost/compress`、`lz4`、`xz`），前端控制台经 `embed.FS` 内嵌，无 Docker / JVM / Python 依赖。
 3. **对路引擎，不硬凑（Polyglot Embedded）**：按数据访问特征匹配轻量存储模型——KV/文档/搜索用内存数据结构 + WAL/AOF 压缩，消息流用分段顺序日志 + 稀疏索引，对象存储用本地流式文件实体，遥测用紧凑有界环形存储，关系型数据库用托管原生内核 + CoW 快照。
 4. **统一控制面**：通过插件化 `core.Registry` + `core.Supervisor` 统一管理全部中间件的生命周期、配置热更新、端口校验、多命名空间隔离与自监控。
@@ -79,7 +81,7 @@ make build
 ./dist/midbox serve
 
 # 指定启用多个中间件
-./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,llmproxy,rabbitmq,nats,otlp
+./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,llmproxy,rabbitmq,nats,nacos,otlp,livekit
 
 # 仅启动控制面，按需在控制台手动开启中间件
 ./dist/midbox serve --no-autostart
@@ -88,7 +90,7 @@ make build
 ./dist/midbox list
 ```
 
-官方 SDK 与 CLI（`redis-cli`、`psql`/`pgx`/`psycopg`、`aws s3`/`minio-go`、`kcat`/`franz-go`、`mosquitto`/`paho`、`curl`/ES SDK、`mongosh`/Mongo Driver、`swaks`/`net/smtp`、`amqp091-go`/`pika`、`nats` CLI/`nats.go`、OpenTelemetry OTLP HTTP/gRPC SDK、Prometheus、Promtail/Alloy）直接连接对应端口即可使用。
+官方 SDK 与 CLI（`redis-cli`、`psql`/`pgx`/`psycopg`、`aws s3`/`minio-go`、`kcat`/`franz-go`、`mosquitto`/`paho`、`curl`/ES SDK、`mongosh`/Mongo Driver、`swaks`/`net/smtp`、`amqp091-go`/`pika`、`nats` CLI/`nats.go`、`nacos-client`/Spring Cloud Alibaba、`livekit-client`/`livekit-agents`、OpenTelemetry OTLP HTTP/gRPC SDK、Prometheus、Promtail/Alloy）直接连接对应端口即可使用。
 
 ---
 
@@ -122,18 +124,25 @@ eval "$(./dist/midbox env --format export)"
 ./dist/midbox snapshot create postgres before-mig --desc "Seeded baseline"
 ./dist/midbox snapshot apply postgres before-mig    # 亚秒级 CoW 回滚（自动留存 _last）
 ./dist/midbox runtime status postgres --version 18
+./dist/midbox runtime status livekit --version 1
+./dist/midbox tls trust                             # 将机器级 ~/.midbox/tls/ca.crt 写入本机信任库
 ./dist/midbox mail otp                              # 提取最近邮件里的验证码
 ./dist/midbox webhook target add --name local --url http://127.0.0.1:8080 --path /hooks --auto-forward
 ./dist/midbox webhook wait --path /hooks/orders     # 阻塞等待匹配的 HTTP/HTTPS 回调
 ./dist/midbox webhook replay last                   # 一键重放到映射/默认目标
 ./dist/midbox config set llmproxy --set upstream_url=https://api.openai.com --set mode=auto --enable
 ./dist/midbox inspect llmproxy set_mode --param mode=replay  # 热切纯离线 Cassette 回放
+./dist/midbox inspect nacos configs --param namespace=public # 查看托管配置文件
+./dist/midbox inspect livekit token.mint --param room=voice-lobby --param identity=dev-user
 ./dist/midbox otlp traces --status error --json     # 排查错误链路与日志
 ./dist/midbox inspect kafka topics --ns default
 
-# 5. Agent 单次离线自发现与优雅停机
+# 5. 世界快照 / Diff / 声明式 Profile / 内置 MCP 与优雅停机
+./dist/midbox apply --manifest midbox.yaml
+./dist/midbox snapshot create world baseline --json
+./dist/midbox diff baseline active --json
+./dist/midbox mcp                                   # 启动 stdio MCP Server 供 AI Agent 直连
 ./dist/midbox describe --json
-./dist/midbox describe webhook --json
 ./dist/midbox down --json
 ```
 
@@ -146,7 +155,7 @@ cmd/midbox/                 CLI 入口、多实例发现、高频快捷命令与
 internal/config/            多命名空间配置模型与原子持久化 (.midbox/midbox.json + .midbox/namespaces/*.json)
 internal/core/              控制面抽象 (Service / Inspector / Registry / Supervisor / AutoTLS / TelemetryHub)
 internal/console/           控制面 REST API + embed.FS 内嵌统一控制台
-internal/runtime/           托管原生运行时管理 (PG 16/17/18 四级解析、离线导入与自动缓存)
+internal/runtime/           托管原生运行时管理 (PG 16/17/18 + 扩展叠加 & LiveKit 1.x 四级解析、离线导入与缓存)
 internal/snapshot/          跨平台 CoW 目录快照与原子回滚引擎 (APFS / Linux reflink / 兜底拷贝)
 internal/services/
   ├── redis/                RESP2 / SkipList ZSet / Bitmaps / Streams / Lua 5.1 / AOF
@@ -160,10 +169,12 @@ internal/services/
   ├── llmproxy/             HTTP / SSE 实时流式透传 + WS/WSS 双向帧录放 + 凭据自动脱敏 / 离线回放
   ├── rabbitmq/             AMQP 0-9-1 / Exchange & Queue / QoS / DLX / Confirms / WAL
   ├── nats/                 Core NATS + JetStream (Streams / Consumers / KV) / 原地 TLS
+  ├── nacos/                Nacos 3.x / 2.x / 1.x HTTP v1-v3 + gRPC Fuzzy Watch + 真实托管配置文件
   ├── otlp/                 OTLP HTTP & gRPC / Prom Remote Write / Loki Push / 紧凑环形存储 / 自监控
-  └── postgres/             托管原生 PG 16/17/18 / 纯 Go Wire v3 客户端 / CoW 快照
+  ├── postgres/             托管原生 PG 16/17/18 / 纯 Go Wire v3 客户端 / 扩展叠加 / CoW 快照
+  └── livekit/              托管原生 LiveKit 1.x WebRTC SFU / Twirp RoomService / HS256 JWT 签发
 web/src/workbenches/        按引擎懒加载的统一控制台工作台 (React 19 + TypeScript + Vite)
-test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 13 款中间件)
+test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 15 款中间件)
 docs/                       能力矩阵、基准报告、PostgreSQL 指南与冒烟测试规范
 ```
 
@@ -173,8 +184,8 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 
 | 文档 | 内容摘要 |
 | :--- | :--- |
-| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 13 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
-| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 16.1 MiB 单文件冷/热启动与 OS RSS 实测、12 款引擎微基准与线协议压测、容量规划建议 |
+| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 15 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
+| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 19.4 MiB 单文件冷/热启动与 OS RSS 实测、15 款引擎微基准与线协议压测、容量规划建议 |
 | [**PostgreSQL 运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md) | PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照回滚、多命名空间自动递增端口 |
 | [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md) | 四层验证与门禁命令、各中间件端到端覆盖矩阵与新增引擎准入清单 |
 
@@ -183,12 +194,12 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 ## 验证与压测
 
 ```bash
-make harness          # 完整工程门禁：文件行数 / 架构边界 / go vet / 跨平台编译 / 前端类型检查
+make harness          # 完整工程门禁：版本同步 / 文件行数 / 架构边界 / 中间件完备性 / go vet / 跨平台编译 / 前端类型检查
 make test-unit        # 纯离线 Go 单元测试（-race）
-make smoke-embedded   # 12 款纯 Go 内置引擎端到端冒烟测试（离线、< 10s）
-make smoke-native     # 托管原生 PostgreSQL 端到端冒烟测试（强制 MIDBOX_REQUIRE_NATIVE_PG=1）
+make smoke-embedded   # 13 款纯 Go 内置引擎端到端冒烟测试（离线、< 10s）
+make smoke-native     # 托管原生引擎（PostgreSQL & LiveKit）端到端冒烟测试
 make smoke-svc SVC=Kafka  # 运行单个中间件冒烟测试
-make bench            # 运行全部 12 款中间件 Go 基准压测
+make bench            # 运行全部 15 款中间件 Go 基准压测
 ```
 
 ---

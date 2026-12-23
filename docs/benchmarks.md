@@ -1,6 +1,6 @@
 # MidBox 性能与资源占用基准报告
 
-本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、文件描述符与磁盘占用**，以及全部 **12 款中间件**（11 款进程内纯 Go 引擎 + 托管原生 PostgreSQL 16/17/18）的**微基准与真实线协议基准压测数据**。
+本文档记录 MidBox 单文件二进制在真实运行态下的**冷热启动耗时、OS 内存占用（RSS）、Go 堆内存、文件描述符与磁盘占用**，以及全部 **15 款中间件**（13 款进程内纯 Go 引擎 + 2 款托管原生引擎 PostgreSQL 16/17/18 与 LiveKit 1.x）的**微基准与真实线协议基准压测数据**。
 
 > 本轮数据基于**持久化安全加固后的默认配置**实测（含原子落盘 `fsync` + 目录 `SyncDir`、PostgreSQL 默认 `durability=safe` 开启 `fsync`/`synchronous_commit`/`full_page_writes`、S3 全链路 `fsync` 落盘）。
 
@@ -8,11 +8,11 @@
 
 | 维度 | 实测表现 | 参考背景 |
 | :--- | :--- | :--- |
-| **单文件体积** | **16.1 MiB**（`16,830,034 bytes`） | `CGO_ENABLED=0` 纯 Go，仅 4 个依赖，含 12 款引擎与内嵌 React 19 控制台 |
-| **11 款内置引擎全开** | 含 `fsync` 冷启动 **约 240-280 ms** · 空载 RSS **约 20-21 MB** | 对比 Docker Compose 全家桶（通常 3.5-6.0 GB 内存、数十秒启动） |
-| **托管原生 PostgreSQL 18** | `safe` 模式热启动 **151.6 ms** · CoW 快照/回滚 **约 310-341 ms** | 按需启停，空载进程树 RSS **66.2 MB**，不启用时零额外开销 |
+| **单文件体积** | **19.4 MiB**（`20,294,114 bytes`） | `CGO_ENABLED=0` 纯 Go，仅 4 个依赖，含 15 款中间件与内嵌 React 19 控制台 |
+| **13 款内置引擎全开** | 含 `fsync` 冷启动 **约 301-318 ms** · 空载 RSS **22.4 MB** | 对比 Docker Compose 全家桶（通常 4.0-7.0 GB 内存、数十秒启动） |
+| **托管原生内核按需启停** | PostgreSQL 18 热启动 **151.6 ms**（CoW 快照 **310-341 ms**，RSS **66.2 MB**）· LiveKit 1.14 启动 **149.8 ms**（停服 **9.1 ms**，RSS **43.2 MB**） | 不启用时主进程零额外内存与 CPU 开销 |
 | **零堆分配热路径** | NATS 路由 **16.0 ns** · OTLP 缓存看板 **26.0 ns** · Webhook 规则 **27.5 ns** · OTLP 50k 满容写 **120.6 ns** | 均为 **0 B/op · 0 allocs/op** |
-| **真实线协议峰值** | Redis Pipeline **约 182 万 ops/s** · NATS **约 155 万 msg/s** · Kafka **31.9 万 msg/s** | S3 1 MB 读 **14.5 GB/s** / 全 `fsync` 写 **58.5 MB/s** |
+| **真实线协议峰值** | Redis Pipeline **约 182 万 ops/s** · NATS **约 155 万 msg/s** · Kafka **31.9 万 msg/s** · Nacos 内存读 **约 1,357 万 ops/s** | S3 1 MB 读 **14.5 GB/s** / 全 `fsync` 写 **58.5 MB/s** |
 
 ## 测试环境
 
@@ -20,30 +20,31 @@
 | :--- | :--- |
 | CPU / 系统 | Apple M4（10 核，arm64） · macOS 15.8.1（APFS） |
 | Go 工具链 | `go1.27.0`（`CGO_ENABLED=0`，仅 4 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`、`ulikunitz/xz`） |
-| 产物规格 | `dist/midbox` **16.1 MiB**（`16,830,034 bytes`） |
+| 产物规格 | `dist/midbox` **19.4 MiB**（`20,294,114 bytes`） |
 | 复现命令 | `make build`、`go test -run='^$' -bench=. -benchmem -benchtime=500ms ./internal/services/...` |
 
 ---
 
 ## 一、单进程资源占用与启动速度
 
-### 1.1 11 款纯 Go 内置引擎全开实测
+### 1.1 13 款纯 Go 内置引擎全开实测
 
-在独立临时配置与数据目录中依次运行编译后的单文件 `./dist/midbox serve`（含 Redis、Kafka、ES、MongoDB、S3、MQTT、SMTP、Webhook、RabbitMQ、NATS、OTLP 全部 11 款纯 Go 引擎）。启动耗时计时至 `/api/overview` 报告全部目标引擎就绪；Go Heap 取自 `/api/overview`，OS RSS 与 CPU 取自稳态 `ps`（启动 3 s 后采样），FD 数按 `lsof -p <pid>` 数值描述符统计：
+在独立临时配置与数据目录中依次运行编译后的单文件 `./dist/midbox serve`（含 Redis、Kafka、ES、MongoDB、S3、MQTT、SMTP、Webhook、LLM Replay Proxy、RabbitMQ、NATS、Nacos、OTLP 全部 13 款纯 Go 引擎）。启动耗时计时至 `/api/overview` 报告全部目标引擎就绪；Go Heap 取自 `/api/overview`，OS RSS 取自稳态 `ps`，FD 数按 `lsof -p <pid>` 数值描述符统计：
 
-| 运行场景 | 就绪耗时 | 优雅停服 | OS RSS | Go Heap | 静默 CPU | 打开 FD | 数据落盘 |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **仅控制台**（`--no-autostart`，0 引擎） | **57.18 ms** | 1.50 ms | **13.56 MB** | 0.41 MB | 0.0% | 9 | 0.9 KB |
-| **11 引擎全开 · 纯空载**（`otlp.self_monitor=false`） | **256.33 ms** | 75.95 ms | **19.92 MB** | 1.33 MB | 0.0% | 28 | 1.0 KB |
-| **11 引擎全开 · 默认空载**（`otlp.self_monitor=true`） | **276.84 ms** | 72.82 ms | **21.45 MB** | 1.40 MB | 0.3% | 28 | 22.3 KB |
-| **11 引擎全开 · 全部灌入 Demo 数据**（`seed_demo` 共 **508.32 ms**） | — | 72.00 ms | **23.06 MB** | 2.94 MB | 0.0% | 46 | 79.5 KB |
-| **11 引擎全开 · 含持久化数据冷重启恢复** | **236.88 ms** | 81.21 ms | **22.92 MB** | 2.37 MB | 0.0% | 46 | 97.1 KB |
+| 运行场景 | 就绪耗时 | 优雅停服 | OS RSS | Go Heap | 打开 FD | 数据落盘 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **仅控制台**（`--no-autostart`，0 引擎） | **93.73 ms** | 1.16 ms | **14.81 MB** | 0.55 MB | 9 | 0.0 KB |
+| **13 引擎全开 · 默认空载**（`otlp.self_monitor=true`） | **317.80 ms** | — | **22.42 MB** | 1.47 MB | 31 | — |
+| **13 引擎全开 · 全部灌入 Demo 数据**（`seed_demo` 共 **835.53 ms**） | — | 101.00 ms | **25.70 MB** | 2.53 MB | 49 | 95.9 KB |
+| **13 引擎全开 · 含持久化数据冷重启恢复** | **301.30 ms** | 89.25 ms | **25.98 MB** | 2.55 MB | 49 | 115.6 KB |
 
-> 说明：持久化加固后首次启动会同步落盘 Dev Root CA、PID、配置与各服务元数据（APFS 上每次 `fsync` + 目录 `SyncDir` 约 4-5 ms），因此空目录冷启动由原先无 `fsync` 时的 10-15 ms 变为约 240-280 ms，同时确保异常断电不损毁配置与索引；优雅停服已改为并发关闭，11 引擎全开停服仍仅约 72-81 ms。
+> 说明：持久化加固后首次启动会同步落盘机器级/工作区元数据与各服务配置目录（APFS 上每次 `fsync` + 目录 `SyncDir` 约 4-5 ms），同时确保异常断电不损毁配置与索引；优雅停服采用并发关闭，13 引擎全开停服仅约 89-101 ms。
 
-### 1.2 托管原生 PostgreSQL（PG 18）与 CoW 快照实测
+### 1.2 托管原生内核引擎（PostgreSQL 18 & LiveKit 1.14）实测
 
-与其他 11 款进程内纯 Go 引擎不同，`postgres` 采用**按需托管原生子进程**模型（不启用时主进程零内存与 CPU 开销，运行时二进制缓存于 `~/.midbox/runtimes/`）。以下为 Apple M4 + APFS 下默认崩溃安全模式（`durability=safe`：`shared_buffers=32MB`、`fsync=on`、`synchronous_commit=on`、`full_page_writes=on`）实测结果：
+与 13 款进程内纯 Go 引擎不同，`postgres` 与 `livekit` 采用**按需托管原生子进程**模型（不启用时主进程零内存与 CPU 开销，运行时二进制缓存于 `~/.midbox/runtimes/`）。
+
+#### PostgreSQL 18（默认崩溃安全模式 `durability=safe`）
 
 | 指标项 | 实测结果 | 说明 |
 | :--- | ---: | :--- |
@@ -57,6 +58,14 @@
 | **初始 PGDATA 磁盘占用** | **46.48 MB** | APFS / Linux reflink 下新建多个快照几乎不增加额外物理空间 |
 
 > 提示：若在纯临时 CI / 压测中需要更快初始化与写入，可将 `durability` 切换为 `fast`（关闭 `fsync` / `synchronous_commit` / `full_page_writes`）。
+
+#### LiveKit 1.14.1（托管原生 WebRTC SFU）
+
+| 指标项 | 实测结果 | 说明 |
+| :--- | ---: | :--- |
+| **缓存热启动至 HTTP 就绪** | **149.80 ms** | 生成 `livekit.yaml` 并拉起 `livekit-server` 至 `GET /` 返回 `OK` |
+| **优雅停机** | **9.09 ms** | 独立进程组信号优雅退出并清理 `livekit.pid` |
+| **空载子进程内存（OS RSS）** | **43.19 MB** | 单个 `livekit-server` 托管进程，不启用时零开销 |
 
 ### 1.3 混合实负载基线（6 款核心数据面引擎并发压测）
 
@@ -72,11 +81,11 @@
 
 ---
 
-## 二、12 款引擎基准压测（`go test -bench=. -benchmem`）
+## 二、15 款引擎基准压测（`go test -bench=. -benchmem`）
 
 以下数据均通过 `go test -run='^$' -bench=. -benchmem -benchtime=500ms ./internal/services/...` 在 Apple M4 上实测取得。
 
-### 2.0 12 款引擎核心指标一页速览
+### 2.0 15 款引擎核心指标一页速览
 
 | 引擎 | 核心内存 / 路由微基准 | 真实线协议端到端基准 |
 | :--- | :--- | :--- |
@@ -92,6 +101,9 @@
 | **OTLP** | 50k 满容写 **120.6 ns** · Dashboard 缓存 **26.0 ns**（均 **0 B / 0 allocs**） | HTTP JSON / Protobuf 摄入 **3.02-3.15 µs**（约 31.8-33.1 万 req/s） |
 | **PostgreSQL** | — | PG Wire v3 `SELECT 1` **18.4 µs**（5.44 万 qps）· `safe` 写+读 **60.8 µs** |
 | **Webhook** | 路径规则匹配 **27.5 ns**（**0 B / 0 allocs**）· Stripe 验签 **501 ns** | TCP HTTP POST 捕获 **37.7 µs**（约 2.65 万 req/s） |
+| **LLM Replay Proxy** | 规范化 JSON 缓存键 **1.98 µs**（约 50.5 万 ops/s） | 离线 Cassette 回放：Handler **16.9 µs** · TCP **67.3 µs**（约 1.49 万 req/s） |
+| **Nacos** | 内存配置读 **73.7 ns**（约 **1,357 万 ops/s**，1 alloc）· 写 **455.9 ns** | HTTP v3 配置读：Handler **2.68 µs** · TCP **34.0 µs**（约 2.94 万 req/s） |
+| **LiveKit** | HS256 JWT 签发 **1.15 µs**（约 87.0 万 tokens/s）· YAML 合并 **2.95 µs** | 托管原生 `livekit-server` Twirp `ListRooms` **65.7 µs**（约 1.52 万 req/s） |
 
 ### 2.1 Redis（`internal/services/redis`）
 
@@ -197,30 +209,57 @@
 | `BenchmarkWebhookIngestMemory` | **3,898 ns**（3.90 µs） | 约 **25.7 万 req/s** | 10,952 B | 64 | HTTP Handler JSON 捕获、格式化与内存写入（`persist=false`） |
 | `BenchmarkWebhookHTTPCapture` | **37,739 ns**（37.74 µs） | 约 **2.65 万 req/s** | 13,621 B | 148 | 真实 TCP HTTP `POST` 捕获 -> 响应头 `X-Midbox-Webhook-ID` 端到端往返 |
 
+### 2.13 LLM Replay Proxy（`internal/services/llmproxy`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配 | 分配次数 | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkRequestKeyCanonicalJSON` | **1,981 ns**（1.98 µs） | 约 **50.5 万 ops/s** | 1,531 B | 41 | HTTP 方法 + 排序 Query + 规范化 JSON 体 SHA-256 哈希键计算 |
+| `BenchmarkReplayHitMemoryHandler` | **16,852 ns**（16.85 µs） | 约 **5.93 万 req/s** | 11,514 B | 81 | HTTP Handler 命中磁盘 Cassette 离线回放 |
+| `BenchmarkHTTPReplayHitTCP` | **67,316 ns**（67.32 µs） | 约 **1.49 万 req/s** | 13,254 B | 152 | 真实 TCP HTTP `POST /v1/chat/completions` 离线确定性回放端到端往返 |
+
+### 2.14 Nacos（`internal/services/nacos`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配 | 分配次数 | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkStoreGetConfig` | **73.71 ns** | 约 **1,357 万 ops/s** | 240 B | 1 | 内存索引配置读取（返回只读副本） |
+| `BenchmarkStorePublishConfigMemory` | **455.9 ns** | 约 **219 万 ops/s** | 991 B | 5 | 内存模式配置发布 + MD5 计算 + 历史记录 |
+| `BenchmarkFuzzyConfigKeyMatch` | **3,175 ns**（3.18 µs） | 约 **31.5 万 match/s** | 9,218 B | 112 | Nacos 3.x Fuzzy Watch `ns>>groupPat>>dataIdPat` 通配符匹配 |
+| `BenchmarkHTTPv3ConfigGet` | **2,679 ns**（2.68 µs） | 约 **37.3 万 req/s** | 8,133 B | 48 | `/nacos/v3/client/cs/config` HTTP Handler 查询与 JSON 序列化 |
+| `BenchmarkHTTPv3ConfigGetTCP` | **34,027 ns**（34.03 µs） | 约 **2.94 万 req/s** | 7,932 B | 102 | 真实 TCP HTTP v3 配置查询端到端往返 |
+
+### 2.15 LiveKit（`internal/services/livekit`）
+
+| 基准项 | 延迟（ns/op） | 折合吞吐 | 内存分配 | 分配次数 | 说明 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `BenchmarkMintAccessToken` | **1,149 ns**（1.15 µs） | 约 **87.0 万 tokens/s** | 2,457 B | 19 | 纯 Go HS256 参与者 Access JWT 签发 |
+| `BenchmarkRenderLiveKitConfig` | **2,947 ns**（2.95 µs） | 约 **33.9 万 ops/s** | 4,554 B | 85 | `livekit.yaml` 渲染与 `custom_yaml` 深度合并 |
+| `BenchmarkTwirpListRooms` | **65,689 ns**（65.69 µs） | 约 **1.52 万 req/s** | 9,008 B | 100 | 真实托管原生 `livekit-server` Twirp `RoomService/ListRooms` 端到端往返 |
+
 ---
 
 ## 三、容量规划与调优建议
 
 | 引擎类别 | 包含服务 | 内存/磁盘模型与关键调优项 |
 | :--- | :--- | :--- |
-| **磁盘流式引擎** | `s3`、`kafka` | S3 大对象流式 `io.Copy` 零全量缓冲且全链路 `fsync` 落盘，Kafka 分段 `.log` 仅驻留 4 KiB 稀疏索引，可承载远超内存的数据量；Kafka 可通过 `retention_mb` / `retention_ms` 与 `fsync`（默认 `everysec`）平衡吞吐与磁盘占用 |
+| **磁盘流式与文件托管引擎** | `s3`、`kafka`、`llmproxy`、`nacos` | • **`s3` / `kafka`**：S3 大对象流式 `io.Copy` 零全量缓冲且全链路 `fsync` 落盘，Kafka 分段 `.log` 仅驻留 4 KiB 稀疏索引，可承载远超内存的数据量；Kafka 可通过 `retention_mb` / `retention_ms` 与 `fsync`（默认 `everysec`）平衡吞吐与磁盘占用<br>• **`llmproxy`**：每个请求/WS 会话按规范化 SHA-256 独立存为 `cassettes/<sha256>.json`，回放按需读取磁盘，内存占用极低<br>• **`nacos`**：配置明文落盘为 `configs/<ns>/<group>/<dataId>` + 内存索引，可通过 `max_history_per_config`（默认 `50`）与 `persist: false` 控制磁盘历史与压测吞吐 |
 | **内存 + WAL / 快照引擎** | `redis`、`es`、`mongo`、`rabbitmq` | 建议将单机工作集控制在数百 MB 至数 GB；默认均采用 `fsync: "everysec"`（CI 压测可改为 `no`/`none`，重要单机数据可切 `always`）；四款引擎均具备自动 Compaction / 重写与残缺尾行自愈，也可在控制台手动触发 Compact；RabbitMQ 默认 `max_queue_messages: 100000` 防止堆积撑爆内存 |
 | **有界环形缓冲引擎** | `otlp`、`mqtt`、`nats`、`smtp`、`webhook` | • **`otlp`**：紧凑二进制冷字段编码 + 字符串驻留 + 每秒 WAL `Sync`，默认单信号上限 `max_records: 10000`（可按 `max_spans`/`max_metrics`/`max_logs` 单独覆写至 `500000`）、滚动保留 `retention_hours: 6`、自监控采集间隔 `scrape_interval_sec: 20`（设 `self_monitor: false` 走 `atomic.Bool` 零开销路径）<br>• **`mqtt` / `nats`**：实时流环形缓冲默认 `max_message_ring: 1000`（可调 `50-50000`）；NATS JetStream 文件型流在 `PubAck` 前同步落盘；可设 `persist_history: false` 关闭 `history.jsonl`<br>• **`smtp` / `webhook`**：分别默认 `max_messages: 500`（单封 `10 MB`）与 `max_requests: 500`（单次 Body `4 MB`），超限自动淘汰最旧记录；高频压测可设 `persist: false` |
-| **托管原生子进程** | `postgres` | 默认 `durability: "safe"`（开启 `fsync`、`synchronous_commit`、`full_page_writes`，CI 可切 `fast`）、`shared_buffers: "32MB"`、`max_connections: 50`，空载汇总 RSS 约 **66 MB**，不启用时不占任何内存；APFS 与 Btrfs/XFS 上多个 CoW 快照共享未改动页块几乎零额外空间；在 ext4/NTFS（回退完整拷贝）上建议定期清理不再需要的历史快照与 `pre-v*` 切换保护快照 |
+| **托管原生子进程** | `postgres`、`livekit` | • **`postgres`**：默认 `durability: "safe"`（开启 `fsync`、`synchronous_commit`、`full_page_writes`，CI 可切 `fast`）、`shared_buffers: "32MB"`、`max_connections: 50`，空载汇总 RSS 约 **66 MB**，不启用时不占任何内存；APFS 与 Btrfs/XFS 上多个 CoW 快照共享未改动页块几乎零额外空间；在 ext4/NTFS（回退完整拷贝）上建议定期清理不再需要的历史快照与 `pre-v*` 切换保护快照<br>• **`livekit`**：单进程空载 RSS 约 **43 MB**，不启用时零开销；本地回环语音联调可开启 `rtc_force_tcp: true` 免 `coturn` 穿透 |
 
 ---
 
 ## 四、本地复现压测
 
 ```bash
-# 运行全部 12 款中间件的 Go 基准压测
+# 运行全部 15 款中间件的 Go 基准压测
 make bench
 
 # 指定单个中间件压测（示例）
+go test -run='^$' -bench=. -benchmem ./internal/services/nacos/...
+go test -run='^$' -bench=. -benchmem ./internal/services/llmproxy/...
+go test -run='^$' -bench=. -benchmem ./internal/services/livekit/...
 go test -run='^$' -bench=. -benchmem ./internal/services/otlp/...
-go test -run='^$' -bench=. -benchmem ./internal/services/webhook/...
 go test -run='^$' -bench=. -benchmem ./internal/services/postgres/...
-go test -run='^$' -bench=. -benchmem ./internal/services/kafka/...
 
 # 构建单文件查看最终体积
 make build && ls -lh dist/midbox

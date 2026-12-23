@@ -111,6 +111,8 @@ func main() {
 	root := flag.String("root", ".", "Repository root directory")
 	flag.Parse()
 
+	discoverServiceDirsInto(*root, knownServiceTypes)
+
 	var (
 		files []targetFile
 		err   error
@@ -164,6 +166,19 @@ func main() {
 	}
 
 	fmt.Printf("[check-arch] OK: %d file(s) checked%s, 0 architectural violation(s)\n", len(files), modeSuffix)
+}
+
+func discoverServiceDirsInto(root string, dst map[string]struct{}) {
+	entries, err := os.ReadDir(filepath.Join(root, "internal", "services"))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		dst[e.Name()] = struct{}{}
+	}
 }
 
 func collectWorkspaceFiles(root string) ([]targetFile, error) {

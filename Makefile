@@ -8,7 +8,7 @@ DEV_UI_PORT ?= 5173
 DEV_RACE ?= 1
 DEV_ARGS ?=
 
-.PHONY: build-ui build run dev dev-api dev-ui test test-unit smoke smoke-embedded smoke-native smoke-svc bench check-size check-arch check-cross typecheck-ui version-check harness install-hooks release release-binaries clean
+.PHONY: build-ui build run dev dev-api dev-ui test test-unit smoke smoke-embedded smoke-native smoke-svc bench check-size check-arch check-services check-cross typecheck-ui version-check harness install-hooks release release-binaries clean
 
 build-ui:
 	@if [ ! -d web/node_modules ]; then pnpm --dir web install; fi
@@ -57,10 +57,10 @@ smoke:
 	go test -race -v -count=1 ./test/smoke/...
 
 smoke-embedded:
-	go test -race -v -count=1 ./test/smoke -skip 'TestSmokePostgres|TestSmokeLiveKit'
+	MIDBOX_EMBEDDED_ONLY=1 go test -race -v -count=1 ./test/smoke -skip 'TestSmokePostgres|TestSmokeLiveKit'
 
 smoke-native:
-	MIDBOX_REQUIRE_NATIVE_PG=1 go test -race -v -count=1 ./test/smoke -run 'TestSmokePostgres|TestSmokeLiveKit'
+	MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v -count=1 ./test/smoke -run 'TestSmokePostgres|TestSmokeLiveKit'
 
 # Run a single middleware smoke suite: make smoke-svc SVC=Kafka
 # (or: go test -race -v ./test/smoke -run TestSmokeKafka)
@@ -75,6 +75,9 @@ check-size:
 
 check-arch:
 	go run ./scripts/check-arch.go
+
+check-services:
+	go run ./scripts/check-services.go
 
 check-cross:
 	@sh -c 'set -eu; tmp="$$(mktemp -d)"; trap "rm -rf \"$$tmp\"" EXIT; \
@@ -99,7 +102,7 @@ typecheck-ui:
 version-check:
 	go run ./scripts/release.go version check
 
-harness: version-check check-size check-arch
+harness: version-check check-size check-arch check-services
 	go vet ./...
 	$(MAKE) check-cross
 	$(MAKE) typecheck-ui

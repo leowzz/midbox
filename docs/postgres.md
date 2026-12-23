@@ -1,8 +1,8 @@
 # PostgreSQL 托管原生运行时与 CoW 快照指南
 
-MidBox 内置的 `postgres` 服务直接托管 **官方原生 PostgreSQL 16 / 17 / 18** 进程，同时保持 `midbox` 主二进制为约 15 MB 纯 Go 零 CGO 单文件，并提供基于文件系统 Copy-on-Write（CoW）的**整库秒级快照与回滚**能力。
+MidBox 内置的 `postgres` 服务直接托管 **官方原生 PostgreSQL 16 / 17 / 18** 进程，同时保持 `midbox` 主二进制为约 19.4 MiB 纯 Go 零 CGO 单文件，并提供基于文件系统 Copy-on-Write（CoW）的**整库秒级快照与回滚**能力。
 
-> **定位说明**：与 MidBox 其他中间件一致，`postgres` 仅面向**本机开发、内网联调与 CI 集成测试**，默认开启 `trust` 零鉴权与开发态高速落盘参数，严禁暴露至公网或用于生产环境。
+> **定位说明**：与 MidBox 其他中间件一致，`postgres` 仅面向**本机开发、内网联调与 CI 集成测试**，默认开启 `trust` 零鉴权与崩溃安全落盘（`durability=safe`，CI 可按需切换 `fast`），严禁暴露至公网或用于生产环境。
 
 ---
 
@@ -38,7 +38,7 @@ midbox seed postgres
 midbox pg "SELECT id, email, full_name, plan FROM users ORDER BY id;"
 ```
 
-`midbox env` 针对运行中的 `postgres` 自动导出以下 7 个变量：
+`midbox env` 针对运行中的 `postgres` 自动导出以下 8 个变量：
 
 | 环境变量 | 示例值 |
 | :--- | :--- |
@@ -47,8 +47,9 @@ midbox pg "SELECT id, email, full_name, plan FROM users ORDER BY id;"
 | `POSTGRES_USER` | `postgres` |
 | `POSTGRES_PASSWORD` | `""`（空，任意密码均可连接） |
 | `POSTGRES_DB` | `midbox` |
-| `POSTGRES_URL` | `postgres://postgres@127.0.0.1:5432/midbox?sslmode=disable` |
-| `DATABASE_URL` | `postgres://postgres@127.0.0.1:5432/midbox?sslmode=disable` |
+| `POSTGRES_URL` | `postgresql://postgres@127.0.0.1:5432/midbox` |
+| `POSTGRES_ASYNC_URL` | `postgresql+asyncpg://postgres@127.0.0.1:5432/midbox` |
+| `DATABASE_URL` | `postgresql://postgres@127.0.0.1:5432/midbox` |
 
 ### 2.2 官方客户端与驱动直连
 
@@ -88,13 +89,13 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
 1. **`explicit`**：配置项 `binary_dir` 显式指定的目录（校验目录内存在可执行的 `postgres` 和 `initdb`）。
 2. **`cache`**：本地全局缓存 `<cache_dir>/postgres/<major>/<os>-<arch>/bin`（`cache_dir` 默认为 `$MIDBOX_RUNTIME_DIR` 或 `~/.midbox/runtimes`）。
 3. **`system`**：自动探测系统 `PATH` 中同目录下的 `postgres` 与 `initdb`，并通过 `postgres --version` 核对主版本号与目标 `version` 一致。
-4. **`downloaded`**：当 `auto_download=true`（默认）时，自动从 Maven Central 拉取对应平台的 Zonky `embedded-postgres-binaries` 精简包并原子解压到缓存目录（带同目标并发下载互斥锁与路径穿越防护）。
+4. **`downloaded`**：当 `auto_download=true`（默认）时，自动从 GitHub Releases（`theseus-rs/postgresql-binaries`，亦支持 `download_url` 镜像覆盖）拉取对应平台的官方精简二进制包并原子解压到缓存目录（带同目标并发下载互斥锁与路径穿越防护）。
 
 ### 3.2 内置版本与平台支持
 
-| 目标主版本 | 默认下载版本（Maven Central Zonky） | 支持平台 |
+| 目标主版本 | 默认下载版本（`theseus-rs/postgresql-binaries`） | 支持平台 |
 | :--- | :--- | :--- |
-| `18`（默认） | `18.7.0` | `darwin/arm64`、`darwin/amd64`、`linux/amd64`、`linux/arm64`、`windows/amd64` |
+| `18`（默认） | `18.7.0` | `darwin/arm64`、`darwin/amd64`、`linux/amd64`、`linux/arm64`、`windows/amd64`、`windows/arm64` |
 | `17` | `17.12.0` | 同上 |
 | `16` | `16.16.0` | 同上 |
 
@@ -206,9 +207,11 @@ midbox snapshot delete postgres seeded-v1
 | `database` | string | `midbox` | 启动后自动确保存在的默认数据库名 |
 | `username` | string | `postgres` | 超级用户角色名（`trust` 零鉴权） |
 | `binary_dir` | string | `""` | 显式指定本地 `postgres`/`initdb` 所在 `bin` 目录 |
+| `download_url` | string | `""` | 自定义归档下载地址或镜像前缀 URL |
 | `auto_download` | bool | `true` | 本地与缓存缺失时是否自动下载运行时包 |
 | `shared_buffers` | string | `32MB` | 开发态共享缓冲区大小 |
 | `max_connections` | int (`5-1000`) | `50` | 最大并发连接数 |
+| `durability` | select (`safe` / `fast`) | `safe` | `safe` 开启 `fsync`/`synchronous_commit`/`full_page_writes` 防崩溃损库；`fast` 关闭刷盘以加速临时 CI |
 
 > **跨大版本切换说明**：每个主版本的数据与快照统一独立存放在 `<data_dir>/<ns>/postgres/v<major>/`（如 `v18/`、`v17/`、`v16/`），切版本前还会自动为原版本拍摄 `pre-v<target>-<timestamp>` 保护快照，切换或切回原版本时数据和快照互不覆盖。
 

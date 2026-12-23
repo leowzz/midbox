@@ -19,7 +19,7 @@ import (
 	"github.com/leo/midbox/internal/services/redis"
 )
 
-// TestSmokeAutoTLSAllServices verifies that the Console and all 10 middlewares accept
+// TestSmokeAutoTLSAllServices verifies that the Console and embedded Auto-TLS middlewares accept
 // real TLS connections on their standard ports (strictly verified against MidBox's
 // auto-generated Dev Root CA) alongside plaintext connections.
 func TestSmokeAutoTLSAllServices(t *testing.T) {
@@ -138,6 +138,19 @@ func TestSmokeAutoTLSAllServices(t *testing.T) {
 		}
 	})
 
+	t.Run("nacos/https", func(t *testing.T) {
+		addr := env.startService(t, "nacos", map[string]any{"persist": false, "grpc_port": -1})
+		r, err := httpsClient.Get("https://" + addr + "/nacos/v1/console/health/readiness")
+		if err != nil {
+			t.Fatalf("HTTPS Nacos readiness: %v", err)
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "OK" {
+			t.Fatalf("HTTPS Nacos unexpected: status=%d body=%q", r.StatusCode, string(body))
+		}
+	})
+
 	t.Run("kafka/ssl", func(t *testing.T) {
 		addr := env.startService(t, "kafka", map[string]any{"fsync": "none"})
 		conn, err := tls.Dial("tcp", addr, tlsCfg("kafka.dev.internal"))
@@ -194,11 +207,11 @@ func TestSmokeAutoTLSAllServices(t *testing.T) {
 		msgLen := 16 + 4 + 1 + len(body)
 		buf := make([]byte, 0, msgLen)
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(msgLen))
-		buf = binary.LittleEndian.AppendUint32(buf, 1)          // requestID
-		buf = binary.LittleEndian.AppendUint32(buf, 0)          // responseTo
-		buf = binary.LittleEndian.AppendUint32(buf, 2013)       // OP_MSG
-		buf = binary.LittleEndian.AppendUint32(buf, 0)          // flagBits
-		buf = append(buf, 0)                                    // section kind 0
+		buf = binary.LittleEndian.AppendUint32(buf, 1)    // requestID
+		buf = binary.LittleEndian.AppendUint32(buf, 0)    // responseTo
+		buf = binary.LittleEndian.AppendUint32(buf, 2013) // OP_MSG
+		buf = binary.LittleEndian.AppendUint32(buf, 0)    // flagBits
+		buf = append(buf, 0)                              // section kind 0
 		buf = append(buf, body...)
 
 		if _, err := conn.Write(buf); err != nil {

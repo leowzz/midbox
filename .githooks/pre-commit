@@ -16,6 +16,12 @@ if [ -n "$STAGED_ARCH" ]; then
   go run ./scripts/check-arch.go --staged
 fi
 
+# 2b. Middleware completeness & docs sync gate when services, registries, docs, Makefile, or CI are staged
+STAGED_SVC_SYNC="$(git diff --cached --name-only --diff-filter=ACMR -- 'internal/services/' 'cmd/midbox/main.go' 'cmd/midbox/commands.go' 'cmd/midbox/describe.go' 'test/smoke/' 'web/src/workbenches/' 'web/src/components/EngineLogo.tsx' 'web/src/index.css' 'web/src/app/serviceGroups.ts' 'web/src/i18n/messages/metadata.ts' 'README.md' 'README.en.md' 'AGENTS.md' 'DESIGN.md' 'docs/' 'Makefile' '.github/workflows/ci.yml')"
+if [ -n "$STAGED_SVC_SYNC" ]; then
+  go run ./scripts/check-services.go
+fi
+
 # 3. gofmt check on staged .go files
 STAGED_GO="$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')"
 if [ -n "$STAGED_GO" ]; then

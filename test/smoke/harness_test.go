@@ -78,7 +78,7 @@ func buildSmokeRegistry() *core.Registry {
 	return reg
 }
 
-// startEnv boots a clean Supervisor (all 11 middlewares registered) + Console HTTP server
+// startEnv boots a clean Supervisor (all registered middlewares) + Console HTTP server
 // on ephemeral ports using an isolated t.TempDir().
 func startEnv(t *testing.T) *smokeEnv {
 	t.Helper()

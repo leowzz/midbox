@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   harness:
-    name: Harness Gates (Size, Arch, Vet, Cross-Compile)
+    name: Harness Gates (Size, Arch, Services, Vet, Cross-Compile)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -46,6 +46,8 @@ jobs:
         run: make check-size
       - name: Check architectural boundaries
         run: make check-arch
+      - name: Check middleware completeness and docs sync
+        run: make check-services
       - name: Go vet
         run: go vet ./...
       - name: Cross-platform compilation check
@@ -77,20 +79,13 @@ jobs:
           key: ${{ runner.os }}-gocache-unit-v1-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             ${{ runner.os }}-gocache-unit-v1-
-      - name: Cache MidBox native runtimes
-        uses: actions/cache@v6
-        with:
-          path: ~/.midbox/runtimes
-          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go') }}
-          restore-keys: |
-            ${{ runner.os }}-midbox-runtimes-
       - name: Run offline Go unit tests (race)
         run: make test-unit
       - name: Run embedded wire-protocol smoke tests
         run: make smoke-embedded
 
   smoke-native:
-    name: Native Runtime Smoke (PostgreSQL)
+    name: Native Runtime Smoke (PostgreSQL & LiveKit)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -119,11 +114,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.midbox/runtimes
-          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go') }}
+          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go', 'internal/runtime/livekit_catalog.go') }}
           restore-keys: |
             ${{ runner.os }}-midbox-runtimes-
-      - name: Run managed PostgreSQL lifecycle & smoke tests
-        run: MIDBOX_REQUIRE_NATIVE_PG=1 go test -race -v -count=1 ./internal/services/postgres/... ./test/smoke -run 'TestManagedPostgres|TestSmokePostgres'
+      - name: Run managed native runtime lifecycle & smoke tests
+        run: MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v -count=1 ./internal/services/postgres/... ./internal/services/livekit/... ./test/smoke -run 'TestManagedPostgres|TestSmokePostgres|TestSmokeLiveKit'
 
   web:
     name: Web Typecheck & Build
