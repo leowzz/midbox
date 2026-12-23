@@ -71,6 +71,7 @@ var (
 		"livekit":  {},
 		"rabbitmq": {},
 		"nats":     {},
+		"nacos":    {},
 		"otlp":     {},
 		"mysql":    {},
 		"vector":   {},

@@ -14,6 +14,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     livekit: "零 Docker 原生托管 LiveKit WebRTC SFU 服务端，支持 HTTP/WS 信令、ICE/TCP 回环、单端口 UDP Mux、RoomService 实时巡检与 JWT 签发。",
     rabbitmq: "内置 AMQP 0-9-1 Broker，支持 direct/fanout/topic/headers 交换机、持久化队列、QoS 预取、发布确认、死信交换机与 WAL 持久化。",
     nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
+    nacos: "内置 Nacos 2.x 配置中心与服务发现服务端，支持真实配置文件落盘托管、HTTP v1/v2 Open API、gRPC v2 实时推送、长轮询监听、历史回滚与全局快照同步。",
     otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
     mysql: "规划中的内置 MySQL 协议兼容关系型数据库，基于 SQLite WAL 引擎。",
     postgres: "零 Docker 原生托管 PostgreSQL（PG 18 / 17 / 16），支持真实 PG Wire v3 协议与 CoW 毫秒级快照回滚。",
@@ -32,6 +33,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     livekit: "Zero-Docker managed native LiveKit WebRTC SFU server with HTTP/WS signaling, localhost ICE/TCP, single-port UDP mux, RoomService inspector, and JWT minting.",
     rabbitmq: "Embedded AMQP 0-9-1 broker supporting direct/fanout/topic/headers exchanges, durable queues, QoS prefetch, publisher confirms, dead-letter exchanges, and WAL persistence.",
     nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
+    nacos: "Embedded Nacos 2.x config center and service registry with real hosted config files, HTTP v1/v2 Open API, gRPC v2 push, long-polling, revision history, and global world-snapshot support.",
     otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
     mysql: "Planned embedded MySQL wire-compatible relational database backed by SQLite WAL.",
     postgres: "Zero-Docker managed native PostgreSQL (PG 18 / 17 / 16) with real PG Wire v3 protocol and CoW instant snapshot rollback.",
@@ -298,6 +300,28 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       description: "将最近消息原子持久化到 history.jsonl，重启后自动恢复。",
     },
 
+    // Nacos
+    "nacos.grpc_port": {
+      label: "Nacos 2.x gRPC 端口",
+      description: "Nacos 2.x gRPC 监听端口（0 = 自动按 HTTP 端口 + 1000，例如 9848；-1 禁用 gRPC）。",
+    },
+    "nacos.persist": {
+      label: "持久化托管配置文件",
+      description: "将托管配置文件（DataDir/configs）、命名空间、历史版本与持久化服务落盘，参与重启恢复与全局快照。",
+    },
+    "nacos.max_history_per_config": {
+      label: "单配置最大历史版本数",
+      description: "每个配置项保留的修改历史条数上限（5 - 1000）。",
+    },
+    "nacos.heartbeat_timeout_ms": {
+      label: "心跳超时（毫秒）",
+      description: "HTTP 临时实例超过该时长未续约心跳后标记为不健康。",
+    },
+    "nacos.ip_delete_timeout_ms": {
+      label: "实例摘除超时（毫秒）",
+      description: "HTTP 临时实例超过该时长未续约心跳后自动摘除。",
+    },
+
     // OTLP
     "otlp.self_monitor": {
       label: "MidBox 自监控",
@@ -562,6 +586,26 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "livekit.custom_yaml": {
       label: "Custom livekit.yaml",
       description: "Optional YAML snippet deep-merged into generated livekit.yaml (supports nested rtc/room/turn overrides).",
+    },
+    "nacos.grpc_port": {
+      label: "Nacos 2.x gRPC Port",
+      description: "Nacos 2.x gRPC port (0 = auto HTTP port + 1000, e.g. 9848; -1 disables gRPC).",
+    },
+    "nacos.persist": {
+      label: "Persist Hosted Config Files",
+      description: "Persist hosted config files under DataDir/configs, revision history, namespaces, and persistent services across restarts and world snapshots.",
+    },
+    "nacos.max_history_per_config": {
+      label: "Max Revisions per Config",
+      description: "Maximum revision history entries retained per configuration item (5 - 1000).",
+    },
+    "nacos.heartbeat_timeout_ms": {
+      label: "Heartbeat Timeout (ms)",
+      description: "Milliseconds without heartbeat before an HTTP ephemeral instance is marked unhealthy.",
+    },
+    "nacos.ip_delete_timeout_ms": {
+      label: "Instance Evict Timeout (ms)",
+      description: "Milliseconds without heartbeat before an HTTP ephemeral instance is automatically deregistered.",
     },
   },
 };

@@ -117,6 +117,14 @@ class ForkedSlot:
         return self.env().get("NATS_URL", "")
 
     @property
+    def nacos_url(self) -> str:
+        return self.env().get("NACOS_URL", "")
+
+    @property
+    def nacos_server_addr(self) -> str:
+        return self.env().get("NACOS_SERVER_ADDR", "")
+
+    @property
     def llmproxy_url(self) -> str:
         return self.env().get("LLMPROXY_URL", "")
 

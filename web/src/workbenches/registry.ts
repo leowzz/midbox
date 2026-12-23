@@ -34,6 +34,7 @@ const WORKBENCH_REGISTRY: Record<string, LazyWorkbench> = {
   livekit: lazy(() => import("./livekit/LiveKitWorkbench")),
   amqp: lazy(() => import("./amqp/RabbitMQWorkbench")),
   nats: lazy(() => import("./nats/NatsWorkbench")),
+  nacos: lazy(() => import("./nacos/NacosWorkbench")),
   observability: lazy(() => import("./observability/OtlpWorkbench")),
 };
 

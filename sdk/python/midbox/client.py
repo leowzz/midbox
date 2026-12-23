@@ -83,6 +83,21 @@ def _build_env_map(console_url: str, payload: dict[str, Any], services: Iterable
             out.update({"REDIS_URL": f"redis://{host_port}/0", "REDIS_HOST": host, "REDIS_PORT": str(port)})
         elif svc_type == "nats":
             out["NATS_URL"] = f"nats://{host_port}"
+        elif svc_type == "nacos":
+            out.update({
+                "NACOS_HOST": host,
+                "NACOS_PORT": str(port),
+                "NACOS_SERVER_ADDR": host_port,
+                "NACOS_URL": f"http://{host_port}",
+                "NACOS_NAMESPACE": "public",
+            })
+            extra = (svc.get("metrics") or {}).get("extra") or {}
+            running = svc.get("state") == "running"
+            grpc_port = extra.get("grpc_port") if (running and "grpc_port" in extra) else opts.get("grpc_port", 0)
+            if grpc_port in (None, "", 0, "0") and port > 0 and port + 1000 <= 65535:
+                grpc_port = port + 1000
+            if grpc_port not in (None, "", 0, "0") and int(grpc_port) > 0:
+                out["NACOS_GRPC_PORT"] = str(int(grpc_port))
         elif svc_type == "s3":
             ep = f"http://{host_port}"
             out.update(

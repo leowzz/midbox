@@ -23,6 +23,7 @@ import (
 	"github.com/leo/midbox/internal/services/llmproxy"
 	"github.com/leo/midbox/internal/services/mongo"
 	"github.com/leo/midbox/internal/services/mqtt"
+	"github.com/leo/midbox/internal/services/nacos"
 	"github.com/leo/midbox/internal/services/nats"
 	"github.com/leo/midbox/internal/services/otlp"
 	"github.com/leo/midbox/internal/services/postgres"
@@ -68,6 +69,7 @@ func buildSmokeRegistry() *core.Registry {
 	reg.MustRegister(smtp.New)
 	reg.MustRegister(rabbitmq.New)
 	reg.MustRegister(nats.New)
+	reg.MustRegister(nacos.New)
 	reg.MustRegister(otlp.New)
 	reg.MustRegister(postgres.New)
 	reg.MustRegister(livekit.New)

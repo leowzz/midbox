@@ -4,6 +4,7 @@ import {
   Box,
   Cpu,
   Database,
+  FileCode2,
   FileJson2,
   HardDrive,
   Layers,
@@ -121,6 +122,13 @@ const ENGINE_VISUALS: Record<string, EngineVisual> = {
     colorVar: "var(--engine-nats)",
     icon: Send,
     primitiveLabel: "LiveStreamDeck + ResourceTable",
+  },
+  nacos: {
+    shortCode: "NC",
+    navLabel: "Nacos",
+    colorVar: "var(--engine-nacos)",
+    icon: FileCode2,
+    primitiveLabel: "SplitBrowser + ResourceTable",
   },
   otlp: {
     shortCode: "OT",

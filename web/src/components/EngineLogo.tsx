@@ -236,6 +236,20 @@ export function EngineLogo({ type, size = 20, className = "" }: EngineLogoProps)
         </svg>
       );
 
+    case "nacos":
+    case "registry":
+      // Clean Nacos geometric N-ribbon emblem on sky-blue badge
+      return (
+        <svg {...baseProps}>
+          <rect x="3" y="3" width="18" height="18" rx="4.2" fill="#0369A1" />
+          <path
+            d="M7.2 16.5V7.5H9.4L14.6 13.3V7.5H16.8V16.5H14.6L9.4 10.7V16.5H7.2Z"
+            fill="#FFFFFF"
+          />
+          <circle cx="15.7" cy="7.5" r="1.4" fill="#38BDF8" />
+        </svg>
+      );
+
     case "otlp":
     case "observability":
       // OpenTelemetry-inspired dual-tone telescope / telemetry signal mark

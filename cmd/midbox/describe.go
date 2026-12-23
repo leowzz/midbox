@@ -183,6 +183,8 @@ func serviceEnvVarNames(svc string) []string {
 		return []string{"AMQP_URL", "RABBITMQ_URL"}
 	case "nats":
 		return []string{"NATS_URL"}
+	case "nacos":
+		return []string{"NACOS_HOST", "NACOS_PORT", "NACOS_SERVER_ADDR", "NACOS_URL", "NACOS_NAMESPACE", "NACOS_GRPC_PORT"}
 	case "otlp":
 		return []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL"}
 	case "postgres":
@@ -206,6 +208,10 @@ func serviceShortcuts(svc string) []string {
 		return []string{
 			"midbox inspect livekit <overview|rooms|room.create|room.delete|participants|token.mint|runtime.status|seed_demo>",
 			"midbox runtime <list|status|install|import|remove> livekit [--version 1]",
+		}
+	case "nacos":
+		return []string{
+			"midbox inspect nacos <overview|namespaces|configs|config.get|config.publish|config.history|config.rollback|services|instance.register|seed_demo>",
 		}
 	case "otlp":
 		return []string{"midbox otlp [summary|traces|trace <id>|metrics|logs|clear]"}
@@ -350,6 +356,28 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "token.mint", Params: []string{"room", "identity", "name", "ttl_sec", "can_publish", "can_subscribe", "can_publish_data", "room_admin"}, Summary: "Mint a signed HS256 LiveKit participant access JWT"},
 			{Action: "runtime.status", Summary: "Show resolved and cached managed LiveKit runtimes (online or offline)"},
 			{Action: "seed_demo", Summary: "Create sample voice-lobby and agent-debug rooms"},
+		}
+	case "nacos":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "Nacos HTTP/gRPC ports, hosted configs dir, and namespace/config/service counts"},
+			{Action: "namespaces", Summary: "List namespaces with config and service counts"},
+			{Action: "namespace.create", Params: []string{"namespace", "name", "desc"}, Summary: "Create a custom namespace"},
+			{Action: "namespace.update", Params: []string{"namespace", "name", "desc"}, Summary: "Update namespace metadata"},
+			{Action: "namespace.delete", Params: []string{"namespace"}, Summary: "Delete a custom namespace and its configs"},
+			{Action: "configs", Params: []string{"namespace", "group", "q", "limit", "offset"}, Summary: "List hosted configuration files"},
+			{Action: "config.get", Params: []string{"namespace", "group", "data_id"}, Summary: "Read hosted config content, on-disk path, MD5, and recent history"},
+			{Action: "config.publish", Params: []string{"namespace", "group", "data_id", "content", "type", "desc", "app_name", "tags"}, Summary: "Create or update a hosted config file and notify subscribers"},
+			{Action: "config.delete", Params: []string{"namespace", "group", "data_id"}, Summary: "Delete a hosted config file"},
+			{Action: "config.history", Params: []string{"namespace", "group", "data_id", "limit"}, Summary: "List revision history for a config"},
+			{Action: "config.rollback", Params: []string{"nid"}, Summary: "Rollback a config to a historical revision nid"},
+			{Action: "services", Params: []string{"namespace", "group", "q", "limit"}, Summary: "List registered naming services"},
+			{Action: "service.get", Params: []string{"namespace", "group", "service_name"}, Summary: "Inspect a service and its instances"},
+			{Action: "service.delete", Params: []string{"namespace", "group", "service_name", "force"}, Summary: "Delete a naming service"},
+			{Action: "instance.register", Params: []string{"namespace", "group", "service_name", "ip", "port", "weight", "healthy", "enabled", "ephemeral", "cluster", "metadata"}, Summary: "Register a service instance"},
+			{Action: "instance.update", Params: []string{"namespace", "group", "service_name", "ip", "port", "weight", "healthy", "enabled", "cluster", "metadata"}, Summary: "Update an existing instance"},
+			{Action: "instance.deregister", Params: []string{"namespace", "group", "service_name", "ip", "port", "cluster"}, Summary: "Deregister a service instance"},
+			{Action: "seed_demo", Summary: "Seed demo namespaces, hosted config files, history, and naming services"},
+			{Action: "clear", Summary: "Clear all custom namespaces, configs, history, and services"},
 		}
 	case "rabbitmq":
 		return []inspectActionDesc{

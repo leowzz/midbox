@@ -38,6 +38,7 @@ const TYPE_PRIORITY: Record<string, number> = {
   smtp: 41,
   webhook: 42,
   llmproxy: 43,
+  nacos: 44,
 };
 
 function resolveGroupId(category: string): ServiceGroupId {

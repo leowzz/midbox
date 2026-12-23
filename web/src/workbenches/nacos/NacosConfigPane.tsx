@@ -1,0 +1,345 @@
+import { useEffect, useState } from "react";
+import {
+  Copy,
+  FileCode2,
+  FolderOpen,
+  History,
+  RotateCcw,
+  Save,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import { Button, SlideDrawer } from "@/components/ui";
+import { useI18n, useScopedT } from "@/i18n";
+import { nacosMessages } from "@/i18n/workbenches/nacos";
+import type { NacosConfigDetail, NacosConfigHistory } from "./types";
+
+const CONFIG_TYPES = ["yaml", "json", "properties", "toml", "xml", "html", "text"] as const;
+
+interface NacosConfigHeaderProps {
+  detail: NacosConfigDetail | null;
+  dirty: boolean;
+  saving: boolean;
+  onSave: () => void;
+  onDiscard: () => void;
+  onOpenHistory: () => void;
+  onCopy: (text: string) => void;
+  onRequestDelete: (group: string, dataId: string) => void;
+}
+
+export function NacosConfigHeader({
+  detail,
+  dirty,
+  saving,
+  onSave,
+  onDiscard,
+  onOpenHistory,
+  onCopy,
+  onRequestDelete,
+}: NacosConfigHeaderProps) {
+  const nt = useScopedT(nacosMessages);
+  if (!detail) {
+    return <span className="text-[12.5px] text-faint">{nt("empty.selectConfig")}</span>;
+  }
+  const cfg = detail.config;
+  return (
+    <div className="flex items-center justify-between gap-2 w-full flex-wrap">
+      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <FileCode2 className="w-4 h-4 text-muted shrink-0" />
+        <span className="font-mono text-[13px] font-semibold text-ink truncate">
+          {cfg.data_id}
+        </span>
+        <span className="px-1.5 py-0.5 rounded bg-subtle border border-line font-mono text-[11px] text-muted">
+          {cfg.group}
+        </span>
+        <span className="px-1.5 py-0.5 rounded bg-subtle border border-line font-mono text-[10.5px] uppercase text-ink">
+          {cfg.type}
+        </span>
+        {dirty && (
+          <span className="px-1.5 py-0.5 rounded bg-amber-soft text-amber text-[11px] font-medium">
+            {nt("cfg.unsaved")}
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-1.5 flex-wrap">
+        {dirty && (
+          <Button size="xs" onClick={onDiscard} disabled={saving}>
+            <Undo2 className="w-3 h-3" />
+            <span>{nt("btn.discard")}</span>
+          </Button>
+        )}
+        <Button size="xs" variant="primary" onClick={onSave} disabled={!dirty || saving}>
+          <Save className="w-3 h-3" />
+          <span>{nt("btn.savePublish")}</span>
+        </Button>
+        <Button size="xs" onClick={onOpenHistory}>
+          <History className="w-3 h-3" />
+          <span>
+            {nt("btn.history")} ({detail.history_count})
+          </span>
+        </Button>
+        <Button size="xs" onClick={() => onCopy(cfg.content)}>
+          <Copy className="w-3 h-3" />
+          <span>{nt("btn.copyContent")}</span>
+        </Button>
+        <Button
+          size="xs"
+          variant="danger"
+          onClick={() => onRequestDelete(cfg.group, cfg.data_id)}
+        >
+          <Trash2 className="w-3 h-3" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+interface NacosConfigBodyProps {
+  detail: NacosConfigDetail | null;
+  loading: boolean;
+  content: string;
+  cfgType: string;
+  desc: string;
+  appName: string;
+  tags: string;
+  onContentChange: (v: string) => void;
+  onTypeChange: (v: string) => void;
+  onDescChange: (v: string) => void;
+  onAppNameChange: (v: string) => void;
+  onTagsChange: (v: string) => void;
+  onCopy: (text: string) => void;
+}
+
+export function NacosConfigBody({
+  detail,
+  loading,
+  content,
+  cfgType,
+  desc,
+  appName,
+  tags,
+  onContentChange,
+  onTypeChange,
+  onDescChange,
+  onAppNameChange,
+  onTagsChange,
+  onCopy,
+}: NacosConfigBodyProps) {
+  const nt = useScopedT(nacosMessages);
+  if (loading && !detail) {
+    return <div className="p-6 text-[13px] text-muted">Loading...</div>;
+  }
+  if (!detail) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-8 text-[13px] text-faint text-center">
+        {nt("empty.selectConfig")}
+      </div>
+    );
+  }
+  const cfg = detail.config;
+  return (
+    <div className="flex flex-col gap-3 h-full min-h-0">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 bg-subtle border border-line rounded-[8px] p-2.5">
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-muted">{nt("cfg.format")}</span>
+          <select
+            value={cfgType}
+            onChange={(e) => onTypeChange(e.target.value)}
+            className="field-input h-7 !py-0 font-mono text-[12px]"
+          >
+            {CONFIG_TYPES.map((ct) => (
+              <option key={ct} value={ct}>
+                {ct}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-muted">{nt("cfg.appName")}</span>
+          <input
+            value={appName}
+            onChange={(e) => onAppNameChange(e.target.value)}
+            placeholder="my-service"
+            className="field-input h-7 !py-0 font-mono text-[12px]"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-muted">{nt("cfg.tags")}</span>
+          <input
+            value={tags}
+            onChange={(e) => onTagsChange(e.target.value)}
+            placeholder="core,runtime"
+            className="field-input h-7 !py-0 font-mono text-[12px]"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-muted">{nt("cfg.desc")}</span>
+          <input
+            value={desc}
+            onChange={(e) => onDescChange(e.target.value)}
+            placeholder="Config description"
+            className="field-input h-7 !py-0 text-[12px]"
+          />
+        </label>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 flex-wrap text-[11.5px] font-mono text-muted px-0.5">
+        <div className="flex items-center gap-3 flex-wrap min-w-0">
+          <span>
+            {nt("cfg.md5")}: <strong className="text-ink">{cfg.md5}</strong>
+          </span>
+          {detail.file_path && (
+            <button
+              type="button"
+              onClick={() => onCopy(detail.file_path)}
+              title={nt("btn.copyPath")}
+              className="inline-flex items-center gap-1 text-muted hover:text-ink cursor-pointer bg-transparent border-0 p-0 max-w-full truncate"
+            >
+              <FolderOpen className="w-3 h-3 shrink-0" />
+              <span className="truncate">{detail.file_path}</span>
+            </button>
+          )}
+        </div>
+        <span className="text-faint tnum">
+          {new Date(cfg.updated_at).toLocaleString()}
+        </span>
+      </div>
+
+      <textarea
+        value={content}
+        onChange={(e) => onContentChange(e.target.value)}
+        spellCheck={false}
+        className="flex-1 min-h-[300px] w-full resize-none rounded-[8px] border border-line bg-code p-3.5 font-mono text-[12.5px] leading-[1.55] text-ink focus:outline-none focus:border-line-strong"
+      />
+    </div>
+  );
+}
+
+interface NacosHistoryDrawerProps {
+  open: boolean;
+  detail: NacosConfigDetail | null;
+  onRollback: (nid: number) => Promise<void>;
+  onClose: () => void;
+}
+
+export function NacosHistoryDrawer({
+  open,
+  detail,
+  onRollback,
+  onClose,
+}: NacosHistoryDrawerProps) {
+  const { t } = useI18n();
+  const nt = useScopedT(nacosMessages);
+  const [selected, setSelected] = useState<NacosConfigHistory | null>(null);
+  const [rolling, setRolling] = useState(false);
+
+  const history = detail?.history ?? [];
+
+  useEffect(() => {
+    if (open) {
+      setSelected(history[0] ?? null);
+    }
+  }, [open, detail?.config.md5]);
+
+  const opLabel = (op: string) => {
+    if (op === "I") return nt("cfg.opInsert");
+    if (op === "D") return nt("cfg.opDelete");
+    return nt("cfg.opUpdate");
+  };
+
+  const handleRollback = async (nid: number) => {
+    setRolling(true);
+    try {
+      await onRollback(nid);
+      onClose();
+    } finally {
+      setRolling(false);
+    }
+  };
+
+  return (
+    <SlideDrawer
+      open={open}
+      title={nt("cfg.historyTitle")}
+      subtitle={
+        detail
+          ? nt("cfg.historySubtitle", {
+              group: detail.config.group,
+              dataId: detail.config.data_id,
+            })
+          : ""
+      }
+      size="lg"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.close")}</Button>
+          {selected && (
+            <Button
+              variant="primary"
+              disabled={rolling}
+              onClick={() => void handleRollback(selected.id)}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{nt("btn.rollback")}</span>
+            </Button>
+          )}
+        </>
+      }
+    >
+      {history.length === 0 ? (
+        <div className="text-[13px] text-muted py-6 text-center">{nt("empty.history")}</div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5 max-h-[220px] overflow-y-auto pr-1">
+            {history.map((h) => {
+              const active = selected?.id === h.id;
+              return (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => setSelected(h)}
+                  className={`w-full text-left px-3 py-2 rounded-[8px] border transition-colors cursor-pointer ${
+                    active
+                      ? "border-accent bg-subtle"
+                      : "border-line bg-surface hover:bg-hover"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-mono text-[12px]">
+                      <span className="font-semibold text-ink">#{h.id}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-subtle border border-line text-[10.5px]">
+                        {opLabel(h.op_type)}
+                      </span>
+                      <span className="text-faint">{h.md5.slice(0, 10)}</span>
+                    </div>
+                    <span className="text-[11px] font-mono text-muted tnum">
+                      {new Date(h.created_at).toLocaleString()}
+                    </span>
+                  </div>
+                  {(h.src_user || h.src_ip) && (
+                    <div className="text-[11px] text-faint font-mono mt-0.5">
+                      {h.src_user || "client"} @ {h.src_ip || "127.0.0.1"}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {selected && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[11.5px] font-mono text-muted">
+                <span>
+                  #{selected.id} · {selected.type} · md5:{selected.md5}
+                </span>
+              </div>
+              <pre className="m-0 p-3 rounded-[8px] border border-line bg-code font-mono text-[12px] leading-[1.5] overflow-auto max-h-[340px] whitespace-pre-wrap break-words text-ink">
+                {selected.content}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </SlideDrawer>
+  );
+}

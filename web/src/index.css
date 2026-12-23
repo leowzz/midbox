@@ -55,6 +55,7 @@
   --engine-livekit: #1d4ed8;
   --engine-rabbitmq: #c2410c;
   --engine-nats: #0284c7;
+  --engine-nacos: #0369a1;
   --engine-otlp: #4f46e5;
   --engine-vector: #db2777;
   --engine-default: #52525b;
@@ -130,6 +131,7 @@
   --engine-livekit: #60a5fa;
   --engine-rabbitmq: #ff7833;
   --engine-nats: #38bdf8;
+  --engine-nacos: #38bdf8;
   --engine-otlp: #818cf8;
   --engine-vector: #f472b6;
   --engine-default: #a1a1aa;

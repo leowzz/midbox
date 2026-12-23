@@ -621,6 +621,22 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 		return []envEntry{
 			{Key: "NATS_URL", Value: "nats://" + hostPort},
 		}
+	case "nacos":
+		entries := []envEntry{
+			{Key: "NACOS_HOST", Value: host},
+			{Key: "NACOS_PORT", Value: portStr},
+			{Key: "NACOS_SERVER_ADDR", Value: hostPort},
+			{Key: "NACOS_URL", Value: "http://" + hostPort},
+			{Key: "NACOS_NAMESPACE", Value: "public"},
+		}
+		grpcPort := livePortFromMetricsOrOpt(svc, "grpc_port", "grpc_port", 0)
+		if grpcPort == 0 && port > 0 && port+1000 <= 65535 {
+			grpcPort = port + 1000
+		}
+		if grpcPort > 0 {
+			entries = append(entries, envEntry{Key: "NACOS_GRPC_PORT", Value: strconv.Itoa(grpcPort)})
+		}
+		return entries
 	case "otlp":
 		return []envEntry{
 			{Key: "OTEL_EXPORTER_OTLP_ENDPOINT", Value: "http://" + hostPort},

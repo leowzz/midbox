@@ -35,6 +35,7 @@
 | **PostgreSQL**（`postgres`） | PostgreSQL 16 / 17 / 18（托管原生） | `:5432` | PG Wire v3（明文 + `SSLRequest` TLS） | 原生 PGDATA + CoW 快照（APFS/reflink） | `psql`、`pgx`、`lib/pq`、`psycopg`、`pg`、JDBC | 100% 原生 SQL/JSONB/事务/外键/索引 + `trust` 零鉴权 + 同端口 SSL/TLS + 亚秒级 CoW 快照与回滚（`clean`/`_last`）；单节点开发态，需本地或自动缓存 PG 运行时 |
 | **Webhook Catcher**（`webhook`） | Webhook.site / RequestBin / Beeceptor | `:9789` | HTTP/1.1 & HTTPS | `bodies/*.bin` + `index.jsonl` + `rules.json` + `targets.json` | `curl`、`fetch`、`net/http`、`requests`、`midbox webhook` | 零配置全量捕获、路径规则（状态码/延迟/`fail_first_n`/Challenge 回显）、持久化 Targets 路径映射与自动转发、签名诊断、一键重放与 `webhook wait`；无公网隧道与重型脚本编排 |
 | **LLM Replay Proxy**（`llmproxy`） | VCR / Hoverfly / WireMock（LLM 录放） | `:20490` | HTTP/1.1 & HTTPS & WS / WSS（RFC 6455） | `cassettes/<sha256>.json` | OpenAI / Anthropic / Gemini SDK、`curl`、标准 WS 客户端 | 协议无关透传（`/v1/chat/completions`、`/v1/responses`、`/v1/messages` 等）、32 KiB 零缓冲 SSE 流式透传、WS 双向帧录放与离线逐轮回放、自动凭据脱敏、`auto/record/replay` 热切；不做模糊语义匹配、gRPC 双向流与生产路由限流 |
+| **Nacos**（`nacos`） | Apache Nacos 2.4 | `:8848`（HTTP）<br>`:9848`（gRPC） | Nacos HTTP v1/v2 + gRPC v2（h2c/TLS） | 真实托管配置文件（`configs/`）+ JSONL 历史 | `nacos-sdk-go/v2`、Spring Cloud Alibaba、`nacos-sdk-python`、`curl` | 真实明文配置文件落盘托管、命名空间 CRUD、历史版本与回滚、HTTP 长轮询、Nacos 2.x gRPC 双向流实时推送、服务发现/心跳与全局世界快照 Diff/Canary/Fork 集成；单节点开发态，无集群 Raft 与鉴权 ACL |
 
 ### 全局通用边界
 
@@ -286,6 +287,24 @@
 | **凭据脱敏与世界快照联动** | 敏感头自动打码、随快照/Fork 隔离复制 | **✅ 已支持** | ✅ 落盘前自动将 `Authorization`、`Proxy-Authorization`、`X-Api-Key`、`Api-Key`、`Cookie`、`Set-Cookie` 及自定义 `redact_headers` 替换为 `[REDACTED]`（不写入明文密钥）；Cassette 存于 `<DataDir>/cassettes/`，自动纳入 `midbox snapshot world`、`ns fork`、`snapshot export/import` 与 `diff` |
 | **文件上传（`multipart/form-data`）回放** | Whisper 语音转写、`/v1/files` 上传 | **🟡 部分支持** | ✅ 在线透传与录制可正常工作<br>❌ 客户端每次随机生成的 `multipart boundary` 会导致非 JSON 请求体原始字节哈希变化，再次请求时回放容易 miss |
 | **高级路由、模糊匹配与 gRPC** | 语义/模板模糊命中、多上游负载均衡、限流计费、HTTP/2 双向 gRPC | **❌ 不支持** | 刻意不做生产 LLM 网关能力：每实例单 `upstream_url`，仅做精确规范化 SHA-256 命中，不支持 HTTP/2 gRPC 双向流、语义相似匹配、密钥池轮询与生产级限流计费 |
+
+---
+
+## 14. Nacos
+
+- **服务标识与对标**：`nacos` · 对标 Apache Nacos 2.x（Config Center & Service Discovery） · 默认 `127.0.0.1:8848`（HTTP/HTTPS 同端口自动 TLS）与 `127.0.0.1:9848`（Nacos 2.x gRPC `h2c` & `h2` TLS，自动按 `HTTP 端口 + 1000` 绑定）
+- **配置参数（`Options`）**：`grpc_port`（int，默认 `0` 表示自动 `HTTP 端口 + 1000`，`-1` 禁用 gRPC，正数严格绑定）、`persist`（bool，默认 `true`）、`max_history_per_config`（int `5-1000`，默认 `50`）、`heartbeat_timeout_ms`（int，默认 `15000`）、`ip_delete_timeout_ms`（int，默认 `30000`）
+- **环境变量导出**：`NACOS_HOST`、`NACOS_PORT`、`NACOS_SERVER_ADDR`、`NACOS_URL`、`NACOS_NAMESPACE`、`NACOS_GRPC_PORT`
+- **控制台工作台（`nacos`）**：配置管理（`SplitBrowser` + 命名空间/分组筛选 + 在线编辑发布 + 历史版本与一键回滚 + 托管文件路径复制）、服务发现（服务列表 + 实例抽屉启停/健康切换/注册/摘除）、命名空间管理与 Quick Start（`seed_demo`、`curl`/Go/Spring Cloud Alibaba/Python/CLI 快照示例）
+
+| 能力模块 | 官方 Nacos 2.x 能力 | 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **配置中心（HTTP v1 / v2）** | 配置发布/查询/删除、模糊/精确检索、CAS `md5`、HTTP 长轮询、历史版本 | **✅ 已支持** | ✅ 完整支持 `/nacos/v1/cs/configs`（含 `search=accurate\|blur`、`Content-MD5`/`Config-Type` 响应头、CAS `md5` 冲突返 `409`）、`/nacos/v1/cs/configs/listener`（阻塞长轮询与发布实时唤醒）、`/nacos/v1/cs/history` 与 `/previous`，以及 `/nacos/v2/cs/config`、`/v2/cs/history*`；同时兼容省略 `/nacos` 前缀路径 |
+| **真实配置文件托管** | 仅存内嵌 Derby / MySQL 表 | **✅ 已支持** | ✅ 每个配置均原子落盘为明文文件 `<DataDir>/configs/<namespace>/<group>/<dataId>`，并配合 `<DataDir>/meta/` 索引与 `history.jsonl`；重启时直接读取磁盘文件并重算 MD5，且自动发现手工放入 `<DataDir>/configs/` 的新文件 |
+| **Nacos 2.x gRPC（`:9848`）** | `/Request/request` 与 `/BiRequestStream/requestBiStream` 实时推送 | **✅ 已支持** | ✅ 纯 Go 零外部依赖实现 Nacos 2.x `Payload` Protobuf 与 HTTP/2 `h2c`/TLS 双向流：支持 `ServerCheckRequest`、`HealthCheckRequest`、`ConnectionSetupRequest`、`ConfigQuery/Publish/Remove/BatchListenRequest`（双向流主动推送 `ConfigChangeNotifyRequest`）、`Instance/BatchInstance/PersistentInstanceRequest`、`SubscribeService/ServiceQuery/ServiceListRequest`（主动推送 `NotifySubscriberRequest`），连接断开自动摘除该连接注册的临时实例 |
+| **服务发现（HTTP v1 / v2）** | 实例注册/更新/摘除/查询、心跳续约与超时淘汰、服务 CRUD | **✅ 已支持** | ✅ 支持 `/nacos/v1/ns/instance*`、`/v1/ns/instance/beat`（含 `lightBeatEnabled` 与自动重注册）、`/v1/ns/service*`、`/v1/ns/catalog/*`、`/v1/ns/health/instance` 及 `/nacos/v2/ns/*`；自动拆分 `GROUP@@serviceName` 写法；后台定时标记超时临时实例不健康并摘除 |
+| **命名空间与认证** | Namespace CRUD、登录 Token、RBAC/ACL | **🟡 宽松直通** | ✅ 完整支持 `public` 与自定义命名空间（v1/v2 CRUD）；零鉴权放行任意凭据，`/nacos/v1/auth/login`、`/v1/auth/users/login`、`/v3/auth/user/login` 均签发开发态 Token<br>❌ 不做真实密码、RBAC/ACL 校验与 Beta/灰度发布 |
+| **全局世界快照联动** | 跨存储一致性快照、配置级 Diff、Canary 扫描与命名空间 Fork | **✅ 已支持** | ✅ 实现 `core.StateDigestProvider` 与 `core.CanaryScanner`：`midbox snapshot create/apply/export/import` 与 `ns fork` 自动 CoW 克隆并原子回滚所有托管配置文件、命名空间、历史版本与持久化服务；`midbox diff` 精确报告新增/删除/修改的配置键；`midbox canary` 扫描全部配置与服务元数据 |
 
 ---
 
