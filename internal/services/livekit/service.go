@@ -217,8 +217,13 @@ func (s *Service) Start(ctx context.Context, opts core.StartOptions) error {
 	forceTCP := optBool(opts.Options, "rtc_force_tcp", false)
 	customYAML := optString(opts.Options, "custom_yaml", "")
 
-	tcpPortOpt, tcpExplicit := optIntExplicit(opts.Options, "rtc_tcp_port", defaultLKTCPPort)
-	udpPortOpt, udpExplicit := optIntExplicit(opts.Options, "rtc_udp_port", defaultLKUDPPort)
+	tcpPortOpt, tcpPresent := optIntExplicit(opts.Options, "rtc_tcp_port", defaultLKTCPPort)
+	udpPortOpt, udpPresent := optIntExplicit(opts.Options, "rtc_udp_port", defaultLKUDPPort)
+	// Supervisor merges OptionSpec defaults into opts.Options, so default values must
+	// remain auto-shiftable when HTTP port auto-increments (e.g. 7880 -> 7881) or another
+	// LiveKit instance already holds 7881/7882.
+	tcpExplicit := tcpPresent && tcpPortOpt != defaultLKTCPPort
+	udpExplicit := udpPresent && udpPortOpt != defaultLKUDPPort
 
 	tcpPort, err := resolveSecondaryTCPPort(opts.Host, tcpPortOpt, opts.Port, tcpExplicit)
 	if err != nil {

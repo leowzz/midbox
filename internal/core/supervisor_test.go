@@ -582,3 +582,78 @@ func TestInspectServiceDelegatesOfflineInspectorWhenStopped(t *testing.T) {
 		t.Fatalf("expected offline inspect with updated version 17, got %+v err=%v", afterRes, err)
 	}
 }
+
+type stubDefaultPortService struct {
+	defaultPort int
+	ln          net.Listener
+}
+
+func (s *stubDefaultPortService) Meta() core.ServiceMeta {
+	return core.ServiceMeta{
+		Type:        "stubkv",
+		DisplayName: "Stub KV",
+		Category:    "cache",
+		DefaultHost: "127.0.0.1",
+		DefaultPort: s.defaultPort,
+	}
+}
+
+func (s *stubDefaultPortService) Start(_ context.Context, opts core.StartOptions) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)))
+	if err != nil {
+		return err
+	}
+	s.ln = ln
+	return nil
+}
+
+func (s *stubDefaultPortService) Stop(_ context.Context) error {
+	if s.ln != nil {
+		err := s.ln.Close()
+		s.ln = nil
+		return err
+	}
+	return nil
+}
+
+func (s *stubDefaultPortService) Metrics() core.ServiceMetrics { return core.ServiceMetrics{} }
+
+func TestDefaultPortAutoIncrementsForEmbeddedServices(t *testing.T) {
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	defer blocker.Close()
+	blockedDefaultPort := blocker.Addr().(*net.TCPAddr).Port
+
+	cfgMgr, err := config.Load(filepath.Join(t.TempDir(), "midbox.json"))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	// Simulate an existing saved default.json entry still pointing at DefaultPort.
+	if err := cfgMgr.Update(func(c *config.Config) error {
+		p := c.Projects["default"]
+		p.Services["stubkv"] = config.ServiceConfig{
+			Enabled: true,
+			Host:    "127.0.0.1",
+			Port:    blockedDefaultPort,
+		}
+		c.Projects["default"] = p
+		return nil
+	}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	reg := core.NewRegistry()
+	reg.MustRegister(func() core.Service { return &stubDefaultPortService{defaultPort: blockedDefaultPort} })
+	sup := core.NewSupervisor(cfgMgr, reg, nil, "test")
+	defer sup.Shutdown(context.Background())
+
+	if err := sup.StartService(context.Background(), "default", "stubkv"); err != nil {
+		t.Fatalf("expected stubkv on occupied default port %d to auto-increment, got err: %v", blockedDefaultPort, err)
+	}
+	svcs, _ := sup.ListServices("default")
+	if len(svcs) != 1 || svcs[0].State != core.StateRunning || svcs[0].Port == blockedDefaultPort {
+		t.Fatalf("expected stubkv running on incremented port != %d, got %+v", blockedDefaultPort, svcs)
+	}
+}

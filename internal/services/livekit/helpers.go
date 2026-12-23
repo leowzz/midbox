@@ -24,6 +24,8 @@ func normalizeLogLevel(raw string) string {
 	}
 }
 
+const secondaryPortScanLimit = 64
+
 func resolveSecondaryTCPPort(host string, requested, httpPort int, explicit bool) (int, error) {
 	if requested < 0 || requested > 65535 {
 		return 0, fmt.Errorf("invalid rtc_tcp_port %d (must be 0..65535)", requested)
@@ -31,17 +33,26 @@ func resolveSecondaryTCPPort(host string, requested, httpPort int, explicit bool
 	if requested == 0 {
 		return 0, nil
 	}
-	if requested == httpPort {
-		if explicit {
-			return 0, fmt.Errorf("rtc_tcp_port %d conflicts with LiveKit HTTP port", requested)
-		}
-		return allocFreeTCPPort(host)
-	}
-	if isTCPPortAvailable(host, requested) {
+	if requested != httpPort && isTCPPortAvailable(host, requested) {
 		return requested, nil
 	}
 	if explicit {
+		if requested == httpPort {
+			return 0, fmt.Errorf("rtc_tcp_port %d conflicts with LiveKit HTTP port", requested)
+		}
 		return 0, fmt.Errorf("rtc_tcp_port %d is already in use", requested)
+	}
+	for step := 1; step <= secondaryPortScanLimit; step++ {
+		cand := requested + step
+		if cand > 65535 {
+			break
+		}
+		if cand == httpPort {
+			continue
+		}
+		if isTCPPortAvailable(host, cand) {
+			return cand, nil
+		}
 	}
 	return allocFreeTCPPort(host)
 }
@@ -58,6 +69,15 @@ func resolveSecondaryUDPPort(host string, requested int, explicit bool) (int, er
 	}
 	if explicit {
 		return 0, fmt.Errorf("rtc_udp_port %d is already in use", requested)
+	}
+	for step := 1; step <= secondaryPortScanLimit; step++ {
+		cand := requested + step
+		if cand > 65535 {
+			break
+		}
+		if isUDPPortAvailable(host, cand) {
+			return cand, nil
+		}
 	}
 	return allocFreeUDPPort(host)
 }

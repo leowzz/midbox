@@ -264,6 +264,9 @@ func (s *Supervisor) AllocateAvailablePorts(project string, extraReservedPorts .
 
 // shouldAutoIncrementOnStart reports whether a service should automatically increment
 // its port when its target port is unavailable at StartService time.
-func shouldAutoIncrementOnStart(meta ServiceMeta, hasExplicitCfg bool) bool {
-	return !hasExplicitCfg || meta.AutoIncrementPortOnConflict
+// Any service without explicit config, still on its default port, or explicitly opting
+// into AutoIncrementPortOnConflict will step forward to the next free port automatically,
+// while user-customized non-default ports preserve strict collision reporting.
+func shouldAutoIncrementOnStart(meta ServiceMeta, hasExplicitCfg bool, configuredPort int) bool {
+	return !hasExplicitCfg || configuredPort <= 0 || configuredPort == meta.DefaultPort || meta.AutoIncrementPortOnConflict
 }

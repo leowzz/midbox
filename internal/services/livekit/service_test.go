@@ -194,3 +194,18 @@ func TestInspectOfflineOverview(t *testing.T) {
 		t.Fatalf("unexpected offline overview: %+v", res)
 	}
 }
+
+func TestResolveSecondaryTCPPortAutoShiftsDefaultOnHTTPCollision(t *testing.T) {
+	// Simulate HTTP port auto-incrementing to 7881 while default rtc_tcp_port is 7881 (explicit=false).
+	p, err := resolveSecondaryTCPPort("127.0.0.1", defaultLKTCPPort, defaultLKTCPPort, false)
+	if err != nil {
+		t.Fatalf("expected auto-shift when default rtc_tcp_port collides with HTTP port, got err: %v", err)
+	}
+	if p == defaultLKTCPPort || p <= 0 {
+		t.Fatalf("expected shifted tcp port != %d, got %d", defaultLKTCPPort, p)
+	}
+	// Explicit non-default custom port matching HTTP port must still fail fast.
+	if _, err := resolveSecondaryTCPPort("127.0.0.1", 28881, 28881, true); err == nil {
+		t.Fatalf("expected error when explicit custom rtc_tcp_port conflicts with HTTP port")
+	}
+}
