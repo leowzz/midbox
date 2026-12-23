@@ -6,7 +6,7 @@
 
 **A single-binary Go executable bundling 15 real wire-protocol middlewares and a unified web console — replace your local and CI Docker middleware stack with one binary.**
 
-**19.4 MiB Single Binary (Zero CGO)** · **13 Embedded Pure-Go Engines + 2 Managed Native Engines (PostgreSQL & LiveKit)** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace & World Snapshots** · **Agent-Friendly CLI / MCP**
+**Single Go Binary (Zero CGO)** · **13 Embedded Pure-Go Engines + 2 Managed Native Engines (PostgreSQL & LiveKit)** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace & World Snapshots** · **Agent-Friendly CLI / MCP**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox Unified Console and Self-Monitoring Dashboard" width="100%" />
@@ -183,7 +183,7 @@ docs/                       Compatibility matrix, benchmarks, PostgreSQL guide &
 | Document | Summary |
 | :--- | :--- |
 | [**Compatibility Matrix (`docs/compatibility.md`)**](./docs/compatibility.md) | Engine-by-engine comparison across all 15 middlewares: protocol versions, options, workbenches, and unsupported-feature errors (Chinese) |
-| [**Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) | 19.4 MiB single-binary cold/warm startup, OS RSS measurements, 15-engine microbenchmarks, wire-protocol load tests & sizing guide (Chinese) |
+| [**Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) | Single-binary footprint, cold/warm startup, OS RSS measurements, 15-engine microbenchmarks, wire-protocol load tests & sizing guide (Chinese) |
 | [**PostgreSQL Runtime & Snapshots (`docs/postgres.md`)**](./docs/postgres.md) | PG 16/17/18 4-tier runtime resolution, offline import, CoW instant rollback & multi-namespace auto-port increment (Chinese) |
 | [**Smoke Testing Spec (`docs/smoke-testing.md`)**](./docs/smoke-testing.md) | 4-layer verification gates, per-engine E2E coverage matrix & onboarding checklist for new engines (Chinese) |
 

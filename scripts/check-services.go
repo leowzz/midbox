@@ -278,37 +278,24 @@ func main() {
 	checkCount("docs/smoke-testing.md", smokeMD, `全部\s+(\d+)\s+个纯 Go 内置引擎`, "embedded smoke count", embeddedCount)
 	checkCount("DESIGN.md", designMD, `统一承载\s+(\d+)\s+款内置中间件引擎`, "design doc engine count", total)
 
-	// 7. Cross-doc binary size consistency (MiB) + optional live binary check
-	binSizeDocs := map[string]string{
-		"README.md":          readmeZH,
-		"README.en.md":       readmeEN,
-		"docs/benchmarks.md": benchMD,
-	}
+	// 7. Single-binary size check in docs/benchmarks.md (+ optional live binary drift check)
 	mibRe := regexp.MustCompile(`(\d+(?:\.\d+)?)\s*MiB`)
-	docMiBs := make(map[string]string)
-	for path, content := range binSizeDocs {
-		if m := mibRe.FindStringSubmatch(content); len(m) >= 2 {
-			docMiBs[path] = m[1]
-		} else if content != "" {
-			addV("docs-binsize", path, "missing single-binary MiB size figure")
-		}
-	}
-	if refVal, ok := docMiBs["docs/benchmarks.md"]; ok {
-		for _, p := range []string{"README.md", "README.en.md"} {
-			if v, exists := docMiBs[p]; exists && v != refVal {
-				addV("docs-binsize", p, "documented binary size %s MiB disagrees with docs/benchmarks.md (%s MiB)", v, refVal)
-			}
-		}
-		if fi, err := os.Stat(filepath.Join(*root, "dist", "midbox")); err == nil && !fi.IsDir() {
-			actualMiB := float64(fi.Size()) / (1024 * 1024)
-			if docNum, err := strconv.ParseFloat(refVal, 64); err == nil {
-				diff := math.Abs(actualMiB - docNum)
-				if diff > 1.0 {
-					msg := fmt.Sprintf("dist/midbox is %.1f MiB (%d bytes) vs documented %s MiB (delta %.1f MiB > 1.0 MiB)", actualMiB, fi.Size(), refVal, diff)
-					if *checkBinary {
-						addV("docs-binsize", "docs/benchmarks.md", "%s", msg)
-					} else {
-						warnings = append(warnings, msg)
+	if benchMD != "" {
+		if m := mibRe.FindStringSubmatch(benchMD); len(m) < 2 {
+			addV("docs-binsize", "docs/benchmarks.md", "missing single-binary MiB size figure")
+		} else {
+			refVal := m[1]
+			if fi, err := os.Stat(filepath.Join(*root, "dist", "midbox")); err == nil && !fi.IsDir() {
+				actualMiB := float64(fi.Size()) / (1024 * 1024)
+				if docNum, err := strconv.ParseFloat(refVal, 64); err == nil {
+					diff := math.Abs(actualMiB - docNum)
+					if diff > 1.0 {
+						msg := fmt.Sprintf("dist/midbox is %.1f MiB (%d bytes) vs documented %s MiB (delta %.1f MiB > 1.0 MiB)", actualMiB, fi.Size(), refVal, diff)
+						if *checkBinary {
+							addV("docs-binsize", "docs/benchmarks.md", "%s", msg)
+						} else {
+							warnings = append(warnings, msg)
+						}
 					}
 				}
 			}

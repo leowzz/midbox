@@ -8,7 +8,7 @@
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
 
-**19.4 MiB 单文件（零 CGO）** · **13 款纯 Go 内置引擎 + 2 款托管原生引擎（PostgreSQL / LiveKit）** · **零鉴权 + 同端口自动 TLS** · **多命名空间与世界快照** · **Agent 友好 CLI / MCP**
+**单文件 Go 二进制（零 CGO）** · **13 款纯 Go 内置引擎 + 2 款托管原生引擎（PostgreSQL / LiveKit）** · **零鉴权 + 同端口自动 TLS** · **多命名空间与世界快照** · **Agent 友好 CLI / MCP**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox 统一控制台与自监控面板" width="100%" />
@@ -185,7 +185,7 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 | 文档 | 内容摘要 |
 | :--- | :--- |
 | [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 15 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
-| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 19.4 MiB 单文件冷/热启动与 OS RSS 实测、15 款引擎微基准与线协议压测、容量规划建议 |
+| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 单文件体积、冷/热启动与 OS RSS 实测、15 款引擎微基准与线协议压测、容量规划建议 |
 | [**PostgreSQL 运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md) | PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照回滚、多命名空间自动递增端口 |
 | [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md) | 四层验证与门禁命令、各中间件端到端覆盖矩阵与新增引擎准入清单 |
 

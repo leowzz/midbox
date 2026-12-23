@@ -1,6 +1,6 @@
 # PostgreSQL 托管原生运行时与 CoW 快照指南
 
-MidBox 内置的 `postgres` 服务直接托管 **官方原生 PostgreSQL 16 / 17 / 18** 进程，同时保持 `midbox` 主二进制为约 19.4 MiB 纯 Go 零 CGO 单文件，并提供基于文件系统 Copy-on-Write（CoW）的**整库秒级快照与回滚**能力。
+MidBox 内置的 `postgres` 服务直接托管 **官方原生 PostgreSQL 16 / 17 / 18** 进程，同时保持 `midbox` 主二进制为纯 Go 零 CGO 单文件，并提供基于文件系统 Copy-on-Write（CoW）的**整库秒级快照与回滚**能力。
 
 > **定位说明**：与 MidBox 其他中间件一致，`postgres` 仅面向**本机开发、内网联调与 CI 集成测试**，默认开启 `trust` 零鉴权与崩溃安全落盘（`durability=safe`，CI 可按需切换 `fast`），严禁暴露至公网或用于生产环境。
 

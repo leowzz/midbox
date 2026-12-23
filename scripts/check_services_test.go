@@ -203,7 +203,6 @@ smoke-native:
       - run: go test ./test/smoke -run 'TestSmokeBeta'
 `)
 	writeFile(t, repo, "README.md", `内置 2 款真协议中间件
-**19.4 MiB 单文件**
 ## 内置中间件（2 款）
 **1 款进程内纯 Go 引擎** + **1 款托管原生内核引擎**
 `+"`alpha`"+` `+"`beta`"+`
@@ -211,7 +210,6 @@ alpha/
 beta/
 `)
 	writeFile(t, repo, "README.en.md", `bundling 2 real wire-protocol middlewares
-**19.4 MiB Single Binary**
 ## Built-In Middlewares (2)
 **1 in-process pure-Go engines** + **1 managed native kernel engines**
 `+"`alpha`"+` `+"`beta`"+`
@@ -244,13 +242,13 @@ internal/services/beta
 		t.Fatalf("unexpected pass output:\n%s", out)
 	}
 
-	// Verify binary size mismatch across docs fails.
-	writeFile(t, repo, "README.md", strings.ReplaceAll(mustReadFile(t, filepath.Join(repo, "README.md")), "19.4 MiB", "16.1 MiB"))
+	// Verify missing MiB figure in docs/benchmarks.md fails.
+	writeFile(t, repo, "docs/benchmarks.md", strings.ReplaceAll(mustReadFile(t, filepath.Join(repo, "docs/benchmarks.md")), "19.4 MiB", "single binary"))
 	out, err = exec.Command(bin, "--root", repo).CombinedOutput()
 	if err == nil {
-		t.Fatalf("expected failure for binary size mismatch across docs, got pass:\n%s", out)
+		t.Fatalf("expected failure when docs/benchmarks.md omits MiB size, got pass:\n%s", out)
 	}
-	if !strings.Contains(string(out), "[docs-binsize] README.md") {
+	if !strings.Contains(string(out), "[docs-binsize] docs/benchmarks.md") {
 		t.Fatalf("expected docs-binsize violation, got:\n%s", out)
 	}
 }
