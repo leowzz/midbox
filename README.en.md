@@ -2,6 +2,8 @@
 
 [简体中文](./README.md) | **English**
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
+
 **A single-binary Go executable bundling 13 real wire-protocol middlewares and a unified web console — replace your local and CI Docker middleware stack with one binary.**
 
 **16.1 MiB Single Binary (Zero CGO)** · **12 Embedded Pure-Go Engines + Managed Native PostgreSQL** · **Zero-Auth + Same-Port Auto TLS** · **Multi-Namespace Isolation** · **Agent-Friendly CLI**
@@ -186,3 +188,9 @@ make smoke-native     # Managed native PostgreSQL E2E smoke tests (enforces MIDB
 make smoke-svc SVC=Kafka  # Run smoke tests for a single middleware
 make bench            # Run Go benchmarks across all 12 engines
 ```
+
+---
+
+## License
+
+This project is licensed under the **MIT + NO CLAUDE License (`MITNC-1.0`, SPDX: `LicenseRef-MITNC-1.0`)**. See [`LICENSE`](./LICENSE) for the full text.

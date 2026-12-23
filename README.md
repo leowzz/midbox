@@ -2,6 +2,8 @@
 
 **简体中文** | [English](./README.en.md)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
+
 **一个单文件 Go 二进制，内置 13 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
@@ -188,3 +190,9 @@ make smoke-native     # 托管原生 PostgreSQL 端到端冒烟测试（强制 M
 make smoke-svc SVC=Kafka  # 运行单个中间件冒烟测试
 make bench            # 运行全部 12 款中间件 Go 基准压测
 ```
+
+---
+
+## 许可证
+
+本项目采用 **MIT + NO CLAUDE License（`MITNC-1.0`，SPDX: `LicenseRef-MITNC-1.0`）** 许可，详情见 [`LICENSE`](./LICENSE)。

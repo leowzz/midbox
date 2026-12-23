@@ -1,11 +1,12 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "midbox-sdk"
 version = "0.1.0"
 description = "Lightweight zero-dependency Python client and pytest fixtures for MidBox"
+license = "LicenseRef-MITNC-1.0"
 requires-python = ">=3.10"
 dependencies = []
 
