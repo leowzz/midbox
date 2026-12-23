@@ -41,6 +41,12 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p = "/"
 	}
 
+	if strings.HasPrefix(p, "/v3/") {
+		if h.routeV3(w, r, p) {
+			return
+		}
+	}
+
 	switch p {
 	case "/", "/v1/console/server/state":
 		h.handleServerState(w, r)
@@ -123,7 +129,7 @@ func (h *httpHandler) handleServerState(w http.ResponseWriter, _ *http.Request) 
 		"standalone_mode":    "standalone",
 		"function_mode":      nil,
 		"login_page_enabled": "false",
-		"version":            "2.4.0-midbox",
+		"version":            "3.0.0-midbox",
 		"auth_enabled":       "false",
 		"startup_mode":       "standalone",
 	})

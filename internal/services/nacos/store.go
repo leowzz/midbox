@@ -384,6 +384,14 @@ func (s *Store) DeleteNamespace(id string) error {
 	return s.saveNamespacesLocked()
 }
 
+func (s *Store) NamespaceExists(id string) bool {
+	id = normalizeConfigTenant(id)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.namespaces[id]
+	return ok
+}
+
 func (s *Store) ClearAll() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

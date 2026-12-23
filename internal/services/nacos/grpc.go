@@ -27,6 +27,8 @@ type grpcClientConn struct {
 	closed      bool
 	watchedCfgs map[ConfigKey]struct{}
 	watchedSvcs map[ServiceKey]string
+	fuzzyCfgs   map[string]struct{}
+	fuzzySvcs   map[string]string // pattern -> namespace
 	pushSeq     atomic.Int64
 }
 
@@ -181,7 +183,10 @@ func (h *grpcHandler) handleBiStream(w http.ResponseWriter, r *http.Request) {
 			}
 			boundConnID = connID
 			h.attachBiStream(connID, w, flusher)
-		case "ClientDetectionResponse", "ConfigChangeNotifyResponse", "NotifySubscriberResponse":
+			h.sendSetupAckIfRequested(h.ensureConn(connID), payload)
+		case "ClientDetectionResponse", "ConfigChangeNotifyResponse", "NotifySubscriberResponse",
+			"SetupAckResponse", "ConfigFuzzyWatchSyncResponse", "ConfigFuzzyWatchChangeNotifyResponse",
+			"NamingFuzzyWatchSyncResponse", "NamingFuzzyWatchChangeNotifyResponse":
 			// Client acks for server-initiated pushes.
 		default:
 			if connID := extractConnID(payload); connID != "" && boundConnID == "" {
@@ -204,6 +209,8 @@ func (h *grpcHandler) ensureConn(connID string) *grpcClientConn {
 			id:          connID,
 			watchedCfgs: make(map[ConfigKey]struct{}),
 			watchedSvcs: make(map[ServiceKey]string),
+			fuzzyCfgs:   make(map[string]struct{}),
+			fuzzySvcs:   make(map[string]string),
 		}
 		h.conns[connID] = c
 	}
@@ -280,6 +287,7 @@ func (h *grpcHandler) configPushLoop() {
 					Body: bodyBytes,
 				})
 			}
+			h.pushConfigFuzzyEvent(targets, ev)
 		}
 	}
 }
@@ -332,6 +340,7 @@ func (h *grpcHandler) namingPushLoop() {
 					Body: bodyBytes,
 				})
 			}
+			h.pushNamingFuzzyEvent(targets, ev)
 		}
 	}
 }

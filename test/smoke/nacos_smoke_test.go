@@ -271,6 +271,60 @@ func TestSmokeNacos(t *testing.T) {
 		_, _ = env.apiDelete(t, "/api/projects/nacos-slot?purge=true")
 	})
 
+	t.Run("nacos_v3_client_and_admin_api", func(t *testing.T) {
+		// Publish via Nacos 3.x Admin API (JSON body)
+		pubResp, err := env.httpClient.Post(
+			baseURL+"/nacos/v3/admin/cs/config",
+			"application/json",
+			strings.NewReader(`{"namespaceId":"staging","groupName":"V3_GROUP","dataId":"v3.yaml","type":"yaml","content":"nacos: 3\n"}`),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = pubResp.Body.Close()
+		if pubResp.StatusCode != http.StatusOK {
+			t.Fatalf("v3 admin publish failed: %d", pubResp.StatusCode)
+		}
+
+		// Read via Nacos 3.x Client API (/v3/client/cs/config)
+		getResp, err := env.httpClient.Get(baseURL + "/nacos/v3/client/cs/config?namespaceId=staging&groupName=V3_GROUP&dataId=v3.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var getBody map[string]any
+		_ = json.NewDecoder(getResp.Body).Decode(&getBody)
+		_ = getResp.Body.Close()
+		data, _ := getBody["data"].(map[string]any)
+		if getResp.StatusCode != http.StatusOK || data["content"] != "nacos: 3\n" || data["contentType"] != "YAML" {
+			t.Fatalf("v3 client config get unexpected: %+v", getBody)
+		}
+
+		// Register & query via Nacos 3.x Client Naming API
+		regResp, err := env.httpClient.Post(
+			baseURL+"/nacos/v3/client/ns/instance",
+			"application/json",
+			strings.NewReader(`{"namespaceId":"staging","groupName":"V3_GROUP","serviceName":"v3-svc","ip":"10.30.0.1","port":8080,"ephemeral":false}`),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = regResp.Body.Close()
+		if regResp.StatusCode != http.StatusOK {
+			t.Fatalf("v3 client register instance failed: %d", regResp.StatusCode)
+		}
+		listResp, err := env.httpClient.Get(baseURL + "/nacos/v3/client/ns/instance/list?namespaceId=staging&groupName=V3_GROUP&serviceName=v3-svc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listBody map[string]any
+		_ = json.NewDecoder(listResp.Body).Decode(&listBody)
+		_ = listResp.Body.Close()
+		hosts := listBody["data"].(map[string]any)["hosts"].([]any)
+		if len(hosts) != 1 {
+			t.Fatalf("v3 client instance list unexpected: %+v", listBody)
+		}
+	})
+
 	t.Run("inspector_seed_and_overview", func(t *testing.T) {
 		seed := env.inspect(t, "nacos", "seed_demo", nil)
 		if seed["seeded"] != true {

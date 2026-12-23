@@ -127,6 +127,7 @@ type ConfigChangeEvent struct {
 	Group   string
 	DataID  string
 	MD5     string
+	Created bool
 	Deleted bool
 }
 
@@ -214,6 +215,7 @@ type ServiceSummary struct {
 type ServiceChangeEvent struct {
 	Key         ServiceKey
 	ServiceInfo *ServiceInfo
+	Deleted     bool
 }
 
 func normalizeConfigTenant(s string) string {

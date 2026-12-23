@@ -68,18 +68,18 @@ func (s *Service) Meta() core.ServiceMeta {
 		DisplayName: "Nacos",
 		Category:    "registry",
 		Engine:      "Hosted Files + JSONL History",
-		Protocol:    "Nacos HTTP v1/v2 + gRPC v2",
+		Protocol:    "Nacos HTTP v1/v2/v3 + gRPC v2/v3",
 		DefaultHost: "127.0.0.1",
 		DefaultPort: DefaultPort,
 		Workbench:   "nacos",
-		Description: "Embedded Nacos 2.x config center and service registry with real hosted config files, HTTP v1/v2 Open API, gRPC v2 push, long-polling, revision history, and naming discovery.",
+		Description: "Embedded Nacos 3.x / 2.x / 1.x config center and service registry with real hosted config files, HTTP v1/v2/v3 Open API, gRPC push & Fuzzy Watch, long-polling, revision history, and naming discovery.",
 		Options: []core.OptionSpec{
 			{
 				Key:         "grpc_port",
-				Label:       "Nacos 2.x gRPC Port",
+				Label:       "Nacos 2.x / 3.x gRPC Port",
 				Type:        "int",
 				Default:     0,
-				Description: "Nacos 2.x gRPC port (0 = auto HTTP port + 1000, e.g. 9848; -1 disables gRPC).",
+				Description: "Nacos 2.x / 3.x gRPC port (0 = auto HTTP port + 1000, e.g. 9848; -1 disables gRPC).",
 			},
 			{
 				Key:         "persist",

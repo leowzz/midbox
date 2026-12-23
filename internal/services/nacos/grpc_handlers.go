@@ -25,10 +25,11 @@ func (h *grpcHandler) dispatchRequest(req grpcPayload, remoteIP string) grpcPayl
 		}
 		h.ensureConn(connID)
 		return makeGRPCResponse("ServerCheckResponse", reqID, map[string]any{
-			"resultCode":   200,
-			"errorCode":    0,
-			"success":      true,
-			"connectionId": connID,
+			"resultCode":                200,
+			"errorCode":                 0,
+			"success":                   true,
+			"connectionId":              connID,
+			"supportAbilityNegotiation": true,
 		})
 
 	case "HealthCheckRequest":
@@ -111,6 +112,12 @@ func (h *grpcHandler) dispatchRequest(req grpcPayload, remoteIP string) grpcPayl
 
 	case "ConfigBatchListenRequest":
 		return h.handleConfigBatchListen(connID, reqID, body)
+
+	case "ConfigFuzzyWatchRequest":
+		return h.handleConfigFuzzyWatch(connID, reqID, body)
+
+	case "NamingFuzzyWatchRequest":
+		return h.handleNamingFuzzyWatch(connID, reqID, body)
 
 	case "InstanceRequest", "PersistentInstanceRequest":
 		return h.handleGRPCInstance(connID, reqID, req.Metadata.Type, body)

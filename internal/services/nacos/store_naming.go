@@ -463,7 +463,8 @@ func (s *Store) DeleteService(ns, group, svcName string, force bool) error {
 	s.mu.Unlock()
 
 	s.broadcastNamingEvent(ServiceChangeEvent{
-		Key: key,
+		Key:     key,
+		Deleted: true,
 		ServiceInfo: &ServiceInfo{
 			Name:        key.QualifiedName(),
 			GroupName:   group,
@@ -607,6 +608,17 @@ func (s *Store) ExpireEphemeralInstances(nowMs int64) {
 	for _, ev := range events {
 		s.broadcastNamingEvent(ev)
 	}
+}
+
+func (s *Store) ListAllServiceKeys() []ServiceKey {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ServiceKey, 0, len(s.services))
+	for k := range s.services {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
 }
 
 func cloneInstance(src *Instance) *Instance {

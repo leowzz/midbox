@@ -19,7 +19,7 @@ interface NacosQuickStartTabProps {
   onCopy: (text: string) => void;
 }
 
-type SnippetTab = "curl" | "go" | "spring" | "python" | "cli";
+type SnippetTab = "v3" | "curl" | "go" | "spring" | "python" | "cli";
 
 export function NacosQuickStartTab({
   service,
@@ -33,7 +33,7 @@ export function NacosQuickStartTab({
 }: NacosQuickStartTabProps) {
   const { t } = useI18n();
   const nt = useScopedT(nacosMessages);
-  const [tab, setTab] = useState<SnippetTab>("curl");
+  const [tab, setTab] = useState<SnippetTab>("v3");
 
   const connectHost = host === "0.0.0.0" ? "127.0.0.1" : host;
   const serverAddr = `${connectHost}:${port}`;
@@ -41,6 +41,22 @@ export function NacosQuickStartTab({
 
   const snippets = useMemo(
     () => ({
+      v3: `# Nacos 3.x Admin API: publish a hosted config file
+curl -X POST "${baseUrl}/nacos/v3/admin/cs/config" \\
+  --data-urlencode "dataId=application.yaml" \\
+  --data-urlencode "groupName=DEFAULT_GROUP" \\
+  --data-urlencode "type=yaml" \\
+  --data-urlencode "content=server:\n  port: 8080\n"
+
+# Nacos 3.x Client API: fetch config (returns {code:0, data:{content, md5, contentType, lastModified}})
+curl "${baseUrl}/nacos/v3/client/cs/config?dataId=application.yaml&groupName=DEFAULT_GROUP"
+
+# Nacos 3.x Client API: register & discover service instances
+curl -X POST "${baseUrl}/nacos/v3/client/ns/instance" \\
+  -H "Content-Type: application/json" \\
+  -d '{"serviceName":"order-service","groupName":"DEFAULT_GROUP","ip":"127.0.0.1","port":9001}'
+curl "${baseUrl}/nacos/v3/client/ns/instance/list?serviceName=order-service&groupName=DEFAULT_GROUP"`,
+
       curl: `# 1. Publish a hosted YAML config file (HTTP v1)
 curl -X POST "${baseUrl}/nacos/v1/cs/configs" \\
   --data-urlencode "dataId=application.yaml" \\
@@ -108,9 +124,9 @@ midbox apply baseline`,
   );
 
   const infoRows = [
-    { key: "HTTP Open API (v1/v2)", value: `${baseUrl}/nacos` },
+    { key: "HTTP Open API (v1 / v2 / v3)", value: `${baseUrl}/nacos` },
     {
-      key: "Nacos 2.x gRPC",
+      key: "Nacos 2.x / 3.x gRPC (FuzzyWatch)",
       value: grpcPort > 0 ? `${connectHost}:${grpcPort}` : "disabled",
     },
     { key: "Auth Mode", value: "Zero-auth permissive (accepts any credentials / login token)" },
@@ -169,7 +185,7 @@ midbox apply baseline`,
         <div className="bg-surface border border-line rounded-[10px] p-4 shadow-xs flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
-              {(["curl", "go", "spring", "python", "cli"] as const).map((k) => (
+              {(["v3", "curl", "go", "spring", "python", "cli"] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -180,7 +196,7 @@ midbox apply baseline`,
                       : "bg-subtle text-muted hover:text-ink border border-line"
                   }`}
                 >
-                  {k === "spring" ? "Spring Cloud" : k}
+                  {k === "v3" ? "HTTP v3 (3.x)" : k === "curl" ? "HTTP v1" : k === "spring" ? "Spring Cloud" : k}
                 </button>
               ))}
             </div>

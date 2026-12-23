@@ -158,10 +158,11 @@ func (s *Store) PublishConfig(in PublishConfigInput) (*ConfigItem, error) {
 	s.mu.Unlock()
 
 	s.broadcastConfigEvent(ConfigChangeEvent{
-		Tenant: tenant,
-		Group:  group,
-		DataID: dataID,
-		MD5:    newMD5,
+		Tenant:  tenant,
+		Group:   group,
+		DataID:  dataID,
+		MD5:     newMD5,
+		Created: !exists,
 	})
 	return &cp, nil
 }
@@ -223,6 +224,34 @@ func (s *Store) DeleteConfig(tenant, group, dataID, srcUser, srcIP string) (bool
 		Deleted: true,
 	})
 	return true, nil
+}
+
+func (s *Store) DeleteConfigByID(id int64, srcUser, srcIP string) (bool, error) {
+	s.mu.RLock()
+	var target *ConfigKey
+	for k, item := range s.configs {
+		if item.ID == id {
+			cp := k
+			target = &cp
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if target == nil {
+		return false, nil
+	}
+	return s.DeleteConfig(target.Tenant, target.Group, target.DataID, srcUser, srcIP)
+}
+
+func (s *Store) ListAllConfigKeys() []ConfigKey {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ConfigKey, 0, len(s.configs))
+	for k := range s.configs {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
 }
 
 // ListConfigs searches configs with exact or substring ("blur") matching.
