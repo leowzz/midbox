@@ -93,7 +93,7 @@ MIDBOX_EMBEDDED_ONLY=1 go test -race -count=2 ./test/smoke -skip 'TestSmokePostg
 
 ## 扩展新中间件的准入清单
 
-未来接入新中间件（如 MySQL、Vector DB / Qdrant 等）时，合并代码前须完成以下同步项：
+未来接入新中间件（如 Vector DB / Qdrant 等）时，合并代码前须完成以下同步项：
 
 1. **注册到公共 Harness**：在 `test/smoke/harness_test.go` 的 `buildSmokeRegistry()` 中注册新服务工厂，并同步更新 `TestSmokeConsole` 中 `/api/catalog` 预期数量。
 2. **新增独立冒烟测试文件**：创建 `test/smoke/<svc>_smoke_test.go`，导出 `TestSmoke<Name>(t *testing.T)`，坚持**纯 Go 标准库 + 真实网络协议套接字**，覆盖三类子测试：

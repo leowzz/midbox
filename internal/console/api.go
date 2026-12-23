@@ -157,12 +157,26 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	registered := s.supervisor.Registry().List()
+	registeredTypes := make(map[string]struct{}, len(registered))
+	for _, meta := range registered {
+		registeredTypes[meta.Type] = struct{}{}
+	}
+	roadmap := []map[string]any{
+		{"type": "vector", "display_name": "Vector DB (Qdrant)", "category": "vector", "engine": "Embedded HNSW + Snapshot", "protocol": "Qdrant HTTP", "default_port": 6333, "workbench": "vector", "description": "Planned embedded vector similarity search engine with HNSW indexing and Qdrant HTTP API."},
+	}
+	planned := make([]map[string]any, 0, len(roadmap))
+	for _, item := range roadmap {
+		if typ, ok := item["type"].(string); ok {
+			if _, exists := registeredTypes[typ]; exists {
+				continue
+			}
+		}
+		planned = append(planned, item)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"registered": s.supervisor.Registry().List(),
-		"planned": []map[string]any{
-			{"type": "mysql", "display_name": "MySQL", "category": "database", "engine": "SQLite WAL + Group Commit", "protocol": "MySQL Wire", "default_port": 3306, "workbench": "sql", "description": "Planned embedded MySQL wire-compatible relational database backed by SQLite WAL."},
-			{"type": "vector", "display_name": "Vector DB (Qdrant)", "category": "vector", "engine": "Embedded HNSW + Snapshot", "protocol": "Qdrant HTTP", "default_port": 6333, "workbench": "vector", "description": "Planned embedded vector similarity search engine with HNSW indexing and Qdrant HTTP API."},
-		},
+		"registered": registered,
+		"planned":    planned,
 	})
 }
 

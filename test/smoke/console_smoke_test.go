@@ -34,6 +34,17 @@ func TestSmokeConsole(t *testing.T) {
 				t.Fatalf("missing middleware %q in catalog: %+v", want, seen)
 			}
 		}
+		plannedList, ok := cat["planned"].([]any)
+		if !ok {
+			t.Fatalf("expected planned list in catalog, got %+v", cat["planned"])
+		}
+		for _, item := range plannedList {
+			m := item.(map[string]any)
+			typ, _ := m["type"].(string)
+			if seen[typ] {
+				t.Fatalf("registered middleware %q must not also appear in catalog.planned", typ)
+			}
+		}
 	})
 
 	t.Run("control_plane/overview", func(t *testing.T) {
