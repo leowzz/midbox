@@ -10,10 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,7 +30,21 @@ func main() {
 	race := flag.Bool("race", true, "Build with Go race detector (-race)")
 	poll := flag.Duration("poll", 250*time.Millisecond, "Filesystem poll interval")
 	debounce := flag.Duration("debounce", 200*time.Millisecond, "Debounce window after change")
+	findFreeAddr := flag.String("find-free-addr", "", "Resolve a free TCP host:port starting from the given address, print it, and exit")
 	flag.Parse()
+
+	if target := strings.TrimSpace(*findFreeAddr); target != "" {
+		resolved, err := resolveFreeTCPAddr(target)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[dev-reload] failed to find free address near %s: %v\n", target, err)
+			os.Exit(1)
+		}
+		if resolved != target {
+			fmt.Fprintf(os.Stderr, "[dev-reload] %s is already in use; switched to %s\n", target, resolved)
+		}
+		fmt.Println(resolved)
+		return
+	}
 
 	serverArgs := flag.Args()
 	if len(serverArgs) == 0 {
@@ -209,4 +225,47 @@ func diffSnap(prev, cur map[string]fileSig) string {
 		}
 	}
 	return ""
+}
+
+func resolveFreeTCPAddr(preferred string) (string, error) {
+	host, portStr, err := net.SplitHostPort(preferred)
+	if err != nil {
+		return "", fmt.Errorf("invalid address %q: %w", preferred, err)
+	}
+	basePort, err := strconv.Atoi(portStr)
+	if err != nil || basePort < 0 || basePort > 65535 {
+		return "", fmt.Errorf("invalid port %q", portStr)
+	}
+
+	tryBind := func(port int) (string, bool) {
+		cand := net.JoinHostPort(host, strconv.Itoa(port))
+		ln, err := net.Listen("tcp", cand)
+		if err != nil {
+			return "", false
+		}
+		actualPort := port
+		if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+			actualPort = ta.Port
+		}
+		_ = ln.Close()
+		return net.JoinHostPort(host, strconv.Itoa(actualPort)), true
+	}
+
+	if basePort == 0 {
+		if addr, ok := tryBind(0); ok {
+			return addr, nil
+		}
+		return "", fmt.Errorf("no ephemeral port available on %q", host)
+	}
+
+	const maxScan = 100
+	for step := 0; step <= maxScan && basePort+step <= 65535; step++ {
+		if addr, ok := tryBind(basePort + step); ok {
+			return addr, nil
+		}
+	}
+	if addr, ok := tryBind(0); ok {
+		return addr, nil
+	}
+	return "", fmt.Errorf("no free port found near %s", preferred)
 }
