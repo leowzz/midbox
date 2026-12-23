@@ -254,7 +254,7 @@ func (h *httpHandler) handleAdminConfigV3(w http.ResponseWriter, r *http.Request
 			AppName:          paramFirst(r, "appName"),
 			Tags:             paramFirst(r, "configTags", "config_tags", "tags"),
 			EncryptedDataKey: paramFirst(r, "encryptedDataKey"),
-			ExpectedMD5:      paramFirst(r, "md5"),
+			ExpectedMD5:      expectedMD5Param(r),
 			SrcUser:          paramFirst(r, "srcUser", "username"),
 			SrcIP:            clientIP(r),
 		})

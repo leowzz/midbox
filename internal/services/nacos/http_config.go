@@ -57,7 +57,7 @@ func (h *httpHandler) handleConfigsV1(w http.ResponseWriter, r *http.Request) {
 			AppName:          paramFirst(r, "appName"),
 			Tags:             paramFirst(r, "config_tags", "tags"),
 			EncryptedDataKey: paramFirst(r, "encryptedDataKey"),
-			ExpectedMD5:      paramFirst(r, "md5"),
+			ExpectedMD5:      expectedMD5Param(r),
 			SrcUser:          paramFirst(r, "src_user", "username"),
 			SrcIP:            clientIP(r),
 		})
@@ -356,7 +356,7 @@ func (h *httpHandler) handleConfigsV2(w http.ResponseWriter, r *http.Request) {
 			AppName:          paramFirst(r, "appName"),
 			Tags:             paramFirst(r, "configTags", "config_tags", "tags"),
 			EncryptedDataKey: paramFirst(r, "encryptedDataKey"),
-			ExpectedMD5:      paramFirst(r, "md5"),
+			ExpectedMD5:      expectedMD5Param(r),
 			SrcUser:          paramFirst(r, "srcUser", "username"),
 			SrcIP:            clientIP(r),
 		})
@@ -473,4 +473,11 @@ func formatHistoryItem(h ConfigHistory) map[string]any {
 		"createdTime":      h.CreatedAt.UTC().Format("2006-01-02T15:04:05.000+00:00"),
 		"lastModifiedTime": h.UpdatedAt.UTC().Format("2006-01-02T15:04:05.000+00:00"),
 	}
+}
+
+func expectedMD5Param(r *http.Request) string {
+	if v := strings.TrimSpace(paramFirst(r, "casMd5", "md5")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.Header.Get("casMd5"))
 }

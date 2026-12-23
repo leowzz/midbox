@@ -347,3 +347,126 @@ func TestNacosV3GRPCAbilityNegotiationAndFuzzyWatch(t *testing.T) {
 		t.Fatalf("unexpected naming fuzzy notify body: %s", string(nsNotifyPayload.Body))
 	}
 }
+
+func TestNacosHTTPCasMd5AcrossV1V2V3(t *testing.T) {
+	_, baseURL, _ := startTestNacos(t, t.TempDir(), map[string]any{"grpc_port": -1})
+
+	initial := "version: 1\n"
+	seedResp, err := http.PostForm(baseURL+"/nacos/v3/admin/cs/config", url.Values{
+		"namespaceId": {"prod"},
+		"groupName":   {"DEFAULT_GROUP"},
+		"dataId":      {"gateway.yaml"},
+		"content":     {initial},
+		"type":        {"yaml"},
+	})
+	if err != nil || seedResp.StatusCode != http.StatusOK {
+		t.Fatalf("seed config failed: resp=%v err=%v", seedResp, err)
+	}
+	seedResp.Body.Close()
+
+	staleMD5 := "00000000000000000000000000000000"
+	curMD5 := md5Hex(initial)
+
+	// 1. v3 form casMd5 conflict -> 409, header casMd5 conflict -> 409, valid casMd5 -> 200.
+	resp, err := http.PostForm(baseURL+"/nacos/v3/admin/cs/config", url.Values{
+		"namespaceId": {"prod"},
+		"groupName":   {"DEFAULT_GROUP"},
+		"dataId":      {"gateway.yaml"},
+		"content":     {"version: stale\n"},
+		"casMd5":      {staleMD5},
+	})
+	if err != nil {
+		t.Fatalf("v3 stale casMd5 request failed: %v", err)
+	}
+	if resp.StatusCode != http.StatusConflict {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("v3 stale casMd5 status = %d, want 409 (body=%s)", resp.StatusCode, string(body))
+	}
+	resp.Body.Close()
+
+	v3HdrReq, _ := http.NewRequest(http.MethodPost, baseURL+"/nacos/v3/admin/cs/config", strings.NewReader(url.Values{
+		"namespaceId": {"prod"},
+		"groupName":   {"DEFAULT_GROUP"},
+		"dataId":      {"gateway.yaml"},
+		"content":     {"version: stale-hdr\n"},
+	}.Encode()))
+	v3HdrReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	v3HdrReq.Header.Set("casMd5", staleMD5)
+	v3HdrResp, err := http.DefaultClient.Do(v3HdrReq)
+	if err != nil {
+		t.Fatalf("v3 header casMd5 request failed: %v", err)
+	}
+	if v3HdrResp.StatusCode != http.StatusConflict {
+		v3HdrResp.Body.Close()
+		t.Fatalf("v3 header casMd5 status = %d, want 409", v3HdrResp.StatusCode)
+	}
+	v3HdrResp.Body.Close()
+
+	v2Content := "version: 2\n"
+	okResp, err := http.PostForm(baseURL+"/nacos/v3/admin/cs/config", url.Values{
+		"namespaceId": {"prod"},
+		"groupName":   {"DEFAULT_GROUP"},
+		"dataId":      {"gateway.yaml"},
+		"content":     {v2Content},
+		"casMd5":      {curMD5},
+	})
+	if err != nil || okResp.StatusCode != http.StatusOK {
+		t.Fatalf("v3 valid casMd5 failed: resp=%v err=%v", okResp, err)
+	}
+	okResp.Body.Close()
+	curMD5 = md5Hex(v2Content)
+
+	// 2. v2 form casMd5 conflict -> 409, valid casMd5 -> 200.
+	v2Bad, err := http.PostForm(baseURL+"/nacos/v2/cs/config", url.Values{
+		"namespaceId": {"prod"},
+		"group":       {"DEFAULT_GROUP"},
+		"dataId":      {"gateway.yaml"},
+		"content":     {"version: stale-v2\n"},
+		"casMd5":      {staleMD5},
+	})
+	if err != nil || v2Bad.StatusCode != http.StatusConflict {
+		t.Fatalf("v2 stale casMd5 status = %v err=%v, want 409", v2Bad, err)
+	}
+	v2Bad.Body.Close()
+
+	v3Content := "version: 3\n"
+	v2OK, err := http.PostForm(baseURL+"/nacos/v2/cs/config", url.Values{
+		"namespaceId": {"prod"},
+		"group":       {"DEFAULT_GROUP"},
+		"dataId":      {"gateway.yaml"},
+		"content":     {v3Content},
+		"casMd5":      {curMD5},
+	})
+	if err != nil || v2OK.StatusCode != http.StatusOK {
+		t.Fatalf("v2 valid casMd5 failed: resp=%v err=%v", v2OK, err)
+	}
+	v2OK.Body.Close()
+	curMD5 = md5Hex(v3Content)
+
+	// 3. v1 form casMd5 conflict -> 409, valid casMd5 -> 200.
+	v1Bad, err := http.PostForm(baseURL+"/nacos/v1/cs/configs", url.Values{
+		"tenant":  {"prod"},
+		"group":   {"DEFAULT_GROUP"},
+		"dataId":  {"gateway.yaml"},
+		"content": {"version: stale-v1\n"},
+		"casMd5":  {staleMD5},
+	})
+	if err != nil || v1Bad.StatusCode != http.StatusConflict {
+		t.Fatalf("v1 stale casMd5 status = %v err=%v, want 409", v1Bad, err)
+	}
+	v1Bad.Body.Close()
+
+	v4Content := "version: 4\n"
+	v1OK, err := http.PostForm(baseURL+"/nacos/v1/cs/configs", url.Values{
+		"tenant":  {"prod"},
+		"group":   {"DEFAULT_GROUP"},
+		"dataId":  {"gateway.yaml"},
+		"content": {v4Content},
+		"casMd5":  {curMD5},
+	})
+	if err != nil || v1OK.StatusCode != http.StatusOK {
+		t.Fatalf("v1 valid casMd5 failed: resp=%v err=%v", v1OK, err)
+	}
+	v1OK.Body.Close()
+}
