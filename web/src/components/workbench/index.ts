@@ -1,4 +1,10 @@
-export { JsonCodeBlock, KeyValueTable, StructuredTable, type TableColumn } from "./DataViewers";
+export {
+  JsonCodeBlock,
+  KeyValueTable,
+  StructuredTable,
+  type CodeLanguage,
+  type TableColumn,
+} from "./DataViewers";
 export { LiveStreamDeck, type StreamEventRow } from "./LiveStreamDeck";
 export { QueryStudio } from "./QueryStudio";
 export { ResourceTable } from "./ResourceTable";

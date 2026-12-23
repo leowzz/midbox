@@ -3,6 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button, Modal, SlideDrawer } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { nacosMessages } from "@/i18n/workbenches/nacos";
+import { ConfigCodeEditor } from "./ConfigCodeEditor";
 import type { NacosNamespace } from "./types";
 
 const CONFIG_TYPES = ["yaml", "json", "properties", "toml", "xml", "html", "text"] as const;
@@ -185,17 +186,16 @@ export function CreateConfigDrawer({
           />
         </label>
 
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="text-[12px] font-medium text-muted">{nt("cfg.content")}</span>
-          <textarea
+          <ConfigCodeEditor
             value={content}
-            onChange={(e) => setContent(e.target.value)}
-            rows={12}
-            spellCheck={false}
+            format={cfgType}
+            minHeight="min-h-[240px] max-h-[340px]"
             placeholder={"server:\n  port: 8080\n"}
-            className="field-input font-mono text-[12.5px] leading-[1.55]"
+            onChange={setContent}
           />
-        </label>
+        </div>
       </form>
     </SlideDrawer>
   );

@@ -250,6 +250,10 @@
 .syn-literal { color: var(--syn-literal); }
 .syn-punct   { color: var(--syn-punct); }
 
+/* Keep glyph metrics 1:1 with transparent textarea caret in overlaid code editors */
+.code-editor-highlight .syn-keyword { font-weight: 400; }
+.code-editor-highlight .syn-comment { font-style: normal; }
+
 @keyframes drawer-slide-in {
   from {
     transform: translateX(18px);

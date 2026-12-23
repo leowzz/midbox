@@ -398,6 +398,9 @@ export default function NacosWorkbench({
                 onDescChange={setDraftDesc}
                 onAppNameChange={setDraftAppName}
                 onTagsChange={setDraftTags}
+                onSaveShortcut={() => {
+                  if (configDirty && !savingConfig) void handleSaveCurrentConfig();
+                }}
                 onCopy={onCopy}
               />
             }
@@ -417,6 +420,7 @@ export default function NacosWorkbench({
         open={historyOpen}
         detail={st.configDetail}
         onRollback={st.handleRollback}
+        onCopy={onCopy}
         onClose={() => setHistoryOpen(false)}
       />
 

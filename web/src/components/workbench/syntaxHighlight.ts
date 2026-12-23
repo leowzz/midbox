@@ -1,5 +1,17 @@
+import {
+  tokenizeProperties,
+  tokenizeToml,
+  tokenizeXml,
+  tokenizeYaml,
+} from "./syntaxConfig";
+
 export type CodeLanguage =
   | "json"
+  | "yaml"
+  | "properties"
+  | "toml"
+  | "xml"
+  | "html"
   | "python"
   | "go"
   | "js"
@@ -87,6 +99,11 @@ export function detectCodeLanguage(
   const l = (label ?? "").toLowerCase();
   if (/\b(?:hex|binary|eml|raw|headers?|text)\b/.test(l)) return "plain";
   if (/\bjson\b/.test(l)) return "json";
+  if (/\b(?:yaml|yml|spring)\b/.test(l)) return "yaml";
+  if (/\b(?:properties|prop|env|ini)\b/.test(l)) return "properties";
+  if (/\btoml\b/.test(l)) return "toml";
+  if (/\bxml\b/.test(l)) return "xml";
+  if (/\bhtml?\b/.test(l)) return "html";
   if (/\b(?:python|pymongo|psycopg|pika|boto3|paho)\b/.test(l)) return "python";
   if (/\b(?:go|golang|pgx|franz-go|amqp091|minio-go|go-redis)\b/.test(l) || l.includes("net/smtp") || l.includes("nats.go")) {
     return "go";
@@ -103,11 +120,12 @@ export function detectCodeLanguage(
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) return "json";
   if (/^(SELECT|INSERT|UPDATE|DELETE|CREATE|WITH|EXPLAIN)\b/i.test(trimmed)) return "sql";
   if (/^(from\s+\w+\s+import|import\s+\w+\s*$)/m.test(trimmed)) return "python";
-  if (/^(package\s+\w+|func\s+\w+|import\s+\()/m.test(trimmed)) return "go";
+  if (/^(package\s+\w+|func\s+\w+|import\s+\()|\s:=\s/m.test(trimmed)) return "go";
   if (/^(import\s+.+\s+from\s+["']|const\s+\w+\s*=|await\s+)/m.test(trimmed)) return "js";
-  if (/^(curl|midbox|redis-cli|psql|kcat|aws|nats|swaks|eval|export|mosquitto_\w+)\b/.test(trimmed)) {
+  if (/^(curl|midbox|redis-cli|psql|kcat|aws|nats|swaks|eval|export|mosquitto_\w+)\b/m.test(trimmed)) {
     return "shell";
   }
+  if (/^<\??[a-zA-Z]/.test(trimmed)) return "xml";
   return "plain";
 }
 
@@ -412,6 +430,10 @@ export function highlightCode(code: string, lang: CodeLanguage): SyntaxToken[] {
     return [{ kind: "plain", text: code }];
   }
   if (lang === "json") return tokenizeJson(code);
+  if (lang === "yaml") return tokenizeYaml(code);
+  if (lang === "properties") return tokenizeProperties(code);
+  if (lang === "toml") return tokenizeToml(code);
+  if (lang === "xml" || lang === "html") return tokenizeXml(code);
   if (lang === "shell") return tokenizeShell(code);
   return tokenizeCode(code, lang);
 }

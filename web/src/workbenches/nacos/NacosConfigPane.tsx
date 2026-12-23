@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Copy,
   FileCode2,
@@ -10,8 +10,11 @@ import {
   Undo2,
 } from "lucide-react";
 import { Button, SlideDrawer } from "@/components/ui";
+import { JsonCodeBlock } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
 import { nacosMessages } from "@/i18n/workbenches/nacos";
+import { ConfigCodeEditor, configTypeToLanguage } from "./ConfigCodeEditor";
+import { computeLineDiff } from "./diff";
 import type { NacosConfigDetail, NacosConfigHistory } from "./types";
 
 const CONFIG_TYPES = ["yaml", "json", "properties", "toml", "xml", "html", "text"] as const;
@@ -107,6 +110,7 @@ interface NacosConfigBodyProps {
   onDescChange: (v: string) => void;
   onAppNameChange: (v: string) => void;
   onTagsChange: (v: string) => void;
+  onSaveShortcut?: () => void;
   onCopy: (text: string) => void;
 }
 
@@ -123,6 +127,7 @@ export function NacosConfigBody({
   onDescChange,
   onAppNameChange,
   onTagsChange,
+  onSaveShortcut,
   onCopy,
 }: NacosConfigBodyProps) {
   const nt = useScopedT(nacosMessages);
@@ -205,20 +210,23 @@ export function NacosConfigBody({
         </span>
       </div>
 
-      <textarea
+      <ConfigCodeEditor
         value={content}
-        onChange={(e) => onContentChange(e.target.value)}
-        spellCheck={false}
-        className="flex-1 min-h-[300px] w-full resize-none rounded-[8px] border border-line bg-code p-3.5 font-mono text-[12.5px] leading-[1.55] text-ink focus:outline-none focus:border-line-strong"
+        format={cfgType}
+        onChange={onContentChange}
+        onSaveShortcut={onSaveShortcut}
       />
     </div>
   );
 }
 
+type HistoryViewMode = "vsPrev" | "vsCurrent" | "full";
+
 interface NacosHistoryDrawerProps {
   open: boolean;
   detail: NacosConfigDetail | null;
   onRollback: (nid: number) => Promise<void>;
+  onCopy: (text: string) => void;
   onClose: () => void;
 }
 
@@ -226,20 +234,49 @@ export function NacosHistoryDrawer({
   open,
   detail,
   onRollback,
+  onCopy,
   onClose,
 }: NacosHistoryDrawerProps) {
   const { t } = useI18n();
   const nt = useScopedT(nacosMessages);
   const [selected, setSelected] = useState<NacosConfigHistory | null>(null);
+  const [viewMode, setViewMode] = useState<HistoryViewMode>("vsPrev");
   const [rolling, setRolling] = useState(false);
 
   const history = detail?.history ?? [];
 
   useEffect(() => {
     if (open) {
-      setSelected(history[0] ?? null);
+      const first = history[0] ?? null;
+      setSelected(first);
+      setViewMode(history.length > 1 ? "vsPrev" : "full");
     }
-  }, [open, detail?.config.md5]);
+  }, [open, detail?.config.group, detail?.config.data_id, detail?.config.md5]);
+
+  const selectedIndex = useMemo(
+    () => (selected ? history.findIndex((h) => h.id === selected.id) : -1),
+    [history, selected],
+  );
+  const prevRevision =
+    selectedIndex >= 0 && selectedIndex + 1 < history.length
+      ? history[selectedIndex + 1]
+      : null;
+
+  const diffData = useMemo(() => {
+    if (!selected || viewMode === "full") return null;
+    if (viewMode === "vsPrev") {
+      return {
+        fromLabel: prevRevision ? `#${prevRevision.id}` : "∅",
+        toLabel: `#${selected.id}`,
+        result: computeLineDiff(prevRevision?.content ?? "", selected.content),
+      };
+    }
+    return {
+      fromLabel: nt("cfg.currentVersion"),
+      toLabel: `#${selected.id}`,
+      result: computeLineDiff(detail?.config.content ?? "", selected.content),
+    };
+  }, [selected, viewMode, prevRevision, detail?.config.content, nt]);
 
   const opLabel = (op: string) => {
     if (op === "I") return nt("cfg.opInsert");
@@ -291,7 +328,7 @@ export function NacosHistoryDrawer({
         <div className="text-[13px] text-muted py-6 text-center">{nt("empty.history")}</div>
       ) : (
         <div className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1.5 max-h-[220px] overflow-y-auto pr-1">
+          <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto pr-1">
             {history.map((h) => {
               const active = selected?.id === h.id;
               return (
@@ -326,16 +363,104 @@ export function NacosHistoryDrawer({
               );
             })}
           </div>
+
           {selected && (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-[11.5px] font-mono text-muted">
-                <span>
-                  #{selected.id} · {selected.type} · md5:{selected.md5}
-                </span>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ["vsPrev", nt("cfg.diffVsPrev")],
+                      ["vsCurrent", nt("cfg.diffVsCurrent")],
+                      ["full", nt("cfg.fullContent")],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setViewMode(mode)}
+                      className={`px-2 py-1 rounded-[6px] text-[11.5px] cursor-pointer transition-colors ${
+                        viewMode === mode
+                          ? "bg-accent text-accent-fg font-medium"
+                          : "bg-subtle text-muted hover:text-ink border border-line"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {diffData && (
+                  <div className="flex items-center gap-2 font-mono text-[11.5px] tnum">
+                    <span className="text-muted">
+                      {diffData.fromLabel} → {diffData.toLabel}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-ok-soft text-ok font-semibold">
+                      +{diffData.result.added}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-err-soft text-err font-semibold">
+                      -{diffData.result.removed}
+                    </span>
+                  </div>
+                )}
               </div>
-              <pre className="m-0 p-3 rounded-[8px] border border-line bg-code font-mono text-[12px] leading-[1.5] overflow-auto max-h-[340px] whitespace-pre-wrap break-words text-ink">
-                {selected.content}
-              </pre>
+
+              {viewMode === "full" ? (
+                <JsonCodeBlock
+                  value={selected.content}
+                  label={`#${selected.id} · ${(selected.type || "text").toUpperCase()}`}
+                  language={configTypeToLanguage(selected.type)}
+                  onCopy={onCopy}
+                  maxHeight="max-h-[380px]"
+                />
+              ) : diffData && diffData.result.identical ? (
+                <div className="px-3.5 py-5 rounded-[8px] border border-line bg-subtle text-center text-[12.5px] text-muted">
+                  {nt("cfg.diffIdentical")}
+                </div>
+              ) : (
+                <div className="rounded-[8px] border border-line bg-code overflow-auto max-h-[380px]">
+                  {viewMode === "vsPrev" && !prevRevision && (
+                    <div className="px-3 py-1.5 text-[11px] text-muted bg-subtle border-b border-line">
+                      {nt("cfg.diffNoPrev")}
+                    </div>
+                  )}
+                  <table className="w-full border-collapse font-mono text-[12px] leading-[1.55] tnum">
+                    <tbody>
+                      {diffData?.result.lines.map((line, idx) => {
+                        const rowCls =
+                          line.kind === "add"
+                            ? "bg-ok-soft/75 text-ink"
+                            : line.kind === "del"
+                              ? "bg-err-soft/75 text-ink"
+                              : "text-muted";
+                        const sign =
+                          line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+                        const signCls =
+                          line.kind === "add"
+                            ? "text-ok font-semibold"
+                            : line.kind === "del"
+                              ? "text-err font-semibold"
+                              : "text-faint";
+                        return (
+                          <tr key={idx} className={rowCls}>
+                            <td className="select-none px-2 py-0 text-right text-[11px] text-faint w-[38px] border-r border-line/50 align-top">
+                              {line.oldLine ?? ""}
+                            </td>
+                            <td className="select-none px-2 py-0 text-right text-[11px] text-faint w-[38px] border-r border-line/50 align-top">
+                              {line.newLine ?? ""}
+                            </td>
+                            <td className={`select-none px-1.5 py-0 w-[18px] text-center align-top ${signCls}`}>
+                              {sign}
+                            </td>
+                            <td className="px-2 py-0 whitespace-pre">
+                              {line.text || " "}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
         </div>
