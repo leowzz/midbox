@@ -24,6 +24,7 @@ import (
 	"github.com/leo/midbox/internal/services/llmproxy"
 	"github.com/leo/midbox/internal/services/mongo"
 	"github.com/leo/midbox/internal/services/mqtt"
+	"github.com/leo/midbox/internal/services/mysql"
 	"github.com/leo/midbox/internal/services/nacos"
 	"github.com/leo/midbox/internal/services/nats"
 	"github.com/leo/midbox/internal/services/otlp"
@@ -125,7 +126,7 @@ func runCLI(args []string, streams ioStreams) int {
 			err := usageError("command %q does not accept a target instance PID", sub)
 			writeErrorOutput(streams.err, wantsJSON(sub, subArgs), err)
 			return exitCodeForError(err)
-		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "snapshot", "apply", "diff", "canary", "bundle", "mcp", "mail", "webhook", "otlp", "tls", "down":
+		case "status", "ps", "health", "env", "start", "stop", "restart", "config", "ns", "project", "inspect", "seed", "redis", "pg", "mysql", "snapshot", "apply", "diff", "canary", "bundle", "mcp", "mail", "webhook", "otlp", "tls", "down":
 			injected := injectLeadingPID(sub, first, subArgs)
 			if err := dispatchCommand(sub, injected, streams); err != nil {
 				writeErrorOutput(streams.err, wantsJSON(sub, injected), err)
@@ -178,6 +179,8 @@ func dispatchCommand(cmd string, args []string, streams ioStreams) error {
 		return cmdRedis(args, streams)
 	case "pg":
 		return cmdPG(args, streams)
+	case "mysql":
+		return cmdMySQL(args, streams)
 	case "snapshot":
 		return cmdSnapshot(args, streams)
 	case "apply":
@@ -289,6 +292,7 @@ Verification & Agent Commands:
 Service Shortcuts:
   redis        Run a Redis command (e.g. midbox redis SET k v)
   pg           Run SQL against PostgreSQL (e.g. midbox pg "SELECT 1")
+  mysql        Run SQL against MySQL (e.g. midbox mysql "SELECT 1")
   mail         Inspect caught SMTP emails & extract OTP (midbox mail otp)
   webhook      Inspect HTTP webhooks, wait for callbacks, replay & rules
   otlp         Query OpenTelemetry traces, metrics, and logs
@@ -572,6 +576,7 @@ func buildRegistry() *core.Registry {
 	reg.MustRegister(nacos.New)
 	reg.MustRegister(otlp.New)
 	reg.MustRegister(postgres.New)
+	reg.MustRegister(mysql.New)
 	reg.MustRegister(livekit.New)
 	reg.MustRegister(webhook.New)
 	reg.MustRegister(llmproxy.New)

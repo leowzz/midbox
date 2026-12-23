@@ -28,6 +28,7 @@ export interface SqlOverview {
   storage_bytes: number;
   connection_string: string;
   psql_command: string;
+  mysql_command?: string;
 }
 
 export interface SqlDatabaseEntry {

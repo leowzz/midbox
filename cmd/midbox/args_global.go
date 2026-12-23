@@ -18,6 +18,7 @@ var hoistableClientCommands = map[string]struct{}{
 	"seed":     {},
 	"redis":    {},
 	"pg":       {},
+	"mysql":    {},
 	"snapshot": {},
 	"apply":    {},
 	"diff":     {},

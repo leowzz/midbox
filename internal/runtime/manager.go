@@ -26,6 +26,7 @@ var (
 type Manager struct {
 	cacheDir       string
 	baseURL        string
+	mysqlBaseURL   string
 	livekitBaseURL string
 	httpClient     *http.Client
 	goos           string
@@ -47,10 +48,12 @@ func NewManager(cacheDir string) *Manager {
 	if baseURL == "" {
 		baseURL = DefaultRuntimeBaseURL
 	}
+	mysqlBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("MIDBOX_MYSQL_BASE_URL")), "/")
 	livekitBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("MIDBOX_LIVEKIT_BASE_URL")), "/")
 	return &Manager{
 		cacheDir:       filepath.Clean(dir),
 		baseURL:        strings.TrimRight(baseURL, "/"),
+		mysqlBaseURL:   mysqlBaseURL,
 		livekitBaseURL: livekitBaseURL,
 		httpClient:     &http.Client{Timeout: 10 * time.Minute},
 		goos:           goruntime.GOOS,
@@ -72,10 +75,12 @@ func (m *Manager) SetBaseURL(baseURL string) {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
 		m.baseURL = DefaultRuntimeBaseURL
+		m.mysqlBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MIDBOX_MYSQL_BASE_URL")), "/")
 		m.livekitBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MIDBOX_LIVEKIT_BASE_URL")), "/")
 		return
 	}
 	m.baseURL = trimmed
+	m.mysqlBaseURL = trimmed
 	m.livekitBaseURL = trimmed
 }
 
@@ -97,11 +102,19 @@ func (m *Manager) resolveEngineDownloadURL(engine, customURL, version string) (m
 	switch engine {
 	case EnginePostgres:
 		return resolvePostgresDownloadURL(m.getBaseURL(), customURL, m.goos, m.goarch, version)
+	case EngineMySQL:
+		return resolveMySQLDownloadURL(m.getMySQLBaseURL(), customURL, m.goos, m.goarch, version)
 	case EngineLiveKit:
 		return resolveLiveKitDownloadURL(m.getLiveKitBaseURL(), customURL, m.goos, m.goarch, version)
 	default:
 		return "", "", "", fmt.Errorf("%w: %q", ErrUnsupportedEngine, engine)
 	}
+}
+
+func (m *Manager) getMySQLBaseURL() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mysqlBaseURL
 }
 
 func (m *Manager) getLiveKitBaseURL() string {
@@ -310,14 +323,7 @@ func (m *Manager) ListInstalled(engine string) ([]Resolved, error) {
 		if results[i].Engine != results[j].Engine {
 			return results[i].Engine < results[j].Engine
 		}
-		mi, _ := parseMajorVersion(results[i].Version)
-		mj, _ := parseMajorVersion(results[j].Version)
-		ni, errI := strconv.Atoi(mi)
-		nj, errJ := strconv.Atoi(mj)
-		if errI == nil && errJ == nil && ni != nj {
-			return ni > nj
-		}
-		return results[i].Version > results[j].Version
+		return compareVersionDesc(results[i].Version, results[j].Version)
 	})
 
 	return results, nil
@@ -329,7 +335,10 @@ func (m *Manager) Remove(engine, version string) error {
 	if err != nil {
 		return err
 	}
-	major, err := parseMajorVersion(version)
+	if strings.TrimSpace(version) == "" {
+		return fmt.Errorf("%w: %q", ErrUnsupportedVersion, version)
+	}
+	major, err := resolveRequestedMajor(eng, version)
 	if err != nil || major == "" {
 		return fmt.Errorf("%w: %q", ErrUnsupportedVersion, version)
 	}
@@ -569,7 +578,7 @@ func (m *Manager) enrichAndCheckExtensions(ctx context.Context, cacheDir string,
 }
 
 func requestedOrResolvedMajor(engine, requested, resolved string) string {
-	if m, err := parseMajorVersion(resolved); err == nil && m != "" {
+	if m, err := resolveRequestedMajor(engine, resolved); err == nil && m != "" {
 		return m
 	}
 	if m, err := resolveRequestedMajor(engine, requested); err == nil && m != "" {
@@ -600,6 +609,8 @@ func requiredBinariesForEngine(engine, goos string) []string {
 	switch engine {
 	case EnginePostgres:
 		return postgresRequiredBinaries(goos)
+	case EngineMySQL:
+		return mysqlRequiredBinaries(goos)
 	case EngineLiveKit:
 		return livekitRequiredBinaries(goos)
 	default:
@@ -611,6 +622,8 @@ func defaultMajorForEngine(engine string) string {
 	switch engine {
 	case EnginePostgres:
 		return postgresDefaultMajor()
+	case EngineMySQL:
+		return mysqlDefaultSeries()
 	case EngineLiveKit:
 		return livekitDefaultMajor()
 	default:
@@ -622,6 +635,8 @@ func primaryBinaryForEngine(engine, goos string) string {
 	switch engine {
 	case EnginePostgres:
 		return binaryName("postgres", goos)
+	case EngineMySQL:
+		return binaryName("mysqld", goos)
 	case EngineLiveKit:
 		return binaryName("livekit-server", goos)
 	default:
@@ -633,6 +648,8 @@ func parseVersionOutputForEngine(engine, output string) (full string, major stri
 	switch engine {
 	case EnginePostgres:
 		return parsePostgresVersionOutput(output)
+	case EngineMySQL:
+		return parseMySQLVersionOutput(output)
 	case EngineLiveKit:
 		return parseLiveKitVersionOutput(output)
 	default:
@@ -647,6 +664,8 @@ func wellKnownBinDirsForEngine(engine, major, goos string) []string {
 			return nil
 		}
 		return wellKnownPostgresBinDirs(major, goos)
+	case EngineMySQL:
+		return wellKnownMySQLBinDirs(major, goos)
 	case EngineLiveKit:
 		switch goos {
 		case "darwin":
@@ -673,7 +692,44 @@ func resolveRequestedMajor(engine, version string) (string, error) {
 			return "", err
 		}
 		return major, nil
+	case EngineMySQL:
+		return parseMySQLSeries(version)
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnsupportedEngine, engine)
 	}
+}
+
+func compareVersionDesc(a, b string) bool {
+	pa := parseNumericSegments(a)
+	pb := parseNumericSegments(b)
+	n := len(pa)
+	if len(pb) < n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		if pa[i] != pb[i] {
+			return pa[i] > pb[i]
+		}
+	}
+	if len(pa) != len(pb) {
+		return len(pa) > len(pb)
+	}
+	return a > b
+}
+
+func parseNumericSegments(v string) []int {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if idx := strings.IndexAny(v, "-+ "); idx > 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			break
+		}
+		out = append(out, n)
+	}
+	return out
 }

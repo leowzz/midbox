@@ -1,11 +1,11 @@
 # MidBox 中间件能力矩阵与兼容边界
 
-本文档基于 MidBox 当前源码逐项核对，将内置的 **15 款中间件**（13 款进程内纯 Go 引擎 + 2 款托管原生引擎 `postgres`、`livekit`）与对应官方组件做横向对比，明确标注每项能力的 **支持 / 部分支持 / 不支持** 状态与未支持时的协议返回行为，便于在本机开发、内网联调与 CI 集成测试中快速评估兼容性。
+本文档基于 MidBox 当前源码逐项核对，将内置的 **16 款中间件**（13 款进程内纯 Go 引擎 + 3 款托管原生引擎 `postgres`、`mysql`、`livekit`）与对应官方组件做横向对比，明确标注每项能力的 **支持 / 部分支持 / 不支持** 状态与未支持时的协议返回行为，便于在本机开发、内网联调与 CI 集成测试中快速评估兼容性。
 
 > **设计前提（内网 Dev 零鉴权 + 同端口自动 TLS）**
-> MidBox 仅面向本机与内网开发环境，**严禁暴露公网或用于生产**。全部内置引擎与控制面均面向开发态零摩擦直连（忽略客户端密码、Token、SigV4/SigV2 签名、SASL 凭据或 AMQP vhost，LiveKit 默认签发 `devkey`/`secret` 开发凭据）；其中 14 款引擎与控制面均支持**同端口自动识别明文与 SSL/TLS**（全局 Dev Root CA 持久化于 `~/.midbox/tls/ca.crt`，可运行 `midbox tls trust` 一键写入系统信任库）。替换开发组件时只需改 `host:port`，业务侧认证与 TLS 配置可原样保留。
+> MidBox 仅面向本机与内网开发环境，**严禁暴露公网或用于生产**。全部内置引擎与控制面均面向开发态零摩擦直连（忽略客户端密码、Token、SigV4/SigV2 签名、SASL 凭据或 AMQP vhost，LiveKit 默认签发 `devkey`/`secret` 开发凭据）；其中 15 款引擎与控制面均支持**同端口自动识别明文与 SSL/TLS**（全局 Dev Root CA 持久化于 `~/.midbox/tls/ca.crt`，可运行 `midbox tls trust` 一键写入系统信任库）。替换开发组件时只需改 `host:port`，业务侧认证与 TLS 配置可原样保留。
 
-**快速导航**：[全局横向速览](#全局横向速览) · [全局通用边界](#全局通用边界) · [1. Redis](#1-redis) · [2. Kafka](#2-kafka) · [3. Elasticsearch](#3-elasticsearch) · [4. MongoDB](#4-mongodb) · [5. S3](#5-s3-storage) · [6. MQTT](#6-mqtt-broker) · [7. SMTP](#7-smtp-mail-catcher) · [8. RabbitMQ](#8-rabbitmq) · [9. NATS](#9-nats) · [10. OTLP](#10-otlp-telemetry) · [11. PostgreSQL](#11-postgresql) · [12. Webhook](#12-webhook-catcher) · [13. LLM Replay Proxy](#13-llm-replay-proxy) · [14. Nacos](#14-nacos) · [15. LiveKit](#15-livekit) · [选型建议](#快速选型建议)
+**快速导航**：[全局横向速览](#全局横向速览) · [全局通用边界](#全局通用边界) · [1. Redis](#1-redis) · [2. Kafka](#2-kafka) · [3. Elasticsearch](#3-elasticsearch) · [4. MongoDB](#4-mongodb) · [5. S3](#5-s3-storage) · [6. MQTT](#6-mqtt-broker) · [7. SMTP](#7-smtp-mail-catcher) · [8. RabbitMQ](#8-rabbitmq) · [9. NATS](#9-nats) · [10. OTLP](#10-otlp-telemetry) · [11. PostgreSQL](#11-postgresql) · [12. Webhook](#12-webhook-catcher) · [13. LLM Replay Proxy](#13-llm-replay-proxy) · [14. Nacos](#14-nacos) · [15. LiveKit](#15-livekit) · [16. MySQL](#16-mysql) · [选型建议](#快速选型建议)
 
 ## 状态图例
 
@@ -37,6 +37,7 @@
 | **LLM Replay Proxy**（`llmproxy`） | VCR / Hoverfly / WireMock（LLM 录放） | `:20490` | HTTP/1.1 & HTTPS & WS / WSS（RFC 6455） | `cassettes/<sha256>.json` | OpenAI / Anthropic / Gemini SDK、`curl`、标准 WS 客户端 | 协议无关透传（`/v1/chat/completions`、`/v1/responses`、`/v1/messages` 等）、32 KiB 零缓冲 SSE 流式透传、WS 双向帧录放与离线逐轮回放、自动凭据脱敏、`auto/record/replay` 热切；不做模糊语义匹配、gRPC 双向流与生产路由限流 |
 | **Nacos**（`nacos`） | Apache Nacos 3.x / 2.x | `:8848`（HTTP）<br>`:9848`（gRPC） | Nacos HTTP v1/v2/v3 + gRPC v2/v3（h2c/TLS） | 真实托管配置文件（`configs/`）+ JSONL 历史 | `nacos-client` 3.x/2.x、`nacos-sdk-go/v2`、Spring Cloud Alibaba、`curl` | 真实明文配置文件落盘托管、HTTP v1/v2 与 3.x `/v3/{client,admin,console}`、gRPC 能力协商与 3.x 模糊订阅（Fuzzy Watch）、历史回滚、服务发现与全局世界快照 Diff/Canary/Fork 集成；单节点开发态，无集群 Raft 与鉴权 ACL |
 | **LiveKit**（`livekit`） | LiveKit Server 1.x（托管原生） | `:7880`（HTTP/WS）<br>`:7881`（ICE/TCP）<br>`:7882`（UDP Mux） | HTTP / WS 信令 + Twirp RoomService + WebRTC ICE/TCP & UDP | 托管原生 `livekit-server` 子进程 + 生成式 `livekit.yaml` | `livekit-client`、`livekit-agents`、`livekit-server-sdk`、`lk` CLI | 零 Docker 原生托管 SFU、内置 `devkey`/`secret` 凭据与 HS256 JWT 签发、Twirp 房间/参与者巡检、`127.0.0.1` 自动回环候选与 `custom_yaml` 深度合并；单节点开发态，不含内置 TURN/Ingress/Egress 集群 |
+| **MySQL**（`mysql`） | MySQL 8.4 LTS / 8.0 / 5.7（托管原生） | `:3306` | MySQL Wire v10（明文 + `SSLRequest` TLS） | 原生 InnoDB datadir + CoW 快照（APFS/reflink） | `mysql` CLI、`go-sql-driver/mysql`、`mysql2`、`PyMySQL`、JDBC | 100% 原生 InnoDB SQL/JSON/事务/外键/索引 + 本地免密登录 + 同端口 SSL/TLS + 亚秒级 CoW 快照与回滚（`clean`/`_last`）与跨版本切换自动保护快照；单节点开发态，无主从复制/MGR |
 
 ### 全局通用边界
 
@@ -323,6 +324,23 @@
 | **托管运行时解析与生命周期** | 需手工安装 `livekit-server` 或运行 Docker 镜像 | **✅ 已支持** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`~/.midbox/runtimes/livekit`）-> `system` PATH -> 自动下载（Linux/Windows 官方 GitHub Releases、macOS 官方 Homebrew Core OCI Bottle，支持 `download_url` 镜像覆写）四级解析；独立进程组隔离、`livekit.pid` 三态自检与孤儿进程清理、停服优雅关闭，停服态支持离线 `runtime.status` 查询 |
 | **端口冲突自动递增与环境注入** | 固定默认 `7880`/`7881`/`7882` | **✅ 已支持** | ✅ 默认 HTTP/WS 端口与 RTC TCP/UDP 端口在多命名空间或外部占用时均自动扫描空闲端口，并通过 `midbox env` 实时导出实际绑定的 `LIVEKIT_*` 连接与 RTC 端口变量 |
 | **分布式集群、TURN 与录制管线** | Redis 协调多节点、内置 TURN/TLS、Egress/Ingress 服务 | **❌ 不支持** | 单节点开发态 `development: true` 模式，未内置公网 TURN/TLS 证书终止、多节点 Redis 调度及 Egress/Ingress 伴随服务；生产部署请切换官方集群或 LiveKit Cloud |
+
+---
+
+## 16. MySQL
+
+- **服务标识与对标**：`mysql` · 托管原生 MySQL Community Server（`8.4` LTS / `8.0` / `5.7`） · 默认 `127.0.0.1:3306`（TCP 明文与同端口 `SSLRequest` TLS，端口冲突自动递增）
+- **配置参数（`Options`）**：`version`（`8.4`/`8.0`/`5.7`，默认 `8.4`，按版本隔离数据目录并在切换前自动拍摄保护快照）、`database`（string，默认 `midbox`）、`username`（string，默认 `root`）、`binary_dir`（string，默认空）、`download_url`（string，默认空）、`auto_download`（bool，默认 `true`）、`buffer_pool_size`（string，默认 `64M`）、`max_connections`（int `5-1000`，默认 `50`）、`durability`（`safe`/`fast`，默认 `safe`）、`sql_mode`（string，高级配置，默认空）、`custom_conf`（string，高级配置，追加到 `my.cnf` `[mysqld]` 段）
+- **环境变量导出**：`MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`、`MYSQL_URL`、`MYSQL_DSN`
+- **控制台工作台（`sql`）**：Browser（多库切换与建/删库、表列表与行列排序/过滤/分页、表结构/索引/外键检查、行详情抽屉）、SQL Query（编辑器、历史记录、CSV/JSON 导出、快捷模板）、Snapshots（CoW 快照创建、一键回滚、`_last` 自动备份与 `clean` 基线，停服态离线可管理）、Quick Start（实时指标、`seed`、多语言驱动示例与缓存运行时状态）及 `⌘J` Quick SQL Dock
+
+| 能力模块 | 官方 MySQL 能力 | 状态 | 已实现范围 / 缺失项与报错说明 |
+| :--- | :--- | :--- | :--- |
+| **原生 MySQL 内核与 SQL 兼容性** | MySQL 8.4 LTS / 8.0 / 5.7 完整 InnoDB 引擎、SQL、JSON、事务、外键、索引、视图、存储过程 | **✅ 已支持** | ✅ 直接拉起托管原生 `mysqld` 子进程，100% 兼容原生 SQL 语法、InnoDB ACID 事务、`JSON` 类型与函数、外键约束、多版本隔离（`v8.4`/`v8.0`/`v5.7` 独立数据目录）及所有标准客户端（`mysql` CLI、`go-sql-driver/mysql`、`mysql2`、`PyMySQL`、JDBC 等）；默认关闭 `performance_schema` 与 `mysqlx` 并设 `innodb_buffer_pool_size=64M` 降低本机内存占用 |
+| **零鉴权开发态与同端口 TLS** | 密码认证、`caching_sha2_password` / `mysql_native_password`、SSL/TLS | **✅ 已支持** | ✅ 通过 `--initialize-insecure` 与幂等 `--init-file` 为 `root@%`、`root@localhost` 及配置用户名确保本地免密超级权限；同时在 8.4 上通过 `loose_mysql_native_password=ON` 兼容老旧驱动；自动导出 Dev Root CA 叶子证书并启用同端口明文 + `SSLRequest` TLS 共存 |
+| **托管运行时解析与生命周期** | 手工安装 `mysqld` 或维护 Docker 容器 | **✅ 已支持** | ✅ 按 `explicit`（`binary_dir`）-> `cache`（`~/.midbox/runtimes/mysql/<series>`）-> `system` PATH（含 Homebrew / `/usr/local/mysql`，自动排除 MariaDB）-> 自动下载（Oracle `cdn.mysql.com/archives` 永久归档，Linux amd64 优先 `-minimal.tar.xz` 约 61-66 MiB，支持 HTTP Range 断点续传与 `download_url` 镜像覆写）四级解析；独立进程组隔离、`mysqld.pid` 三态自检与孤儿清理、`SIGTERM` 优雅停机，Linux 自动桥接 Ubuntu 24.04 `libaio.so.1t64` |
+| **CoW 快照、跨版本保护与 Fork** | `mysqldump` 逻辑导入导出 | **✅ 已支持** | ✅ 首次初始化自动保留系统基线快照 `clean`；通过 `QuiesceHooks` 优雅停库 -> 清理 `mysqld.pid`/socket -> APFS/reflink CoW 克隆 -> 重启就绪；回滚前自动备份 `_last`；切换 `8.4`/`8.0`/`5.7` 时经 `PrepareConfigUpdate` 自动拍摄保护快照；支持命名空间 `ns fork`、便携快照导入导出、世界状态 `diff` 与 `canary` 扫描 |
+| **主从复制、Group Replication 与 Binlog 订阅** | 主从同步、MGR 高可用、CDC Binlog | **❌ 不支持** | 单节点开发态定位，默认关闭 binlog（`loose_skip_log_bin=ON`）以降低快照体积与磁盘 IO；如需临时开启 binlog 可在 `custom_conf` 中覆盖；生产高可用请切回官方集群或托管云数据库 |
 
 ---
 

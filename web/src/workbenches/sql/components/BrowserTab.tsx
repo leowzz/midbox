@@ -5,6 +5,7 @@ import { Button, EmptyState, IconButton, SegmentedTabs } from "@/components/ui";
 import { SplitBrowser, type BrowserItem } from "@/components/workbench";
 import { useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
+import type { SqlDialect } from "../dialect";
 import {
   PAGE_SIZE,
   type BrowserDetailMode,
@@ -17,11 +18,11 @@ import {
   type TableSortDir,
   type TableSortField,
 } from "../types";
-import { quoteIdent } from "../utils";
 import { SqlRowDetailDrawer, SqlSchemaView } from "./SchemaAndModals";
 import { TableDataFooter, TableDataPane } from "./TableDataPane";
 
 interface BrowserTabProps {
+  dialect: SqlDialect;
   running: boolean;
   activeDb: string;
   selectedSchema: string;
@@ -38,6 +39,7 @@ interface BrowserTabProps {
 }
 
 export function BrowserTab({
+  dialect,
   running,
   activeDb,
   selectedSchema,
@@ -244,6 +246,14 @@ export function BrowserTab({
     setTableSortDir(field === "name" ? "asc" : "desc");
   };
 
+  const formatTableDisplayName = useCallback(
+    (tbl: SqlTableEntry) =>
+      tbl.schema && tbl.schema !== "public" && tbl.schema !== activeDb
+        ? `${tbl.schema}.${tbl.name}`
+        : tbl.name,
+    [activeDb],
+  );
+
   const sortedFilteredTables = useMemo(() => {
     const q = tableFilter.trim().toLowerCase();
     const list =
@@ -255,11 +265,8 @@ export function BrowserTab({
           );
 
     const dir = tableSortDir === "asc" ? 1 : -1;
-    const compareName = (a: SqlTableEntry, b: SqlTableEntry) => {
-      const aKey = a.schema && a.schema !== "public" ? `${a.schema}.${a.name}` : a.name;
-      const bKey = b.schema && b.schema !== "public" ? `${b.schema}.${b.name}` : b.name;
-      return aKey.localeCompare(bKey);
-    };
+    const compareName = (a: SqlTableEntry, b: SqlTableEntry) =>
+      formatTableDisplayName(a).localeCompare(formatTableDisplayName(b));
 
     list.sort((a, b) => {
       if (tableSortField === "rows") {
@@ -279,13 +286,13 @@ export function BrowserTab({
       return compareName(a, b) * dir;
     });
     return list;
-  }, [tableFilter, tableSortDir, tableSortField, tables]);
+  }, [formatTableDisplayName, tableFilter, tableSortDir, tableSortField, tables]);
 
   const browserItems: BrowserItem[] = useMemo(
     () =>
       sortedFilteredTables.map((tbl) => ({
         id: `${tbl.schema}.${tbl.name}`,
-        label: tbl.schema && tbl.schema !== "public" ? `${tbl.schema}.${tbl.name}` : tbl.name,
+        label: formatTableDisplayName(tbl),
         sublabel: wt("browser.rowsBadge", { count: (tbl.row_estimate ?? 0).toLocaleString() }),
         sublabelRight: formatBytes(tbl.size_bytes ?? 0),
         badge:
@@ -295,7 +302,7 @@ export function BrowserTab({
             ? tbl.type.slice(0, 6)
             : undefined,
       })),
-    [sortedFilteredTables, wt],
+    [formatTableDisplayName, sortedFilteredTables, wt],
   );
 
   const handleSort = (colName: string) => {
@@ -431,7 +438,7 @@ export function BrowserTab({
                   size="sm"
                   onClick={() =>
                     onOpenInQuery(
-                      `SELECT *\nFROM ${quoteIdent(selectedTable.schema)}.${quoteIdent(selectedTable.name)}\nLIMIT 50;`,
+                      `SELECT *\nFROM ${dialect.quoteIdent(selectedTable.schema)}.${dialect.quoteIdent(selectedTable.name)}\nLIMIT 50;`,
                       activeDb,
                     )
                   }
@@ -466,10 +473,7 @@ export function BrowserTab({
                     </Button>
                     <Button
                       onClick={() =>
-                        onOpenInQuery(
-                          "CREATE TABLE notes (\n  id SERIAL PRIMARY KEY,\n  title TEXT NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT now()\n);",
-                          activeDb,
-                        )
+                        onOpenInQuery(dialect.createTableExample, activeDb)
                       }
                     >
                       <Code2 className="w-3.5 h-3.5" />

@@ -16,7 +16,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     nats: "内置 NATS Core 服务端，支持主题通配符路由（* 与 >）、队列组、消息头（HPUB/HMSG）、请求-响应（含 503 无响应者）与历史消息持久化。",
     nacos: "内置 Nacos 3.x / 2.x / 1.x 配置中心与服务发现服务端，支持真实配置文件落盘托管、HTTP v1/v2/v3（client/admin/console）、gRPC 实时推送与 3.x 模糊订阅、长轮询、历史回滚与全局快照同步。",
     otlp: "内置 OpenTelemetry OTLP/HTTP 接收器（JSON 与 Protobuf），支持链路追踪、指标与日志采集，并提供 MidBox 自监控。",
-    mysql: "规划中的内置 MySQL 协议兼容关系型数据库，基于 SQLite WAL 引擎。",
+    mysql: "零 Docker 原生托管 MySQL（MySQL 8.4 LTS / 8.0 / 5.7），支持真实 MySQL Wire v10 协议、自动 TLS 与 CoW 毫秒级快照回滚。",
     postgres: "零 Docker 原生托管 PostgreSQL（PG 18 / 17 / 16），支持真实 PG Wire v3 协议与 CoW 毫秒级快照回滚。",
     vector: "规划中的内置向量相似度检索引擎，支持 HNSW 索引与 Qdrant HTTP API。",
   },
@@ -35,7 +35,7 @@ export const serviceDescMessages: Record<Locale, Record<string, string>> = {
     nats: "Embedded Core NATS server with Subject Trie wildcard routing (* and >), Queue Groups, Headers (HPUB/HMSG), Request-Reply with 503 No Responders, and persistent message history.",
     nacos: "Embedded Nacos 3.x / 2.x / 1.x config center and service registry with real hosted config files, HTTP v1/v2/v3 (client/admin/console), gRPC push & 3.x Fuzzy Watch, long-polling, revision history, and global world-snapshot support.",
     otlp: "Embedded OpenTelemetry OTLP/HTTP receiver (JSON & Protobuf) for traces, metrics, and logs with MidBox self-monitoring.",
-    mysql: "Planned embedded MySQL wire-compatible relational database backed by SQLite WAL.",
+    mysql: "Zero-Docker managed native MySQL (MySQL 8.4 LTS / 8.0 / 5.7) with real MySQL Wire v10 protocol, auto TLS, and CoW instant snapshot rollback.",
     postgres: "Zero-Docker managed native PostgreSQL (PG 18 / 17 / 16) with real PG Wire v3 protocol and CoW instant snapshot rollback.",
     vector: "Planned embedded vector similarity search engine with HNSW indexing and Qdrant HTTP API.",
   },
@@ -409,6 +409,52 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
       label: "自定义 postgresql.conf",
       description: "追加到 postgresql.conf 的额外 key = value 参数（换行或分号分隔）。",
     },
+
+    // MySQL
+    "mysql.version": {
+      label: "MySQL 版本",
+      description: "托管原生 MySQL 发行系列（支持 8.4 LTS、8.0、5.7）。",
+    },
+    "mysql.database": {
+      label: "默认数据库",
+      description: "启动后自动创建并默认连接的 UTF8MB4 数据库名称。",
+    },
+    "mysql.username": {
+      label: "初始化用户名",
+      description: "启动时确保存在的本地免密超级账号名（root 始终免密）。",
+    },
+    "mysql.binary_dir": {
+      label: "自定义二进制目录",
+      description: "可选，显式指定本地包含 mysqld 的 bin 目录路径。",
+    },
+    "mysql.download_url": {
+      label: "自定义下载 URL",
+      description: "可选，填写归档直链（.tar.gz/.tar.xz/.zip）或镜像前缀（留空默认从 Oracle MySQL 官方归档下载）。",
+    },
+    "mysql.auto_download": {
+      label: "自动下载运行时",
+      description: "当本机未命中缓存或系统 PATH 时，自动下载对应版本的官方 MySQL 运行时。",
+    },
+    "mysql.buffer_pool_size": {
+      label: "InnoDB 缓冲池（buffer_pool_size）",
+      description: "MySQL innodb_buffer_pool_size 内存大小（开发态默认 64M）。",
+    },
+    "mysql.max_connections": {
+      label: "最大连接数",
+      description: "MySQL 允许的最大并发客户端连接数。",
+    },
+    "mysql.durability": {
+      label: "持久化模式",
+      description: "safe 启用 innodb_flush_log_at_trx_commit=1；fast 关闭每次提交刷盘与 doublewrite 以加速临时开发与 CI。",
+    },
+    "mysql.sql_mode": {
+      label: "SQL Mode",
+      description: "可选覆盖 MySQL sql_mode（留空沿用所选版本的默认模式）。",
+    },
+    "mysql.custom_conf": {
+      label: "自定义 my.cnf",
+      description: "追加到 my.cnf [mysqld] 段的额外 key = value 参数（换行或分号分隔）。",
+    },
   },
   en: {
     "redis.aof_rewrite_min_mb": {
@@ -486,6 +532,50 @@ export const optionMetaMessages: Record<Locale, Record<string, OptionMetaEntry>>
     "postgres.custom_conf": {
       label: "Custom postgresql.conf",
       description: "Additional key = value directives appended to postgresql.conf (newline or semicolon separated).",
+    },
+    "mysql.version": {
+      label: "MySQL Version",
+      description: "Managed native MySQL release series (8.4 LTS, 8.0, or 5.7).",
+    },
+    "mysql.database": {
+      label: "Default Database",
+      description: "UTF8MB4 database automatically created on boot and selected by default.",
+    },
+    "mysql.username": {
+      label: "Bootstrap Username",
+      description: "Passwordless superuser account ensured on boot (root is always passwordless locally).",
+    },
+    "mysql.binary_dir": {
+      label: "Custom Binary Dir",
+      description: "Optional explicit path to a local bin directory containing mysqld.",
+    },
+    "mysql.download_url": {
+      label: "Custom Download URL",
+      description: "Optional direct archive URL (.tar.gz/.tar.xz/.zip) or mirror prefix (defaults to Oracle MySQL Archives).",
+    },
+    "mysql.auto_download": {
+      label: "Auto-download Runtime",
+      description: "Automatically download the requested MySQL runtime if not cached or on PATH.",
+    },
+    "mysql.buffer_pool_size": {
+      label: "InnoDB Buffer Pool",
+      description: "MySQL innodb_buffer_pool_size memory allocation (dev-tuned default 64M).",
+    },
+    "mysql.max_connections": {
+      label: "Max Connections",
+      description: "Maximum concurrent client connections allowed by MySQL.",
+    },
+    "mysql.durability": {
+      label: "Durability Mode",
+      description: "safe uses innodb_flush_log_at_trx_commit=1; fast disables per-commit flush and doublewrite for disposable dev/CI runs.",
+    },
+    "mysql.sql_mode": {
+      label: "SQL Mode",
+      description: "Optional MySQL sql_mode override (empty keeps the version default).",
+    },
+    "mysql.custom_conf": {
+      label: "Custom my.cnf",
+      description: "Additional key = value directives appended to [mysqld] in my.cnf (newline or semicolon separated).",
     },
     "nats.jetstream": {
       label: "Enable JetStream",

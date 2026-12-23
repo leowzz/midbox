@@ -97,7 +97,7 @@ func seedActionForService(svc string) string {
 	switch svc {
 	case "redis":
 		return "demo"
-	case "postgres":
+	case "postgres", "mysql":
 		return "seed"
 	default:
 		return "seed_demo"

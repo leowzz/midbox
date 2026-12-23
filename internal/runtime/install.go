@@ -200,7 +200,7 @@ func resolveImportVersion(engine, version string) (major, stored string, err err
 		major = defaultMajorForEngine(engine)
 		return major, major, nil
 	}
-	major, err = parseMajorVersion(trimmed)
+	major, err = resolveRequestedMajor(engine, trimmed)
 	if err != nil || major == "" {
 		return "", "", fmt.Errorf("%w: %q", ErrUnsupportedVersion, version)
 	}

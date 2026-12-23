@@ -67,8 +67,11 @@ func TestDefaultCacheDirAndSupportedVersions(t *testing.T) {
 		if !reflect.DeepEqual(SupportedVersions("POSTGRES"), want) {
 			t.Fatalf("SupportedVersions mutated unexpectedly")
 		}
-		if unknown := SupportedVersions("mysql"); unknown != nil {
-			t.Fatalf("SupportedVersions(mysql) = %v, want nil", unknown)
+		if gotMySQL := SupportedVersions("mysql"); !reflect.DeepEqual(gotMySQL, []string{"8.4", "8.0", "5.7"}) {
+			t.Fatalf("SupportedVersions(mysql) = %v, want [8.4 8.0 5.7]", gotMySQL)
+		}
+		if unknown := SupportedVersions("oracle"); unknown != nil {
+			t.Fatalf("SupportedVersions(oracle) = %v, want nil", unknown)
 		}
 	})
 }

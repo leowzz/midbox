@@ -57,10 +57,10 @@ smoke:
 	go test -race -v -count=1 ./test/smoke/...
 
 smoke-embedded:
-	MIDBOX_EMBEDDED_ONLY=1 go test -race -v -count=1 ./test/smoke -skip 'TestSmokePostgres|TestSmokeLiveKit'
+	MIDBOX_EMBEDDED_ONLY=1 go test -race -v -count=1 ./test/smoke -skip 'TestSmokePostgres|TestSmokeMySQL|TestSmokeLiveKit'
 
 smoke-native:
-	MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v -count=1 ./test/smoke -run 'TestSmokePostgres|TestSmokeLiveKit'
+	MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_MYSQL=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v -count=1 ./test/smoke -run 'TestSmokePostgres|TestSmokeMySQL|TestSmokeLiveKit'
 
 # Run a single middleware smoke suite: make smoke-svc SVC=Kafka
 # (or: go test -race -v ./test/smoke -run TestSmokeKafka)

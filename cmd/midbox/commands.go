@@ -673,6 +673,40 @@ func buildServiceEnvVars(svc core.ServiceSnapshot) []envEntry {
 			{Key: "POSTGRES_ASYNC_URL", Value: pgAsyncURL},
 			{Key: "DATABASE_URL", Value: pgURL},
 		}
+	case "mysql":
+		user := strings.TrimSpace(optStr(svc.Options, "username", "root"))
+		if user == "" {
+			user = "root"
+		}
+		db := strings.TrimSpace(optStr(svc.Options, "database", "midbox"))
+		if db == "" {
+			db = "midbox"
+		}
+		password := optStr(svc.Options, "password", "")
+		u := url.URL{
+			Scheme: "mysql",
+			User:   url.User(user),
+			Host:   hostPort,
+			Path:   "/" + db,
+		}
+		if password != "" {
+			u.User = url.UserPassword(user, password)
+		}
+		mysqlURL := u.String()
+		dsnAuth := user
+		if password != "" {
+			dsnAuth += ":" + password
+		}
+		mysqlDSN := fmt.Sprintf("%s@tcp(%s)/%s?parseTime=true", dsnAuth, hostPort, db)
+		return []envEntry{
+			{Key: "MYSQL_HOST", Value: host},
+			{Key: "MYSQL_PORT", Value: portStr},
+			{Key: "MYSQL_USER", Value: user},
+			{Key: "MYSQL_PASSWORD", Value: password},
+			{Key: "MYSQL_DATABASE", Value: db},
+			{Key: "MYSQL_URL", Value: mysqlURL},
+			{Key: "MYSQL_DSN", Value: mysqlDSN},
+		}
 	default:
 		return nil
 	}

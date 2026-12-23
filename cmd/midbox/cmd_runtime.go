@@ -45,8 +45,8 @@ func cmdRuntime(args []string, streams ioStreams) error {
 func printRuntimeHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: midbox runtime <list|status|install|import|remove|compact|ext> [engine] [flags]
 
-Manage local managed native runtimes (e.g. PostgreSQL 18/17/16, LiveKit 1) directly on disk.
-Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR, MIDBOX_RUNTIME_BASE_URL, MIDBOX_LIVEKIT_BASE_URL).
+Manage local managed native runtimes (e.g. PostgreSQL 18/17/16, MySQL 8.4/8.0/5.7, LiveKit 1) directly on disk.
+Operates locally without requiring a running MidBox daemon (env: MIDBOX_RUNTIME_DIR, MIDBOX_RUNTIME_BASE_URL, MIDBOX_MYSQL_BASE_URL, MIDBOX_LIVEKIT_BASE_URL).
 
 Subcommands:
   list [engine] [--cache-dir <dir>] [--json]
@@ -54,7 +54,7 @@ Subcommands:
   status [engine] [--version <ver>] [--cache-dir <dir>] [--json]
                                     Check whether a runtime is available in cache or system PATH
   install [engine] [--version <ver>] [--cache-dir <dir>] [--json]
-                                    Download and cache a managed native runtime (postgres | livekit)
+                                    Download and cache a managed native runtime (postgres | mysql | livekit)
   import [engine] --from <archive|dir> [--version <ver>] [--cache-dir <dir>] [--json]
                                     Import a local .tar.gz/.tar.xz/.zip/.jar archive or bin directory
   remove [engine] --version <ver> [--cache-dir <dir>] [--json]
@@ -67,10 +67,11 @@ Subcommands:
 Examples:
   midbox runtime list
   midbox runtime status postgres --version 18 --json
+  midbox runtime install mysql --version 8.4
   midbox runtime install livekit
   midbox runtime install postgres --version 18
   midbox runtime import postgres --version 17 --from ~/Downloads/postgresql-17.12.0-aarch64-apple-darwin.tar.gz
-  midbox runtime remove livekit --version 1
+  midbox runtime remove mysql --version 5.7
   midbox runtime compact
 `)
 }

@@ -4,11 +4,11 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
-**一个单文件 Go 二进制，内置 15 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
+**一个单文件 Go 二进制，内置 16 款真协议中间件与统一控制台——告别本地与 CI 的 Docker 中间件全家桶。**
 
 > A single-binary, polyglot embedded middleware stack with a unified web console — real wire protocols, zero Docker, copy-a-folder backups.
 
-**单文件 Go 二进制（零 CGO）** · **13 款纯 Go 内置引擎 + 2 款托管原生引擎（PostgreSQL / LiveKit）** · **零鉴权 + 同端口自动 TLS** · **多命名空间与世界快照** · **Agent 友好 CLI / MCP**
+**单文件 Go 二进制（零 CGO）** · **13 款纯 Go 内置引擎 + 3 款托管原生引擎（PostgreSQL / MySQL / LiveKit）** · **零鉴权 + 同端口自动 TLS** · **多命名空间与世界快照** · **Agent 友好 CLI / MCP**
 
 <p align="center">
   <img src="./docs/assets/screenshot-dashboard.webp" alt="MidBox 统一控制台与自监控面板" width="100%" />
@@ -35,9 +35,9 @@ MidBox 的目标是将「写代码之前先运维一排基础设施」的成本�
 
 ---
 
-## 内置中间件（15 款）
+## 内置中间件（16 款）
 
-MidBox 采用双引擎范式：**13 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **2 款托管原生内核引擎**（`postgres`、`livekit`，独立缓存官方二进制按需拉起）。其中 14 款引擎与控制面支持**同端口明文与 SSL/TLS 自动识别**（LiveKit 提供本机 HTTP/WS 信令与 WebRTC ICE/TCP & UDP）。
+MidBox 采用双引擎范式：**13 款进程内纯 Go 引擎**（零外部依赖、毫秒级启停）+ **3 款托管原生内核引擎**（`postgres`、`mysql`、`livekit`，独立缓存官方二进制按需拉起）。其中 15 款引擎与控制面支持**同端口明文与 SSL/TLS 自动识别**（LiveKit 提供本机 HTTP/WS 信令与 WebRTC ICE/TCP & UDP）。
 
 | 中间件 | 默认端口 | 协议与核心能力 | 存储与持久化 | 控制台工作台 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -55,10 +55,11 @@ MidBox 采用双引擎范式：**13 款进程内纯 Go 引擎**（零外部依�
 | **Nacos**（`nacos`） | `:8848`<br>`:9848` | Nacos 3.x / 2.x / 1.x HTTP v1/v2/v3 + gRPC 实时推送 & Fuzzy Watch + 服务发现 | 真实明文托管配置文件（`configs/`）+ JSONL 修订历史 | Configs（高亮/Diff/回滚）/ Services / Namespaces |
 | **OTLP Telemetry**（`otlp`） | `:4318`<br>`:4317` | OTLP HTTP & gRPC + Prom Remote Write + Loki Push | 紧凑有界环形存储 + `traces`/`metrics`/`logs.jsonl` + 自监控 | Traces Waterfall / Metrics / Logs |
 | **PostgreSQL**（`postgres`） | `:5432` | PG Wire v3（托管原生 PG 16/17/18 + 扩展叠加 + `SSLRequest` TLS） | 原生 PGDATA + APFS/reflink CoW 秒级快照与回滚 | Browser / Query / Snapshots / Extensions / Quick Start |
+| **MySQL**（`mysql`） | `:3306` | MySQL Wire v10（托管原生 MySQL 8.4 LTS / 8.0 / 5.7 + `SSLRequest` TLS） | 原生 InnoDB datadir + APFS/reflink CoW 秒级快照与回滚 | Browser / Query / Snapshots / Quick Start |
 | **LiveKit**（`livekit`） | `:7880`<br>`:7881`/`:7882` | 托管原生 LiveKit 1.x WebRTC SFU（HTTP/WS + ICE/TCP + UDP Mux + Twirp + JWT） | 托管原生子进程 + 生成式 `livekit.yaml`（支持 `custom_yaml` 合并） | Rooms / Participants / Token Mint / Quick Start |
 
-- **能力与边界**：各引擎完整命令、操作符、配置参数与不支持项，见 [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)；托管原生 PG 详细用法见 [**PostgreSQL 指南（`docs/postgres.md`）**](./docs/postgres.md)。
-- **规划扩展**：MySQL（托管原生二进制 + CoW 快照）、Vector DB / Qdrant（Embedded HNSW + Snapshot）。
+- **能力与边界**：各引擎完整命令、操作符、配置参数与不支持项，见 [**功能与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md)；托管原生数据库用法见 [**PostgreSQL 指南（`docs/postgres.md`）**](./docs/postgres.md) 与 [**MySQL 指南（`docs/mysql.md`）**](./docs/mysql.md)。
+- **规划扩展**：Vector DB / Qdrant（Embedded HNSW + Snapshot）。
 
 ---
 
@@ -81,7 +82,7 @@ make build
 ./dist/midbox serve
 
 # 指定启用多个中间件
-./dist/midbox serve --enable redis,postgres,s3,kafka,es,mongo,mqtt,smtp,webhook,llmproxy,rabbitmq,nats,nacos,otlp,livekit
+./dist/midbox serve --enable redis,postgres,mysql,s3,kafka,es,mongo,mqtt,smtp,webhook,llmproxy,rabbitmq,nats,nacos,otlp,livekit
 
 # 仅启动控制面，按需在控制台手动开启中间件
 ./dist/midbox serve --no-autostart
@@ -121,9 +122,11 @@ eval "$(./dist/midbox env --format export)"
 # 4. 高频快捷命令与通用 Inspector
 ./dist/midbox redis SET session:agent "ready"
 ./dist/midbox pg "SELECT id, email FROM users LIMIT 5"
+./dist/midbox mysql "SELECT id, email FROM users LIMIT 5"
 ./dist/midbox snapshot create postgres before-mig --desc "Seeded baseline"
 ./dist/midbox snapshot apply postgres before-mig    # 亚秒级 CoW 回滚（自动留存 _last）
 ./dist/midbox runtime status postgres --version 18
+./dist/midbox runtime status mysql --version 8.4
 ./dist/midbox runtime status livekit --version 1
 ./dist/midbox tls trust                             # 将机器级 ~/.midbox/tls/ca.crt 写入本机信任库
 ./dist/midbox mail otp                              # 提取最近邮件里的验证码
@@ -155,7 +158,7 @@ cmd/midbox/                 CLI 入口、多实例发现、高频快捷命令与
 internal/config/            多命名空间配置模型与原子持久化 (.midbox/midbox.json + .midbox/namespaces/*.json)
 internal/core/              控制面抽象 (Service / Inspector / Registry / Supervisor / AutoTLS / TelemetryHub)
 internal/console/           控制面 REST API + embed.FS 内嵌统一控制台
-internal/runtime/           托管原生运行时管理 (PG 16/17/18 + 扩展叠加 & LiveKit 1.x 四级解析、离线导入与缓存)
+internal/runtime/           托管原生运行时管理 (PG 16/17/18 + 扩展叠加、MySQL 8.4/8.0/5.7 & LiveKit 1.x 四级解析、离线导入与缓存)
 internal/snapshot/          跨平台 CoW 目录快照与原子回滚引擎 (APFS / Linux reflink / 兜底拷贝)
 internal/services/
   ├── redis/                RESP2 / SkipList ZSet / Bitmaps / Streams / Lua 5.1 / AOF
@@ -172,10 +175,11 @@ internal/services/
   ├── nacos/                Nacos 3.x / 2.x / 1.x HTTP v1-v3 + gRPC Fuzzy Watch + 真实托管配置文件
   ├── otlp/                 OTLP HTTP & gRPC / Prom Remote Write / Loki Push / 紧凑环形存储 / 自监控
   ├── postgres/             托管原生 PG 16/17/18 / 纯 Go Wire v3 客户端 / 扩展叠加 / CoW 快照
+  ├── mysql/                托管原生 MySQL 8.4/8.0/5.7 / 纯 Go Wire v10 客户端 / CoW 快照
   └── livekit/              托管原生 LiveKit 1.x WebRTC SFU / Twirp RoomService / HS256 JWT 签发
 web/src/workbenches/        按引擎懒加载的统一控制台工作台 (React 19 + TypeScript + Vite)
-test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 15 款中间件)
-docs/                       能力矩阵、基准报告、PostgreSQL 指南与冒烟测试规范
+test/smoke/                 零外部依赖端到端冒烟测试套件 (控制面 + 自动 TLS + 16 款中间件)
+docs/                       能力矩阵、基准报告、PostgreSQL / MySQL 指南与冒烟测试规范
 ```
 
 ---
@@ -184,9 +188,10 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 
 | 文档 | 内容摘要 |
 | :--- | :--- |
-| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 15 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
-| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 单文件体积、冷/热启动与 OS RSS 实测、15 款引擎微基准与线协议压测、容量规划建议 |
+| [**能力与兼容边界清单（`docs/compatibility.md`）**](./docs/compatibility.md) | 16 款中间件与官方组件的逐项横向对比、协议版本、配置项、工作台与不支持项报错行为 |
+| [**性能与资源占用基准（`docs/benchmarks.md`）**](./docs/benchmarks.md) | 单文件体积、冷/热启动与 OS RSS 实测、16 款引擎微基准与线协议压测、容量规划建议 |
 | [**PostgreSQL 运行时与快照指南（`docs/postgres.md`）**](./docs/postgres.md) | PG 16/17/18 四级运行时解析与离线导入、CoW 秒级快照回滚、多命名空间自动递增端口 |
+| [**MySQL 运行时与快照指南（`docs/mysql.md`）**](./docs/mysql.md) | MySQL 8.4 LTS / 8.0 / 5.7 四级运行时解析与离线导入、CoW 秒级快照回滚、同端口自动 TLS |
 | [**冒烟测试规范（`docs/smoke-testing.md`）**](./docs/smoke-testing.md) | 四层验证与门禁命令、各中间件端到端覆盖矩阵与新增引擎准入清单 |
 
 ---
@@ -197,9 +202,9 @@ docs/                       能力矩阵、基准报告、PostgreSQL 指南与�
 make harness          # 完整工程门禁：版本同步 / 文件行数 / 架构边界 / 中间件完备性 / go vet / 跨平台编译 / 前端类型检查
 make test-unit        # 纯离线 Go 单元测试（-race）
 make smoke-embedded   # 13 款纯 Go 内置引擎端到端冒烟测试（离线、< 10s）
-make smoke-native     # 托管原生引擎（PostgreSQL & LiveKit）端到端冒烟测试
+make smoke-native     # 托管原生引擎（PostgreSQL、MySQL & LiveKit）端到端冒烟测试
 make smoke-svc SVC=Kafka  # 运行单个中间件冒烟测试
-make bench            # 运行全部 15 款中间件 Go 基准压测
+make bench            # 运行全部 16 款中间件 Go 基准压测
 ```
 
 ---

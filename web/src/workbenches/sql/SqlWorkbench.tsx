@@ -23,13 +23,8 @@ import type {
   SqlSnapshotsListResult,
   SqlTab,
 } from "./types";
-import {
-  SQL_SNIPPET_PRESETS,
-  buildFallbackConnectionString,
-  buildFallbackPsqlCommand,
-  formatPgVersion,
-  resolveSqlTab,
-} from "./utils";
+import { getSqlDialect } from "./dialect";
+import { resolveSqlTab } from "./utils";
 
 export default function SqlWorkbench({
   project,
@@ -45,10 +40,14 @@ export default function SqlWorkbench({
 }: WorkbenchProps) {
   const { t } = useI18n();
   const wt = useScopedT(sqlMessages);
+  const dialect = useMemo(() => getSqlDialect(service.meta.type), [service.meta.type]);
   const running = service.state === "running";
   const defaultDbOpt = String(service.options?.database || "midbox");
 
-  const [activeTab, setActiveTab] = useState<SqlTab>(() => resolveSqlTab(initialTab));
+  const [activeTab, setActiveTab] = useState<SqlTab>(() => {
+    const resolved = resolveSqlTab(initialTab);
+    return !dialect.supportsExtensions && resolved === "extensions" ? "browser" : resolved;
+  });
   const [activeDb, setActiveDb] = useState<string>(defaultDbOpt);
   const [overview, setOverview] = useState<SqlOverview | null>(null);
   const [databases, setDatabases] = useState<SqlDatabaseEntry[]>([]);
@@ -59,7 +58,7 @@ export default function SqlWorkbench({
   const [loadingSnapshots, setLoadingSnapshots] = useState(false);
   const [runtimeStatus, setRuntimeStatus] = useState<SqlRuntimeStatusResult | null>(null);
   const [seeding, setSeeding] = useState(false);
-  const [sqlText, setSqlText] = useState<string>(SQL_SNIPPET_PRESETS[0].sql);
+  const [sqlText, setSqlText] = useState<string>(dialect.presets[0].sql);
   const [refreshSeq, setRefreshSeq] = useState(0);
   const [snapshotApplyGen, setSnapshotApplyGen] = useState(0);
   const [schemas, setSchemas] = useState<string[]>([]);
@@ -75,8 +74,13 @@ export default function SqlWorkbench({
   activeTabRef.current = activeTab;
 
   useEffect(() => {
-    setActiveTab(resolveSqlTab(initialTab));
-  }, [initialTab]);
+    const resolved = resolveSqlTab(initialTab);
+    setActiveTab(!dialect.supportsExtensions && resolved === "extensions" ? "browser" : resolved);
+  }, [dialect.supportsExtensions, initialTab]);
+
+  useEffect(() => {
+    setSqlText(dialect.presets[0].sql);
+  }, [dialect]);
 
   const inspect = useCallback(
     <T,>(action: string, params: Record<string, unknown> = {}) =>
@@ -182,7 +186,7 @@ export default function SqlWorkbench({
   }, [refreshAll]);
 
   const serviceVersionOpt = String(service.options?.version ?? "");
-  const scopeKey = `${project}|${serviceVersionOpt}`;
+  const scopeKey = `${project}|${service.meta.type}|${serviceVersionOpt}`;
   const instanceGenKey = `${scopeKey}|${service.started_at ?? ""}|${snapshotApplyGen}`;
 
   useEffect(() => {
@@ -192,7 +196,7 @@ export default function SqlWorkbench({
     setRuntimeStatus(null);
     setActiveDb(defaultDbOpt);
     setSelectedSchema("");
-  }, [project, serviceVersionOpt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project, service.meta.type, serviceVersionOpt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     void loadSnapshots(!running);
@@ -206,7 +210,7 @@ export default function SqlWorkbench({
       setDatabases([]);
       setTableCount(0);
     }
-  }, [project, running, service.started_at, serviceVersionOpt, service.host, service.port]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project, service.meta.type, running, service.started_at, serviceVersionOpt, service.host, service.port]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSeed = async () => {
     if (!running || seeding) return;
@@ -277,7 +281,7 @@ export default function SqlWorkbench({
       await inspect("database.drop", { name });
       setDropDbTarget(null);
       onToast(wt("toast.dbDropped", { name }));
-      const fallback = databases.find((d) => d.name !== name)?.name || "postgres";
+      const fallback = databases.find((d) => d.name !== name)?.name || dialect.fallbackDb;
       if (activeDb === name) {
         setActiveDb(fallback);
         setSelectedSchema("");
@@ -298,14 +302,15 @@ export default function SqlWorkbench({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [activeDb, databases]);
 
-  const canDropActiveDb = Boolean(activeDb) && activeDb !== "postgres";
+  const canDropActiveDb =
+    Boolean(activeDb) && !dialect.protectedDbs.includes(activeDb.toLowerCase());
   const showDbScope =
     activeTab === "browser" ||
     activeTab === "query" ||
-    (activeTab === "extensions" && running);
+    (dialect.supportsExtensions && activeTab === "extensions" && running);
   const isDataTab = activeTab !== "quickstart";
 
-  const versionBadge = formatPgVersion(
+  const versionBadge = dialect.formatVersion(
     overview?.version || runtimeStatus?.resolved?.version || String(service.metrics?.extra?.version || ""),
     service.options?.version,
   );
@@ -317,45 +322,49 @@ export default function SqlWorkbench({
     activeSnapshot ||
     overview?.active_snapshot ||
     String(service.metrics?.extra?.active_snapshot || "");
-  const connectionString =
-    overview?.connection_string || buildFallbackConnectionString(service);
-  const psqlCommand =
-    overview?.psql_command || buildFallbackPsqlCommand(service);
+  const connectionString = dialect.buildDbConnectionString(service, overview, activeDb);
+  const cliCommand = dialect.buildDbCliCommand(service, overview, activeDb);
+
+  const tabs = [
+    {
+      id: "browser",
+      label: wt("tab.browser"),
+      badge: running ? tableCount : undefined,
+    },
+    {
+      id: "query",
+      label: wt("tab.query"),
+    },
+    ...(dialect.supportsExtensions
+      ? [
+          {
+            id: "extensions",
+            label: wt("tab.extensions"),
+            badge: extensionCount,
+          },
+        ]
+      : []),
+    {
+      id: "snapshots",
+      label: wt("tab.snapshots"),
+      badge: running || snapshots.length > 0 ? snapshots.length : undefined,
+    },
+    {
+      id: "quickstart",
+      label: t("common.quickStart"),
+    },
+  ];
 
   return (
     <WorkbenchShell
       service={service}
-      tabs={[
-        {
-          id: "browser",
-          label: wt("tab.browser"),
-          badge: running ? tableCount : undefined,
-        },
-        {
-          id: "query",
-          label: wt("tab.query"),
-        },
-        {
-          id: "extensions",
-          label: wt("tab.extensions"),
-          badge: extensionCount,
-        },
-        {
-          id: "snapshots",
-          label: wt("tab.snapshots"),
-          badge: running || snapshots.length > 0 ? snapshots.length : undefined,
-        },
-        {
-          id: "quickstart",
-          label: t("common.quickStart"),
-        },
-      ]}
+      tabs={tabs}
       activeTab={activeTab}
       onTabChange={handleTabChange}
       allowWhenStopped={
         activeTab === "quickstart" ||
         activeTab === "snapshots" ||
-        activeTab === "extensions"
+        (dialect.supportsExtensions && activeTab === "extensions")
       }
       dock={quickSqlDock}
       headerMeta={
@@ -452,15 +461,15 @@ export default function SqlWorkbench({
               title={connectionString}
             >
               <Copy className="w-3 h-3" />
-              <span className="font-mono text-[11.5px]">{wt("top.copyUrl")}</span>
+              <span className="font-mono text-[11.5px]">{dialect.urlButtonLabel}</span>
             </Button>
             <Button
               size="sm"
-              onClick={() => onCopy(psqlCommand)}
-              title={psqlCommand}
+              onClick={() => onCopy(cliCommand)}
+              title={cliCommand}
             >
               <Terminal className="w-3 h-3" />
-              <span className="font-mono text-[11.5px]">{wt("top.copyPsql")}</span>
+              <span className="font-mono text-[11.5px]">{dialect.cliLabel}</span>
             </Button>
             <Button
               size="sm"
@@ -484,6 +493,7 @@ export default function SqlWorkbench({
     >
       {activeTab === "browser" && (
         <BrowserTab
+          dialect={dialect}
           running={running}
           activeDb={activeDb}
           selectedSchema={selectedSchema}
@@ -505,6 +515,7 @@ export default function SqlWorkbench({
 
       {activeTab === "query" && (
         <QueryTab
+          dialect={dialect}
           activeDb={activeDb}
           generationKey={instanceGenKey}
           onActiveDbChange={handleSelectDb}
@@ -519,7 +530,7 @@ export default function SqlWorkbench({
         />
       )}
 
-      {activeTab === "extensions" && (
+      {dialect.supportsExtensions && activeTab === "extensions" && (
         <ExtensionsTab
           running={running}
           scopeKey={instanceGenKey}
@@ -541,6 +552,7 @@ export default function SqlWorkbench({
 
       {activeTab === "snapshots" && (
         <SnapshotsTab
+          dialect={dialect}
           running={running}
           scopeKey={scopeKey}
           overview={overview}
@@ -559,6 +571,7 @@ export default function SqlWorkbench({
 
       {activeTab === "quickstart" && (
         <QuickStartTab
+          dialect={dialect}
           service={service}
           activeDb={activeDb}
           databaseCount={databases.length}

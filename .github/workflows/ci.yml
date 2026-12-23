@@ -85,9 +85,9 @@ jobs:
         run: make smoke-embedded
 
   smoke-native:
-    name: Native Runtime Smoke (PostgreSQL & LiveKit)
+    name: Native Runtime Smoke (PostgreSQL, MySQL & LiveKit)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -110,15 +110,19 @@ jobs:
           key: ${{ runner.os }}-gocache-native-v1-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             ${{ runner.os }}-gocache-native-v1-
+      - name: Install Linux runtime libs for MySQL (libaio/libnuma)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libaio1t64 libnuma1 || sudo apt-get install -y -qq libaio1 libnuma1
       - name: Cache MidBox native runtimes
         uses: actions/cache@v6
         with:
           path: ~/.midbox/runtimes
-          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go', 'internal/runtime/livekit_catalog.go') }}
+          key: ${{ runner.os }}-midbox-runtimes-${{ hashFiles('internal/runtime/postgres_catalog.go', 'internal/runtime/mysql_catalog.go', 'internal/runtime/livekit_catalog.go') }}
           restore-keys: |
             ${{ runner.os }}-midbox-runtimes-
       - name: Run managed native runtime lifecycle & smoke tests
-        run: MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v -count=1 ./internal/services/postgres/... ./internal/services/livekit/... ./test/smoke -run 'TestManagedPostgres|TestSmokePostgres|TestSmokeLiveKit'
+        run: MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_MYSQL=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v -count=1 ./internal/services/postgres/... ./internal/services/mysql/... ./internal/services/livekit/... ./test/smoke -run 'TestManagedPostgres|TestManagedMySQL|TestSmokePostgres|TestSmokeMySQL|TestSmokeLiveKit'
 
   web:
     name: Web Typecheck & Build

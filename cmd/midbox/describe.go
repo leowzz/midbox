@@ -138,13 +138,14 @@ func buildFullDescription() fullDescription {
 			{Name: "seed", Usage: "midbox seed <svc|all> [svc2 ...] [--ns ...] [--json]", Summary: "Seed demo data into running middlewares"},
 			{Name: "redis", Usage: "midbox redis [--db N] [--ns ...] [--json] <CMD> [ARGS...]", Summary: "Run a Redis command via Inspector"},
 			{Name: "pg", Usage: "midbox pg [--db <name>] [--limit N] [--ns ...] [--json] <SQL...>", Summary: "Execute SQL against PostgreSQL via Inspector"},
+			{Name: "mysql", Usage: "midbox mysql [--db <name>] [--limit N] [--ns ...] [--json] <SQL...>", Summary: "Execute SQL against MySQL via Inspector"},
 			{Name: "snapshot", Usage: "midbox snapshot <list|create|apply|delete|export|import> [service|world] [name] [--world] [--out|--from <file>] [--ns ...] [--json]", Summary: "Manage CoW service snapshots, world snapshots, and portable export/import archives"},
 			{Name: "diff", Usage: "midbox diff <from-snap> [to-snap|active] | --canary c1,c2 [--assert-zero] [--ns ...] [--json]", Summary: "Compute structured world-state diff or scan all stores for canary tokens"},
 			{Name: "canary", Usage: "midbox canary <c1> [c2 ...] [--assert-zero] [--limit N] [--ns ...] [--json]", Summary: "Cross-store canary zero-hit verification probe"},
 			{Name: "bundle", Usage: "midbox bundle export --out <file.tar.gz> [--baseline <snap>] [--canaries c1,c2] [--include-snapshot <name>] [--ns ...] [--json]", Summary: "Export forensic debug bundle with OTLP, webhooks, diff, and snapshots"},
 			{Name: "mcp", Usage: "midbox mcp [--addr <addr>] [--ns <name>] [--timeout 30s]", Summary: "Run built-in stdio JSON-RPC 2.0 MCP server for AI coding agents"},
 			{Name: "proxy", Usage: "midbox proxy --dir <cassettes> [--upstream <url>] [--addr 127.0.0.1:20490] [--mode auto|record|replay]", Summary: "Deterministic HTTP/LLM record-and-replay proxy for offline evals"},
-			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove|compact|ext> [postgres|livekit] [--version <ver>] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes and extension overlays offline"},
+			{Name: "runtime", Usage: "midbox runtime <list|status|install|import|remove|compact|ext> [postgres|mysql|livekit] [--version <ver>] [--from <archive>] [--cache-dir <dir>] [--json]", Summary: "Manage local managed native runtimes and extension overlays offline"},
 			{Name: "tls", Usage: "midbox tls <trust|untrust|status|ca> [--system] [--tls-dir <dir>] [--cert <path>] [--pem] [--json]", Summary: "Install, remove, or inspect MidBox machine-wide Dev Root CA (~/.midbox/tls/ca.crt) in the OS certificate store"},
 			{Name: "mail", Usage: "midbox mail [list|get <id>|otp|send|clear] [--ns ...] [--json]", Summary: "Inspect caught SMTP emails and extract OTP codes"},
 			{Name: "webhook", Usage: "midbox webhook [list|get <id>|wait|replay <id|last>|send|target|rule|clear] [--ns ...] [--json]", Summary: "Inspect caught HTTP webhooks, wait for callbacks, replay to targets, and manage rules"},
@@ -189,6 +190,8 @@ func serviceEnvVarNames(svc string) []string {
 		return []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL"}
 	case "postgres":
 		return []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "POSTGRES_URL", "POSTGRES_ASYNC_URL", "DATABASE_URL"}
+	case "mysql":
+		return []string{"MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE", "MYSQL_URL", "MYSQL_DSN"}
 	default:
 		return nil
 	}
@@ -220,6 +223,12 @@ func serviceShortcuts(svc string) []string {
 			"midbox pg [--db <name>] [--limit N] <SQL...>",
 			"midbox snapshot <list|create|apply|delete> postgres [name]",
 			"midbox runtime <list|status|install|import|remove> postgres [--version 18]",
+		}
+	case "mysql":
+		return []string{
+			"midbox mysql [--db <name>] [--limit N] <SQL...>",
+			"midbox snapshot <list|create|apply|delete> mysql [name]",
+			"midbox runtime <list|status|install|import|remove> mysql [--version 8.4]",
 		}
 	default:
 		return nil
@@ -439,6 +448,25 @@ func serviceInspectActions(svc string) []inspectActionDesc {
 			{Action: "extensions.install", Params: []string{"name", "url", "version"}, Summary: "Download and install an extension archive into the local overlay"},
 			{Action: "extensions.remove", Params: []string{"name", "version"}, Summary: "Remove an installed extension from the local overlay"},
 			{Action: "connections.terminate", Params: []string{"database"}, Summary: "Terminate external client connections before quiesce or drop"},
+			{Action: "state.digest", Summary: "Compute row counts and content hashes for all user tables"},
+			{Action: "canary.scan", Params: []string{"canaries", "limit"}, Summary: "Scan text/JSON columns across user tables for canary substrings"},
+			{Action: "seed", Params: []string{"database"}, Summary: "Seed realistic demo users and orders tables"},
+		}
+	case "mysql":
+		return []inspectActionDesc{
+			{Action: "overview", Summary: "MySQL version, runtime source, TLS status, snapshot summary, and connection info"},
+			{Action: "databases", Summary: "List non-system databases with sizes and table counts"},
+			{Action: "database.create", Params: []string{"name"}, Summary: "Create a UTF8MB4 database"},
+			{Action: "database.drop", Params: []string{"name"}, Summary: "Drop a non-system database"},
+			{Action: "tables", Params: []string{"database", "schema"}, Summary: "List tables and views with row estimates and sizes"},
+			{Action: "table.schema", Params: []string{"database", "schema", "table"}, Summary: "Inspect columns, indexes, and foreign keys for a table"},
+			{Action: "table.rows", Params: []string{"database", "schema", "table", "limit", "offset", "order_by", "order_dir", "filter"}, Summary: "Browse paginated table rows with sorting and filtering"},
+			{Action: "query", Params: []string{"database", "sql", "limit"}, Summary: "Execute SQL query and return columns, rows, command tag, and timing"},
+			{Action: "snapshots.list", Summary: "List CoW snapshots and active baseline"},
+			{Action: "snapshots.create", Params: []string{"name", "description", "overwrite"}, Summary: "Quiesce MySQL and create a named CoW snapshot"},
+			{Action: "snapshots.apply", Params: []string{"name"}, Summary: "Roll back MySQL data directory to a snapshot (auto-backs up _last)"},
+			{Action: "snapshots.delete", Params: []string{"name"}, Summary: "Delete a stored snapshot"},
+			{Action: "runtime.status", Summary: "Show resolved and cached managed MySQL runtimes"},
 			{Action: "state.digest", Summary: "Compute row counts and content hashes for all user tables"},
 			{Action: "canary.scan", Params: []string{"canaries", "limit"}, Summary: "Scan text/JSON columns across user tables for canary substrings"},
 			{Action: "seed", Params: []string{"database"}, Summary: "Seed realistic demo users and orders tables"},

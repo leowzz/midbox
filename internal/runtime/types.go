@@ -12,6 +12,7 @@ import (
 
 const (
 	EnginePostgres = "postgres"
+	EngineMySQL    = "mysql"
 	EngineLiveKit  = "livekit"
 
 	SourceExplicit   = "explicit"
@@ -127,7 +128,7 @@ func DefaultCacheDir() string {
 
 // SupportedEngines returns all managed native runtime engine names.
 func SupportedEngines() []string {
-	return []string{EnginePostgres, EngineLiveKit}
+	return []string{EnginePostgres, EngineMySQL, EngineLiveKit}
 }
 
 // SupportedVersions returns the ordered list of supported major versions
@@ -136,6 +137,8 @@ func SupportedVersions(engine string) []string {
 	switch normalizeEngine(engine) {
 	case EnginePostgres:
 		return []string{"18", "17", "16"}
+	case EngineMySQL:
+		return []string{"8.4", "8.0", "5.7"}
 	case EngineLiveKit:
 		return []string{"1"}
 	default:

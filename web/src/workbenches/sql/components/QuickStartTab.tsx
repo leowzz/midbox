@@ -6,18 +6,15 @@ import { JsonCodeBlock, KeyValueTable } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
 import type { WorkbenchProps } from "@/workbenches/registry";
+import type { SqlDialect } from "../dialect";
 import type {
   SqlOverview,
   SqlRuntimeStatusResult,
   SqlSnippetLang,
 } from "../types";
-import {
-  buildFallbackConnectionString,
-  buildFallbackPsqlCommand,
-  formatPgVersion,
-} from "../utils";
 
 export interface QuickStartTabProps {
+  dialect: SqlDialect;
   service: WorkbenchProps["service"];
   activeDb: string;
   databaseCount: number;
@@ -46,6 +43,7 @@ function formatUptime(sec: number): string {
 }
 
 export function QuickStartTab({
+  dialect,
   service,
   activeDb,
   databaseCount,
@@ -65,45 +63,26 @@ export function QuickStartTab({
   const [snippetLang, setSnippetLang] = useState<SqlSnippetLang>("psql");
 
   const host = overview?.host || service.host || "127.0.0.1";
-  const port = overview?.port || service.port || 5432;
-  const username = overview?.username || String(service.options?.username || "postgres");
+  const port = overview?.port || service.port || dialect.defaultPort;
+  const username = overview?.username || String(service.options?.username || dialect.defaultUser);
   const dbName = activeDb || overview?.database || String(service.options?.database || "midbox");
-  const connUrl =
-    activeDb && overview?.database && activeDb !== overview.database
-      ? `postgres://${username}@${host}:${port}/${dbName}?sslmode=disable`
-      : overview?.connection_string || buildFallbackConnectionString(service);
-  const psqlCmd =
-    activeDb && overview?.database && activeDb !== overview.database
-      ? `psql "${connUrl}"`
-      : overview?.psql_command || buildFallbackPsqlCommand(service);
+  const connUrl = dialect.buildDbConnectionString(service, overview, activeDb);
+  const cliCmd = dialect.buildDbCliCommand(service, overview, activeDb);
 
-  const codeSnippets: Record<SqlSnippetLang, { label: string; code: string }> = useMemo(
-    () => ({
-      psql: {
-        label: "psql",
-        code: `${psqlCmd}\n\n-- Inspect tables & run a quick query\n\\dt\nSELECT id, email, full_name, plan FROM users ORDER BY id LIMIT 10;`,
-      },
-      go: {
-        label: "Go (pgx / database/sql)",
-        code: `conn, err := pgx.Connect(ctx, "${connUrl}")\nif err != nil {\n\tlog.Fatal(err)\n}\ndefer conn.Close(ctx)\n\nvar count int\nif err := conn.QueryRow(ctx, "SELECT count(*) FROM users").Scan(&count); err != nil {\n\tlog.Fatal(err)\n}\nfmt.Println("users:", count)`,
-      },
-      node: {
-        label: "Node.js (pg)",
-        code: `import { Client } from "pg";\n\nconst client = new Client({ connectionString: "${connUrl}" });\nawait client.connect();\nconst { rows } = await client.query("SELECT id, email, full_name FROM users LIMIT 10");\nconsole.log(rows);\nawait client.end();`,
-      },
-      python: {
-        label: "Python (psycopg)",
-        code: `import psycopg\n\nwith psycopg.connect("${connUrl}") as conn:\n    with conn.cursor() as cur:\n        cur.execute("SELECT id, email, full_name FROM users LIMIT 10")\n        print(cur.fetchall())`,
-      },
-      cli: {
-        label: "MidBox CLI (SQL & CoW Snapshots)",
-        code: `# Export POSTGRES_* and DATABASE_URL into your shell\neval "$(midbox env --format export)"\n\n# Run SQL directly or seed demo tables\nmidbox seed postgres\nmidbox pg --db ${dbName} "SELECT count(*) FROM orders;"\n\n# Capture & restore instant CoW snapshots\nmidbox snapshot create postgres seeded-v1 --desc "after seed"\nmidbox snapshot apply postgres seeded-v1`,
-      },
-    }),
-    [connUrl, dbName, psqlCmd],
+  const codeSnippets = useMemo(
+    () =>
+      dialect.buildQuickStartSnippets({
+        connUrl,
+        cliCmd,
+        host,
+        port,
+        username,
+        dbName,
+      }),
+    [cliCmd, connUrl, dbName, dialect, host, port, username],
   );
 
-  const versionDisplay = formatPgVersion(
+  const versionDisplay = dialect.formatVersion(
     overview?.version ||
       runtimeStatus?.resolved?.version ||
       String(service.metrics?.extra?.version || ""),
@@ -113,7 +92,7 @@ export function QuickStartTab({
   const runtimeRows = useMemo(() => {
     const rows: Array<{ key: string; value: string }> = [
       { key: "connection_url", value: connUrl },
-      { key: "psql", value: psqlCmd },
+      { key: dialect.cliLabel, value: cliCmd },
       { key: "protocol", value: service.meta.protocol },
       { key: "engine", value: service.meta.engine },
       { key: "version", value: versionDisplay },
@@ -156,11 +135,12 @@ export function QuickStartTab({
     return rows;
   }, [
     activeSnapshot,
+    cliCmd,
     connUrl,
+    dialect.cliLabel,
     host,
     overview,
     port,
-    psqlCmd,
     runtimeStatus,
     service,
     versionDisplay,
@@ -231,12 +211,12 @@ export function QuickStartTab({
             <div className="flex items-center gap-2">
               <Code2 className="w-4 h-4 text-muted" />
               <span className="text-[13.5px] font-semibold text-ink">
-                {wt("qs.connectTitle")}
+                {wt("qs.connectTitle", { engine: dialect.displayName })}
               </span>
             </div>
             <SegmentedTabs
               items={[
-                { id: "psql", label: "psql" },
+                { id: "psql", label: dialect.cliLabel },
                 { id: "go", label: "Go" },
                 { id: "node", label: "Node.js" },
                 { id: "python", label: "Python" },
@@ -247,7 +227,9 @@ export function QuickStartTab({
             />
           </div>
 
-          <div className="text-[12px] text-muted">{wt("qs.connectDesc")}</div>
+          <div className="text-[12px] text-muted">
+            {dialect.id === "mysql" ? wt("qs.connectDescMysql") : wt("qs.connectDesc")}
+          </div>
 
           <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[8px] bg-code border border-line font-mono text-[12px]">
             <span className="truncate text-ink">{connUrl}</span>

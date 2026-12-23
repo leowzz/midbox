@@ -10,8 +10,8 @@ MidBox 在 `test/smoke/` 下提供纯 Go 标准库（零外部 Go 测试依赖�
 | :--- | :--- | :--- |
 | **工程门禁（Harness）** | `make harness` | 串联 `version-check`、`check-size`（<= 800 行）、`check-arch`（架构边界红线）、`check-services`（中间件注册/CLI/UI/冒烟/基准/CI/文档同步）、`go vet ./...`、`check-cross`（`darwin/arm64` + `linux/amd64` + `windows/amd64` 零 CGO 编译）与 `typecheck-ui` |
 | **纯离线单元测试** | `make test-unit` | `go test -race ./cmd/... ./internal/... ./scripts/...`；排除 `test/smoke`，无网络下载依赖；本机无原生二进制时托管生命周期单测安全跳过 |
-| **内置引擎冒烟测试** | `make smoke-embedded` | 设置 `MIDBOX_EMBEDDED_ONLY=1`，运行控制面与全部 13 个纯 Go 内置引擎（跳过 `TestSmokePostgres`、`TestSmokeLiveKit`）；**完全离线、零外部二进制、全量应在 10 秒内通过** |
-| **托管原生引擎冒烟测试** | `make smoke-native` | 验证 `TestSmokePostgres` 与 `TestSmokeLiveKit` 等托管原生引擎；优先复用本地运行时缓存（`~/.midbox/runtimes` 或 `MIDBOX_RUNTIME_DIR`），设置 `MIDBOX_REQUIRE_NATIVE_PG=1` / `MIDBOX_REQUIRE_NATIVE_LIVEKIT=1` 时若运行时不可用**必须直接失败（`t.Fatalf`），严禁静默跳过**，并严格验证子进程退出与清理 |
+| **内置引擎冒烟测试** | `make smoke-embedded` | 设置 `MIDBOX_EMBEDDED_ONLY=1`，运行控制面与全部 13 个纯 Go 内置引擎（跳过 `TestSmokePostgres`、`TestSmokeMySQL`、`TestSmokeLiveKit`）；**完全离线、零外部二进制、全量应在 10 秒内通过** |
+| **托管原生引擎冒烟测试** | `make smoke-native` | 验证 `TestSmokePostgres`、`TestSmokeMySQL` 与 `TestSmokeLiveKit` 等托管原生引擎；优先复用本地运行时缓存（`~/.midbox/runtimes` 或 `MIDBOX_RUNTIME_DIR`），设置 `MIDBOX_REQUIRE_NATIVE_PG=1` / `MIDBOX_REQUIRE_NATIVE_MYSQL=1` / `MIDBOX_REQUIRE_NATIVE_LIVEKIT=1` 时若运行时不可用**必须直接失败（`t.Fatalf`），严禁静默跳过**，并严格验证子进程退出与清理 |
 
 ## 运行方式
 
@@ -49,10 +49,11 @@ go test -race -v ./test/smoke -run TestSmokeNATS
 go test -race -v ./test/smoke -run TestSmokeNacos
 go test -race -v ./test/smoke -run TestSmokeOTLP
 MIDBOX_REQUIRE_NATIVE_PG=1 go test -race -v ./test/smoke -run TestSmokePostgres
+MIDBOX_REQUIRE_NATIVE_MYSQL=1 go test -race -v ./test/smoke -run TestSmokeMySQL
 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1 go test -race -v ./test/smoke -run TestSmokeLiveKit
 
 # 7. 连续运行两次排查偶发抖动（flakiness）
-MIDBOX_EMBEDDED_ONLY=1 go test -race -count=2 ./test/smoke -skip 'TestSmokePostgres|TestSmokeLiveKit'
+MIDBOX_EMBEDDED_ONLY=1 go test -race -count=2 ./test/smoke -skip 'TestSmokePostgres|TestSmokeMySQL|TestSmokeLiveKit'
 ```
 
 ## 测试隔离与公共 Harness
@@ -61,7 +62,7 @@ MIDBOX_EMBEDDED_ONLY=1 go test -race -count=2 ./test/smoke -skip 'TestSmokePostg
 
 - **零端口冲突**：控制台及各中间件均通过 `127.0.0.1:0` 动态分配空闲端口，不会与本地正在运行的实例或系统端口冲突。
 - **零工作区污染**：配置文件（`midbox.json`）与数据目录均落在 `t.TempDir()`，退出时经 `t.Cleanup` 自动停服并清理；托管原生引擎测试额外确保子进程在退出前彻底终止，不留孤儿进程。
-- **运行时缓存复用**：托管原生测试支持通过 `MIDBOX_RUNTIME_DIR`（默认 `~/.midbox/runtimes`）复用已缓存二进制；CI 的 `smoke-native` 任务通过缓存该目录（同时哈希 `internal/runtime/postgres_catalog.go` 与 `internal/runtime/livekit_catalog.go`）并在 `MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1` 下执行 `./internal/services/postgres/...`、`./internal/services/livekit/...`、`TestSmokePostgres` 与 `TestSmokeLiveKit` 实现稳定端到端校验。
+- **运行时缓存复用**：托管原生测试支持通过 `MIDBOX_RUNTIME_DIR`（默认 `~/.midbox/runtimes`）复用已缓存二进制；CI 的 `smoke-native` 任务通过缓存该目录（同时哈希 `internal/runtime/postgres_catalog.go`、`internal/runtime/mysql_catalog.go` 与 `internal/runtime/livekit_catalog.go`）并在 `MIDBOX_REQUIRE_NATIVE_PG=1 MIDBOX_REQUIRE_NATIVE_MYSQL=1 MIDBOX_REQUIRE_NATIVE_LIVEKIT=1` 下执行 `./internal/services/postgres/...`、`./internal/services/mysql/...`、`./internal/services/livekit/...`、`TestSmokePostgres`、`TestSmokeMySQL` 与 `TestSmokeLiveKit` 实现稳定端到端校验。
 - **真实协议直连**：所有协议测试均经真实网络套接字发包，不绕过网络层直接调用内部 Store。
 - **统一辅助方法**：`startEnv(t)`、`startService(t, svcType, opts)`、`updateServiceConfig(t, svcType, opts)`、`stopService(t, svcType)`、`restartService(t, svcType)`、`inspect(t, svcType, action, params)`、`apiGet/apiPost/apiPut/apiDelete`。
 
@@ -71,7 +72,7 @@ MIDBOX_EMBEDDED_ONLY=1 go test -race -count=2 ./test/smoke -skip 'TestSmokePostg
 
 | 文件与入口函数 | 分层 | 协议 / 控制面主链路验证 | Inspector 验证 | 重启持久化验证 |
 | :--- | :--- | :--- | :--- | :--- |
-| `console_smoke_test.go`<br>`TestSmokeConsole` | Embedded | `/api/health`、`/api/catalog`（全部 15 款已注册引擎）、`/api/overview`、Project 创建/切换/删除、服务配置热更新与启停/重启生命周期（`MIDBOX_EMBEDDED_ONLY=1` 时验证全部 13 款内置引擎批量启停） | — | — |
+| `console_smoke_test.go`<br>`TestSmokeConsole` | Embedded | `/api/health`、`/api/catalog`（全部 16 款已注册引擎）、`/api/overview`、Project 创建/切换/删除、服务配置热更新与启停/重启生命周期（`MIDBOX_EMBEDDED_ONLY=1` 时验证全部 13 款内置引擎批量启停） | — | — |
 | `tls_smoke_test.go`<br>`TestSmokeAutoTLSAllServices` | Embedded | 统一验证 Console HTTPS 及 11 款内置引擎同端口明文 + SSL/TLS（`rediss`/`https`/`ssl`/`tls`/`mqtts`/`wss`/`amqps`/NATS 原地 TLS/Nacos HTTPS/隐式 SMTPS + `STARTTLS`）与 Dev Root CA 签发（Webhook HTTPS、LLM Proxy HTTPS 与 Postgres TLS 分别在各自套件内验证） | — | — |
 | `redis_smoke_test.go`<br>`TestSmokeRedis` | Embedded | 真实 RESP2 TCP：`PING`、String（`SET`/`GET`/`MSET`/`MSETNX`/`MGET`/`INCR`/`EXPIRE`/`TTL`/`SETRANGE`/`GETEX`/`COPY`）、Hash（`HSET`/`HGETALL`）、List（`LPUSH`/`LRANGE`/`BLPOP` 阻塞唤醒）、Set（`SADD`/`SMEMBERS`/`SMISMEMBER`/`SINTERSTORE`/`SUNIONSTORE`/`SDIFFSTORE`）、ZSet（`ZADD`/`ZRANGE WITHSCORES`/`ZREVRANGEBYSCORE`/`ZREMRANGEBYSCORE`/`ZREMRANGEBYRANK`/`ZPOPMIN`/`ZPOPMAX`/`ZINTERSTORE`/`ZUNIONSTORE`）、`MULTI`/`WATCH`/`EXEC` 乐观锁、`PUBLISH`/`SUBSCRIBE`/`PSUBSCRIBE`/`PUBSUB NUMPAT`、Bitmaps（`SETBIT`/`GETBIT`/`BITCOUNT`/`BITPOS`/`BITOP`）、Streams 消费组（`XADD`/`XRANGE`/`XREAD`/`XGROUP`/`XREADGROUP`/`XACK`/`XPENDING`）、`SELECT`、Lua 脚本（`SCRIPT LOAD`/`EXISTS`/`FLUSH`、`EVALSHA` 分布式锁、`EVAL` + `cjson` 滑动窗口限流、`EVAL_RO` 只读限制） | `keys`、`get`、`exec`、`demo` | `restartService` 后校验 `appendonly.aof` 重放数据完整 |
 | `kafka_smoke_test.go`<br>`TestSmokeKafka` | Embedded | 真实 Kafka Wire TCP：`ApiVersions` v3、`DescribeCluster` v1、`CreateTopics`（含 `retention.ms`）、`Metadata`、`Produce`（RecordBatch v2 + `gzip`/`snappy` xerial+raw/`lz4`/`zstd`）、`Fetch`（`min_bytes=0` 与长轮询写入唤醒）、`ListOffsets`、Consumer Group 全流程（`FindCoordinator` -> `JoinGroup` -> `SyncGroup` -> `Heartbeat` -> `OffsetCommit` -> `OffsetFetch` -> `LeaveGroup` -> `DeleteGroups`）、管理 API（`CreatePartitions`、`AlterConfigs`/`IncrementalAlterConfigs`/`DescribeConfigs`、`DeleteRecords`）、`DeleteTopics` | `topics`、`produce`、`messages`、`groups`、`seed_demo` | `restartService` 后校验分段日志消息与已提交 Offset 保留 |
@@ -87,6 +88,7 @@ MIDBOX_EMBEDDED_ONLY=1 go test -race -count=2 ./test/smoke -skip 'TestSmokePostg
 | `nacos_smoke_test.go`<br>`TestSmokeNacos` | Embedded | 真实 Nacos HTTP v1/v2/v3 与 gRPC（`:9848`）：宽松登录、Namespace CRUD、配置发布/读取/CAS/历史与回滚、服务发现实例注册与查询、gRPC 能力协商与 3.x Fuzzy Watch 实时推送 | `overview`、`namespaces`、`configs`、`config.get`、`config.publish`、`config.history`、`config.rollback`、`services`、`instance.register`、`seed_demo` | `restartService` 后校验 `<DataDir>/configs/` 托管明文文件、`history.jsonl` 与持久化服务完整恢复 |
 | `otlp_smoke_test.go`<br>`TestSmokeOTLP` | Embedded | 真实 OTLP/HTTP（JSON/gzip/Protobuf）、OTLP/gRPC（`h2c` 与同端口 TLS）、Prometheus Remote Write（`/api/v1/write`）、Loki Push（`/loki/api/v1/push`）与 MidBox 自监控（宿主/服务指标、运维日志、控制台 HTTP Trace 及无反馈死循环校验） | `summary`、`traces`、`trace`（Waterfall 深度）、`metrics`、`logs`、`seed_demo` | `restartService` 后校验 `traces.jsonl`/`metrics.jsonl`/`logs.jsonl` 遥测数据恢复 |
 | `postgres_smoke_test.go`<br>`TestSmokePostgres` | Managed Native | 真实 PG Wire v3 TCP/TLS：同端口 `SSLRequest` TLS 与明文连接、DDL/DML/JSONB 查询、事务 `ROLLBACK`/`COMMIT` 语义、唯一约束冲突标准错误（SQLSTATE `23505`） | `overview`、`databases`、`tables`、`table.schema`（列与外键）、`table.rows`（排序过滤）、`query`、`seed`、完整 CoW 快照链路（`clean` -> `snapshots.create` -> 破坏性 `DROP TABLE` -> `snapshots.apply` 恢复与 `_last` 自动备份 -> `snapshots.delete`），以及停服态离线管理（`runtime.status`、`snapshots.list`、`snapshots.delete`） | `restartService` 后校验 PGDATA 写入记录与已保存快照均完整保留，退出时校验子进程完全清理 |
+| `mysql_smoke_test.go`<br>`TestSmokeMySQL` | Managed Native | 真实 MySQL Wire v10 TCP/TLS：同端口 `SSLRequest` TLS 与明文连接、DDL/DML/JSON 查询、事务 `ROLLBACK`/`COMMIT` 语义、重复键冲突标准错误（Error `1062` / SQLSTATE `23000`） | `overview`、`databases`、`tables`、`table.schema`（列与外键）、`table.rows`（排序过滤）、`query`、`seed`、完整 CoW 快照链路（`clean` -> `snapshots.create` -> 破坏性 `DROP TABLE` -> `snapshots.apply` 恢复与 `_last` 自动备份 -> `snapshots.delete`），以及停服态离线管理（`runtime.status`、`snapshots.list`、`snapshots.delete`） | `restartService` 后校验 InnoDB 写入记录与已保存快照均完整保留，退出时校验子进程完全清理 |
 | `livekit_smoke_test.go`<br>`TestSmokeLiveKit` | Managed Native | 真实托管原生 `livekit-server`：HTTP 根健康检查、Twirp RoomService 房间创建/列表/删除与参与者巡检、`custom_yaml` 深度合并与回环 ICE/TCP 启动 | `overview`、`rooms`、`room.create`、`room.delete`、`participants`、`token.mint`（HS256 JWT）、`seed_demo` 与停服态离线 `runtime.status` | `restartService` 后校验实例正常重启恢复与停服退出时子进程彻底清理 |
 
 ## 扩展新中间件的准入清单

@@ -21,15 +21,15 @@ func TestSmokeConsole(t *testing.T) {
 			t.Fatalf("GET /api/catalog status=%d", status)
 		}
 		regList, ok := cat["registered"].([]any)
-		if !ok || len(regList) != 15 {
-			t.Fatalf("expected 15 registered middlewares, got %+v", cat["registered"])
+		if !ok || len(regList) != 16 {
+			t.Fatalf("expected 16 registered middlewares, got %+v", cat["registered"])
 		}
 		seen := map[string]bool{}
 		for _, item := range regList {
 			m := item.(map[string]any)
 			seen[m["type"].(string)] = true
 		}
-		for _, want := range []string{"es", "kafka", "livekit", "llmproxy", "mongo", "mqtt", "nacos", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"} {
+		for _, want := range []string{"es", "kafka", "livekit", "llmproxy", "mongo", "mqtt", "mysql", "nacos", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"} {
 			if !seen[want] {
 				t.Fatalf("missing middleware %q in catalog: %+v", want, seen)
 			}
@@ -44,8 +44,8 @@ func TestSmokeConsole(t *testing.T) {
 		if ov["active_project"] != "default" {
 			t.Fatalf("expected active_project=default, got %v", ov["active_project"])
 		}
-		if int(ov["total_services"].(float64)) != 15 {
-			t.Fatalf("expected total_services=15, got %v", ov["total_services"])
+		if int(ov["total_services"].(float64)) != 16 {
+			t.Fatalf("expected total_services=16, got %v", ov["total_services"])
 		}
 		if !strings.HasPrefix(ov["data_dir"].(string), env.tempDir) {
 			t.Fatalf("expected isolated data_dir under %s, got %v", env.tempDir, ov["data_dir"])
@@ -165,7 +165,7 @@ func TestSmokeConsole(t *testing.T) {
 
 	t.Run("services/start_all_and_stop_all", func(t *testing.T) {
 		embeddedServices := []string{"es", "kafka", "llmproxy", "mongo", "mqtt", "nacos", "nats", "otlp", "rabbitmq", "redis", "s3", "smtp", "webhook"}
-		allServices := []string{"es", "kafka", "livekit", "llmproxy", "mongo", "mqtt", "nacos", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"}
+		allServices := []string{"es", "kafka", "livekit", "llmproxy", "mongo", "mqtt", "mysql", "nacos", "nats", "otlp", "postgres", "rabbitmq", "redis", "s3", "smtp", "webhook"}
 
 		embeddedOnly := os.Getenv("MIDBOX_EMBEDDED_ONLY") == "1"
 		targetServices := allServices

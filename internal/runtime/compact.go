@@ -41,7 +41,7 @@ func (m *Manager) Compact(engine string) (CompactStats, error) {
 	var total CompactStats
 	for _, res := range installed {
 		installDir := filepath.Dir(res.BinDir)
-		major, _ := parseMajorVersion(res.Version)
+		major, _ := resolveRequestedMajor(res.Engine, res.Version)
 		if major == "" {
 			major = filepath.Base(filepath.Dir(installDir))
 		}

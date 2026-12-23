@@ -13,6 +13,7 @@ import {
 import { Button, EmptyState, IconButton, Modal } from "@/components/ui";
 import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
+import type { SqlDialect } from "../dialect";
 import type {
   SqlInspectFn,
   SqlOverview,
@@ -21,10 +22,11 @@ import type {
   SqlSnapshotCreateResult,
   SqlSnapshotEntry,
 } from "../types";
-import { formatPgVersion, isValidSnapshotName } from "../utils";
+import { isValidSnapshotName } from "../utils";
 import { SnapshotCard } from "./SnapshotCard";
 
 interface SnapshotsTabProps {
+  dialect: SqlDialect;
   running: boolean;
   scopeKey: string;
   overview: SqlOverview | null;
@@ -47,6 +49,7 @@ interface RestoredNotice {
 }
 
 export function SnapshotsTab({
+  dialect,
   running,
   scopeKey,
   overview,
@@ -172,7 +175,7 @@ export function SnapshotsTab({
     }
   };
 
-  const pgVersionLabel = formatPgVersion(
+  const versionLabel = dialect.formatVersion(
     overview?.version || runtimeStatus?.resolved?.version || runtimeStatus?.version,
   );
   const runtimeSource =
@@ -192,7 +195,9 @@ export function SnapshotsTab({
                 <h2 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-ink">
                   {wt("snap.heroTitle")}
                 </h2>
-                <p className="m-0 text-[12px] text-muted">{wt("snap.heroDesc")}</p>
+                <p className="m-0 text-[12px] text-muted">
+                  {wt("snap.heroDesc", { engine: dialect.displayName })}
+                </p>
               </div>
             </div>
 
@@ -264,10 +269,10 @@ export function SnapshotsTab({
               title={overview?.bin_dir || runtimeStatus?.resolved?.bin_dir || undefined}
             >
               <span className="text-[11px] font-medium text-faint">
-                {wt("snap.statRuntime")}
+                {wt("snap.statRuntime", { engine: dialect.displayName })}
               </span>
               <span className="font-mono text-[13px] font-semibold text-ink truncate">
-                {pgVersionLabel}
+                {versionLabel}
                 {runtimeSource ? (
                   <span className="text-[11px] font-normal text-muted ml-1.5">
                     ({runtimeSource})
@@ -300,7 +305,7 @@ export function SnapshotsTab({
             className="px-3.5 py-2.5 rounded-[10px] bg-subtle border border-line flex items-center gap-2.5 text-[12px] text-muted"
           >
             <Info className="w-4 h-4 text-ink shrink-0" />
-            <span>{wt("snap.offlineBanner")}</span>
+            <span>{wt("snap.offlineBanner", { engine: dialect.displayName })}</span>
           </div>
         )}
 

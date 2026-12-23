@@ -4,6 +4,7 @@ import { Button, EmptyState } from "@/components/ui";
 import { JsonCodeBlock, QueryStudio } from "@/components/workbench";
 import { useI18n, useScopedT } from "@/i18n";
 import { sqlMessages } from "@/i18n/workbenches/sql";
+import type { SqlDialect } from "../dialect";
 import type {
   QueryHistoryEntry,
   QueryResultView,
@@ -11,7 +12,6 @@ import type {
   SqlQueryResult,
 } from "../types";
 import {
-  SQL_SNIPPET_PRESETS,
   formatSnapshotTime,
   isMutatingCommandTag,
   resultsToCsv,
@@ -22,6 +22,7 @@ import { SqlRowDetailDrawer } from "./SchemaAndModals";
 import { SqlDataGrid } from "./SqlDataGrid";
 
 interface QueryTabProps {
+  dialect: SqlDialect;
   activeDb: string;
   generationKey: string;
   onActiveDbChange: (db: string) => void;
@@ -37,6 +38,7 @@ const MAX_HISTORY = 30;
 const LIMIT_OPTIONS = [100, 500, 1000];
 
 export function QueryTab({
+  dialect,
   activeDb,
   generationKey,
   onActiveDbChange,
@@ -170,7 +172,7 @@ export function QueryTab({
               </select>
 
               <div className="hidden lg:flex items-center gap-1 ml-1">
-                {SQL_SNIPPET_PRESETS.map((preset) => (
+                {dialect.presets.map((preset) => (
                   <Button
                     key={preset.id}
                     size="xs"
@@ -247,7 +249,7 @@ export function QueryTab({
               <EmptyState
                 icon={<Table2 className="w-4 h-4" />}
                 title={wt("query.emptyTitle")}
-                description={wt("query.emptyDesc")}
+                description={wt("query.emptyDesc", { engine: dialect.displayName })}
               />
             ) : !hasTabular ? (
               <div className="border border-line rounded-[10px] bg-subtle px-4 py-4 flex items-center gap-3">

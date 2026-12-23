@@ -1,6 +1,6 @@
 # MidBox 控制台设计系统（Porcelain Studio）
 
-MidBox 在单个零 CGO 二进制内统一承载 15 款内置中间件引擎（13 款进程内纯 Go 引擎：Redis、Kafka、Elasticsearch、MongoDB、S3、MQTT、SMTP、Webhook、LLM Replay Proxy、RabbitMQ、NATS、Nacos、OTLP；以及 2 款托管原生运行时引擎：PostgreSQL、LiveKit，后续扩展 MySQL、Vector 等）。为保证引擎规模持续扩展时体验一致，所有工作台共享一套三层外壳拓扑、四类可组合原语与同一套视觉 Token 语言。
+MidBox 在单个零 CGO 二进制内统一承载 16 款内置中间件引擎（13 款进程内纯 Go 引擎：Redis、Kafka、Elasticsearch、MongoDB、S3、MQTT、SMTP、Webhook、LLM Replay Proxy、RabbitMQ、NATS、Nacos、OTLP；以及 3 款托管原生运行时引擎：PostgreSQL、MySQL、LiveKit，后续扩展 Vector 等）。为保证引擎规模持续扩展时体验一致，所有工作台共享一套三层外壳拓扑、四类可组合原语与同一套视觉 Token 语言。
 
 ## 1. 视觉语言（Visual Language）
 
@@ -53,7 +53,7 @@ MidBox 在单个零 CGO 二进制内统一承载 15 款内置中间件引擎（1
 
 ## 4. 托管原生引擎与高危操作交互规范
 
-面向托管原生运行时引擎（当前为 PostgreSQL 与 LiveKit，未来扩展至 MySQL 等）及涉及数据目录/破坏性变更的交互，统一遵循以下四项规范：
+面向托管原生运行时引擎（当前为 PostgreSQL、MySQL 与 LiveKit）及涉及数据目录/破坏性变更的交互，统一遵循以下四项规范：
 
 1. **离线可管理 Tab（`allowWhenStopped`）**
    - 当服务处于 `stopped` 或 `error` 状态时，工作台可通过 `allowWhenStopped` 放行无需活跃数据库的本地管理 Tab：
