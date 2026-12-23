@@ -83,13 +83,16 @@ func TestEnvRenderTemplatesAndMountVars(t *testing.T) {
 	entries = appendMountEnvEntries(entries, map[string]string{"data-root": "/tmp/slot/data"})
 	vars := buildEnvTemplateVars("slot-2", entries)
 
-	got, err := renderEnvTemplate("ns={{.MIDBOX_NS}}\ndsn=${POSTGRES_ASYNC_URL}\nfallback=${MISSING_KEY:-def}\nmount=${MIDBOX_MOUNT_DATA_ROOT}\n", vars)
+	got, err := renderEnvTemplate("ns={{.MIDBOX_NS}}\nspaced={{ .REDIS_URL }}\ntrim= {{- .MIDBOX_NS -}} \nmissing={{.NO_SUCH_VAR}}\ncomment={{/* ignore */}}\ndsn=${POSTGRES_ASYNC_URL}\nfallback=${MISSING_KEY:-def}\nmount=${MIDBOX_MOUNT_DATA_ROOT}\n", vars)
 	if err != nil {
 		t.Fatalf("renderEnvTemplate failed: %v", err)
 	}
-	want := "ns=slot-2\ndsn=postgresql+asyncpg://postgres@127.0.0.1:5433/iris_test\nfallback=def\nmount=/tmp/slot/data\n"
+	want := "ns=slot-2\nspaced=redis://127.0.0.1:6380/0\ntrim=slot-2missing=\ncomment=\ndsn=postgresql+asyncpg://postgres@127.0.0.1:5433/iris_test\nfallback=def\nmount=/tmp/slot/data\n"
 	if got != want {
 		t.Fatalf("rendered:\n%q\nwant:\n%q", got, want)
+	}
+	if _, err := renderEnvTemplate("broken={{.MIDBOX_NS", vars); err == nil {
+		t.Fatalf("expected error for unclosed template action")
 	}
 
 	outPath := filepath.Join(t.TempDir(), "common.yaml")

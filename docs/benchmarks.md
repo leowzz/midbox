@@ -8,7 +8,7 @@
 
 | 维度 | 实测表现 | 参考背景 |
 | :--- | :--- | :--- |
-| **单文件体积** | **19.4 MiB**（`20,294,114 bytes`） | `CGO_ENABLED=0` 纯 Go，仅 4 个依赖，含 16 款中间件与内嵌 React 19 控制台 |
+| **单文件体积** | **17.9 MiB**（`18,768,082 bytes`） | `CGO_ENABLED=0` 纯 Go，仅 4 个依赖，含 16 款中间件与内嵌 React 19 控制台 |
 | **13 款内置引擎全开** | 含 `fsync` 冷启动 **约 301-318 ms** · 空载 RSS **22.4 MB** | 对比 Docker Compose 全家桶（通常 4.0-7.0 GB 内存、数十秒启动） |
 | **托管原生内核按需启停** | PostgreSQL 18 热启动 **151.6 ms**（CoW 快照 **310-341 ms**，RSS **66.2 MB**）· LiveKit 1.14 启动 **149.8 ms**（停服 **9.1 ms**，RSS **43.2 MB**） | 不启用时主进程零额外内存与 CPU 开销 |
 | **零堆分配热路径** | NATS 路由 **16.0 ns** · OTLP 缓存看板 **26.0 ns** · Webhook 规则 **27.5 ns** · OTLP 50k 满容写 **120.6 ns** | 均为 **0 B/op · 0 allocs/op** |
@@ -20,7 +20,7 @@
 | :--- | :--- |
 | CPU / 系统 | Apple M4（10 核，arm64） · macOS 15.8.1（APFS） |
 | Go 工具链 | `go1.27.0`（`CGO_ENABLED=0`，仅 4 个纯 Go 依赖：`gopher-lua`、`klauspost/compress`、`pierrec/lz4/v4`、`ulikunitz/xz`） |
-| 产物规格 | `dist/midbox` **19.4 MiB**（`20,294,114 bytes`） |
+| 产物规格 | `dist/midbox` **17.9 MiB**（`18,768,082 bytes`） |
 | 复现命令 | `make build`、`go test -run='^$' -bench=. -benchmem -benchtime=500ms ./internal/services/...` |
 
 ---

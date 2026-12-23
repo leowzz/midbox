@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
-	"text/template"
+	"unicode"
 
 	"github.com/leo/midbox/internal/fsutil"
 )
@@ -15,6 +15,7 @@ import (
 var (
 	shellVarExprRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
 	nonEnvIdentRe  = regexp.MustCompile(`[^A-Z0-9]+`)
+	tplIdentRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 func appendMountEnvEntries(entries []envEntry, mounts map[string]string) []envEntry {
@@ -49,18 +50,92 @@ func buildEnvTemplateVars(ns string, entries []envEntry) map[string]string {
 	return vars
 }
 
+// renderMustacheVars expands Go-template-style {{.VAR}} placeholders without
+// importing text/template (which reaches reflect.Value.MethodByName and
+// disables linker method dead-code elimination, adding ~1.7 MiB to the binary).
+func renderMustacheVars(templateText string, vars map[string]string) (string, error) {
+	var out strings.Builder
+	out.Grow(len(templateText))
+
+	rest := templateText
+	trimNextLeading := false
+	for {
+		start := strings.Index(rest, "{{")
+		if start < 0 {
+			tail := rest
+			if trimNextLeading {
+				tail = strings.TrimLeftFunc(tail, unicode.IsSpace)
+			}
+			out.WriteString(tail)
+			return out.String(), nil
+		}
+
+		prefix := rest[:start]
+		if trimNextLeading {
+			prefix = strings.TrimLeftFunc(prefix, unicode.IsSpace)
+			trimNextLeading = false
+		}
+
+		afterOpen := rest[start+2:]
+		end := strings.Index(afterOpen, "}}")
+		if end < 0 {
+			return "", fmt.Errorf("parse template: unclosed action")
+		}
+		expr := afterOpen[:end]
+		rest = afterOpen[end+2:]
+
+		trimLeft := len(expr) >= 2 && expr[0] == '-' && unicode.IsSpace(rune(expr[1]))
+		if trimLeft {
+			prefix = strings.TrimRightFunc(prefix, unicode.IsSpace)
+			expr = expr[1:]
+		}
+		out.WriteString(prefix)
+
+		if len(expr) >= 2 && expr[len(expr)-1] == '-' && unicode.IsSpace(rune(expr[len(expr)-2])) {
+			trimNextLeading = true
+			expr = expr[:len(expr)-1]
+		}
+
+		inner := strings.TrimSpace(expr)
+		if strings.HasPrefix(inner, "/*") && strings.HasSuffix(inner, "*/") {
+			continue
+		}
+		key, ok := parseEnvTemplateKey(inner)
+		if !ok {
+			return "", fmt.Errorf("parse template: unsupported action %q (supported: {{.VAR}})", inner)
+		}
+		out.WriteString(vars[key])
+	}
+}
+
+func parseEnvTemplateKey(inner string) (string, bool) {
+	if strings.HasPrefix(inner, ".") {
+		key := inner[1:]
+		if tplIdentRe.MatchString(key) {
+			return key, true
+		}
+		return "", false
+	}
+	// Also accept `index . "KEY"` / `index . `KEY`` for map lookup parity.
+	if strings.HasPrefix(inner, "index") {
+		fields := strings.Fields(inner)
+		if len(fields) == 3 && fields[0] == "index" && fields[1] == "." {
+			if unquoted, err := strconv.Unquote(fields[2]); err == nil {
+				return unquoted, true
+			}
+		}
+	}
+	return "", false
+}
+
 func renderEnvTemplate(templateText string, vars map[string]string) (string, error) {
 	rendered := templateText
 	if strings.Contains(rendered, "{{") {
-		tmpl, err := template.New("env").Option("missingkey=zero").Parse(rendered)
+		var err error
+		rendered, err = renderMustacheVars(rendered, vars)
 		if err != nil {
-			return "", fmt.Errorf("parse template: %w", err)
+			return "", err
 		}
-		var buf bytes.Buffer
-		if err := tmpl.Execute(&buf, vars); err != nil {
-			return "", fmt.Errorf("execute template: %w", err)
-		}
-		rendered = buf.String()
 	}
 
 	rendered = shellVarExprRe.ReplaceAllStringFunc(rendered, func(match string) string {
